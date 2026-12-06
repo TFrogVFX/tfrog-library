@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0
+- **AE names in the panel:** folders renamed for After Effects (right-click › *Name in After Effects*, or by hand in the AE project panel) show that name in the left bar, breadcrumb and search; hover shows the name on disk.
+- **Several folders at once:** Ctrl/Shift-click folders in the left bar, drag them together onto another folder (AE only); *Back to library structure in AE* for all selected.
+- **AMVerge pictures as thumbnails:** a picture with the same name as a clip is the clip's thumbnail (no second thumbnail is made, still not listed as asset/sequence). Same for `*.preview.jpg`.
+- **Hover mode “Play the clip itself”:** plays the original file in the card, mouse position jumps in it – no strip files for clips the panel can play.
+
 ## 1.6.0
 - **Drag folders in the left bar** onto another folder to rearrange them in the After Effects project only (disk unchanged); "AE" mark on folders that look different in AE, right-click › *Back to library structure in AE*.
 - **AMVerge scene thumbnails are ignored:** an image with the same name as a clip in the same folder (Show_0001.mp4 + Show_0001.jpg) is no longer listed or grouped into an image sequence (⚙ › General, per folder `pairThumbs`).
