@@ -1183,8 +1183,21 @@
       if (r.newer) toast('Update ' + r.version + ' available – click the update badge at the bottom right.');
     }).catch(() => { /* offline: try again next time */ });
   }
+  function openUrl(url) {
+    if (window.cep && window.cep.util && window.cep.util.openURLInDefaultBrowser) { try { window.cep.util.openURLInDefaultBrowser(url); return; } catch (e) { /* fall through */ } }
+    L.openUrl(url);
+  }
   function openUpdate(upd) {
-    const dev = L.isDevInstall();
+    const kind = L.installKind();
+    const dev = kind === 'dev';
+    if (kind === 'readonly') {
+      openModal('Update available',
+        '<p>Installed: <b>v' + esc(L.version) + '</b> → new: <b>v' + esc(upd.version) + '</b></p>' +
+        (upd.notes ? '<p class="hint">' + esc(upd.notes) + '</p>' : '') +
+        '<p class="hint">This panel was installed with the ZXP Installer into a protected folder, so it can\'t update itself. Download the new <span class="mono">tfrog-library.zxp</span> and drop it into the ZXP Installer – settings and library stay.</p>',
+        [{ label: 'Later', value: null }, { label: 'Download .zxp', pri: true, click: () => { openUrl(L.zxpUrl); closeModal(true); } }]);
+      return;
+    }
     const body =
       '<p>Installed: <b>v' + esc(L.version) + '</b> → new: <b>v' + esc(upd.version) + '</b></p>' +
       (upd.notes ? '<p class="hint">' + esc(upd.notes) + '</p>' : '') +

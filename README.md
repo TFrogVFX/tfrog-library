@@ -2,17 +2,19 @@
 
 A panel for After Effects that turns a folder structure into a browsable library: overlays, images, green screens, image sequences, audio, AEP projects and FFX presets – with thumbnails, hover video previews (alpha shown on a checkerboard), search and favorites. Double-click or drag an asset into After Effects to add it to the active comp.
 
-## Install (Windows)
+## Install
 
-**One line (recommended):** press Start, type `PowerShell`, press Enter, paste this and press Enter:
+**With the ZXP Installer (Windows & macOS):** download [`tfrog-library.zxp`](https://github.com/TFrogVFX/tfrog-library/releases/latest/download/tfrog-library.zxp) and drop it into the free [aescripts ZXP/UXP Installer](https://aescripts.com/learn/zxp-installer/).
+
+**One line (Windows):** press Start, type `PowerShell`, press Enter, paste this and press Enter:
 
 ```powershell
 irm https://raw.githubusercontent.com/TFrogVFX/tfrog-library/main/install.ps1 | iex
 ```
 
-It loads the newest version from this repository, checks every file and installs the panel for your Windows user.
+**Or by hand (Windows):** *Code → Download ZIP*, unpack it, double-click `install.bat`.
 
-**Or by hand:** *Code → Download ZIP*, unpack it, double-click `install.bat`.
+Use only one of these – two installs of the same panel get in each other's way (`uninstall.bat` removes the hand/one-line install).
 
 Then start After Effects → **Window › Extensions › tfrog Library** → **Choose library folder**.
 
@@ -21,6 +23,8 @@ Then start After Effects → **Window › Extensions › tfrog Library** → **C
 ## Updates
 
 The panel checks this repository when it opens (at most every 3 hours). A newer version shows up as **⬆ Update x.y.z** at the bottom right – click it, *Install update*, done. The panel reloads itself. Only if the manifest changed it asks you to restart After Effects. Manual check: ⚙ › *Check for updates*.
+
+Installed with the ZXP Installer into a protected folder, the panel can't replace its own files – the update button then downloads the new `.zxp` for the ZXP Installer. Every version gets its signed `.zxp` automatically (GitHub Actions, `.github/workflows/zxp.yml`, Adobe's ZXPSignCmd with a self-signed certificate) under [Releases](https://github.com/TFrogVFX/tfrog-library/releases).
 
 Library folders, favorites and settings are kept. Re-running the one-line installer or `install.bat` also updates.
 

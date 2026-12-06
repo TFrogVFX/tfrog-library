@@ -1,6 +1,6 @@
 {
-  "version": "1.2.2",
-  "notes": "No more red cursor when dragging, experimental drag helper removed",
+  "version": "1.2.3",
+  "notes": "Signed .zxp for the ZXP Installer, updates for ZXP installs",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "888b112dff01035ee79c5078335795117f26240f915aef000607a15c700b45e5",
+      "sha256": "5e60a3354f6ae5da699b3bc029243ff29688da8aaa15c0b7a9da681284a4a5af",
       "size": 1861
     },
     {
@@ -54,8 +54,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "827a5f8ace7833243a40528a3a424101baad2b668b03254969d380a64480cd37",
-      "size": 63646
+      "sha256": "b5b2befbbc5a4befad16000023cff3e028a4f1cbd2fe0de4f2b7f0d345ac5d37",
+      "size": 64570
     },
     {
       "path": "js/cep.js",
@@ -64,8 +64,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "0ef2e5fe3f68aff1ffc761995ca77a0778dd6a0c4779a5fef6bc05198ab55a5a",
-      "size": 50080
+      "sha256": "072a62d3ad3222cbf3b2f130252d1be57241bad633fe69f84d1bc444fcbcb326",
+      "size": 52086
     },
     {
       "path": "jsx/host.jsx",

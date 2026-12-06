@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.3
+- Signed `tfrog-library.zxp` for the aescripts ZXP/UXP Installer – built automatically for every version (GitHub Releases).
+- Updates for ZXP installs: in a protected folder the update button downloads the new .zxp; otherwise the panel updates in place and switches to unsigned mode (PlayerDebugMode).
+
 ## 1.2.2
 - Dragging a card no longer shows the red 🚫 cursor over After Effects: the panel now handles the drag itself (copy cursor, preview of the card inside the panel). Let go outside the panel = add to the active comp; let go on a folder = move; Esc cancels.
 - Removed the experimental native drag helper.

@@ -1,0 +1,69 @@
+# Builds a signed tfrog-library.zxp for every new version (when version.json changes on main)
+# and publishes it as a GitHub release, so it can be dropped into the aescripts ZXP/UXP Installer.
+# Download link that always points to the newest one:
+#   https://github.com/TFrogVFX/tfrog-library/releases/latest/download/tfrog-library.zxp
+name: Build ZXP
+
+on:
+  push:
+    branches: [main]
+    paths: ['version.json']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  zxp:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: v
+        shell: pwsh
+        run: |
+          $j = Get-Content version.json -Raw | ConvertFrom-Json
+          "version=$($j.version)" >> $env:GITHUB_OUTPUT
+          $notes = if ($j.notes) { $j.notes } else { 'tfrog Library ' + $j.version }
+          "notes<<EOF`n$notes`nEOF" >> $env:GITHUB_OUTPUT
+
+      - name: Get ZXPSignCmd (Adobe, pinned)
+        shell: pwsh
+        run: |
+          $url = 'https://raw.githubusercontent.com/Adobe-CEP/CEP-Resources/ab5e4e3e53a42fad08e1225a22a991bb1ffe73f6/ZXPSignCMD/4.1.103/win64/ZXPSignCmd.exe'
+          Invoke-WebRequest -Uri $url -OutFile ZXPSignCmd.exe
+          $h = (Get-FileHash ZXPSignCmd.exe -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne 'dc2e711a46504830062ac1afede1f8ee08c1e21399b6c30d7d38cf907c35bcf5') { throw "Unexpected ZXPSignCmd.exe ($h)" }
+
+      - name: Sign
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          # no symlinks / OS junk in the package (they break ZXP signatures)
+          Get-ChildItem tfrog.library -Recurse -Force -Include '.DS_Store','Thumbs.db' | Remove-Item -Force
+          $pw = [guid]::NewGuid().ToString('N')
+          .\ZXPSignCmd.exe -selfSignedCert DE NRW tfrog "tfrog Library" $pw cert.p12 -validityDays 3650
+          if ($LASTEXITCODE -ne 0) { throw 'Creating the certificate failed' }
+          .\ZXPSignCmd.exe -sign tfrog.library dist\tfrog-library.zxp cert.p12 $pw -tsa http://timestamp.digicert.com
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host 'Timestamp server failed - signing without timestamp'
+            Remove-Item dist\tfrog-library.zxp -ErrorAction SilentlyContinue
+            .\ZXPSignCmd.exe -sign tfrog.library dist\tfrog-library.zxp cert.p12 $pw
+            if ($LASTEXITCODE -ne 0) { throw 'Signing failed' }
+          }
+          Remove-Item cert.p12
+          .\ZXPSignCmd.exe -verify dist\tfrog-library.zxp -certInfo
+          if ($LASTEXITCODE -ne 0) { throw 'Signature check failed' }
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.v.outputs.version }}
+          name: tfrog Library ${{ steps.v.outputs.version }}
+          body: |
+            ${{ steps.v.outputs.notes }}
+
+            **Install:** drop `tfrog-library.zxp` into the [aescripts ZXP/UXP Installer](https://aescripts.com/learn/zxp-installer/), or use the one-line installer from the README.
+          files: dist/tfrog-library.zxp
+          make_latest: true
