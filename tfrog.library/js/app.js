@@ -8,14 +8,17 @@
   const $$ = (s, r) => Array.prototype.slice.call((r || document).querySelectorAll(s));
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const norm = s => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-  const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+  const plural = (n, w, end) => n + ' ' + w + (n === 1 ? '' : (end || 's'));
 
   let L = null;
   const S = {
     view: { kind: 'all' }, q: '', type: 'all',
     sel: new Set(), anchor: null, list: [], cards: new Map(),
-    hover: null, pd: null, ghost: null, dragSince: null, swallowClick: false, io: null
+    hover: null, pd: null, ghost: null, dragSince: null, swallowClick: false,
+    ai: null,        // AI search result: { q, order: [keys], score: Map }
+    aiMode: false
   };
+  const G = { cols: 4, gap: 8, cardH: 0, rowH: 0, nameH: 0, first: -1, last: -1, raf: 0 };
 
   /* ================= Start ================= */
   document.addEventListener('DOMContentLoaded', init);
@@ -34,11 +37,14 @@
     CEP.onThemeChange(() => applyTheme());
     L.on('scan-start', () => { $('#btnRefresh').classList.add('spin'); status(); });
     L.on('scan', () => { $('#btnRefresh').classList.remove('spin'); onScan(); });
-    L.on('thumb', a => refreshCard(a.key));
+    L.on('thumb', a => { refreshCard(a.key); onThumbForHover(a); });
     L.on('preview', a => onPreviewReady(a));
     L.on('progress', throttle(status, 300));
     L.on('ffmpeg', () => status());
     L.on('update', () => status());
+    L.on('ai', () => { status(); renderAiButton(); });
+    L.on('ai-progress', throttle(status, 400));
+    L.on('idle', debounce(() => { if (L.aiShouldAutoIndex()) L.aiIndex({ auto: true }).catch(e => console.warn('[tfrog] AI index:', e.message)); }, 3000));
     L.on('error', e => console.warn('[tfrog]', e));
     window.addEventListener('beforeunload', () => { try { L.flushAll(); } catch (e) { /* ignore */ } });
     loadHost();
@@ -112,12 +118,28 @@
   /* ================= UI bindings ================= */
   function bindUI() {
     const q = $('#q');
-    const doSearch = debounce(() => { S.q = q.value.trim(); $('.search').classList.toggle('has', !!q.value); renderGrid(); }, 120);
+    const doSearch = debounce(() => {
+      $('.search').classList.toggle('has', !!q.value);
+      if (S.aiMode) return; // AI search runs on Enter
+      S.q = q.value.trim();
+      renderGrid();
+    }, 120);
     q.addEventListener('input', doSearch);
-    $('#qx').addEventListener('click', () => { q.value = ''; S.q = ''; $('.search').classList.remove('has'); renderGrid(); q.focus(); });
+    $('#qx').addEventListener('click', () => { q.value = ''; S.q = ''; S.ai = null; $('.search').classList.remove('has'); renderGrid(); q.focus(); });
 
-    $('#size').addEventListener('input', e => { document.documentElement.style.setProperty('--ts', e.target.value + 'px'); });
-    $('#size').addEventListener('change', e => { L.settings.thumbSize = +e.target.value; L.saveSettings(); });
+    $('#colMinus').addEventListener('click', () => setCols(G.cols - 1));
+    $('#colPlus').addEventListener('click', () => setCols(G.cols + 1));
+    $('#gridwrap').addEventListener('wheel', e => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      setCols(G.cols + (e.deltaY > 0 ? 1 : -1));
+    }, { passive: false });
+    $('#gridwrap').addEventListener('scroll', () => {
+      if (!G.raf) G.raf = requestAnimationFrame(() => { G.raf = 0; renderRange(false); });
+    }, { passive: true });
+    if (window.ResizeObserver) new ResizeObserver(debounce(() => { layoutGrid(); renderRange(true); }, 60)).observe($('#gridwrap'));
+    $('#qAi').addEventListener('click', () => setAiMode(!S.aiMode));
+    q.addEventListener('keydown', e => { if (e.key === 'Enter' && S.aiMode) { e.preventDefault(); runAiSearch(q.value.trim()); } });
 
     $$('#chips button').forEach(b => b.addEventListener('click', () => {
       S.type = b.dataset.t;
@@ -154,9 +176,14 @@
     grid.addEventListener('dblclick', onGridDbl);
     wrap.addEventListener('contextmenu', onGridContext);
     wrap.addEventListener('click', e => { if (e.target === wrap || e.target === grid || e.target.id === 'crumb') { S.sel.clear(); paintSel(); status(); } });
-    $('#crumb').addEventListener('click', e => { const sp = e.target.closest('span[data-rel]'); if (sp) setView({ kind: 'folder', rootPath: sp.dataset.root, rel: sp.dataset.rel }); });
+    $('#crumb').addEventListener('click', e => {
+      if (e.target.closest('[data-act="clearAi"]')) { clearAi(); return; }
+      const sp = e.target.closest('span[data-rel]');
+      if (sp) setView({ kind: 'folder', rootPath: sp.dataset.root, rel: sp.dataset.rel });
+    });
     $('#empty').addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) runAct(b.dataset.act); });
     grid.addEventListener('pointerdown', onPointerDown);
+    grid.addEventListener('mousemove', onGridMove);
     document.addEventListener('pointermove', onPointerMove);
     document.addEventListener('pointerup', onPointerUp);
     document.addEventListener('pointercancel', cancelDrag);
@@ -164,17 +191,7 @@
     document.addEventListener('click', e => { if (S.swallowClick) { S.swallowClick = false; e.stopPropagation(); e.preventDefault(); } }, true);
     grid.addEventListener('dragstart', e => e.preventDefault()); // no browser drag (it shows the 🚫 cursor over AE)
 
-    S.io = new IntersectionObserver(entries => {
-      for (const en of entries) {
-        const c = en.target;
-        c._vis = en.isIntersecting;
-        if (!en.isIntersecting) continue;
-        const a = L.get(c.dataset.k);
-        if (!a) continue;
-        paintCard(c, a);
-        if (L.thumbState(a) === 'pending') L.prioritize(a);
-      }
-    }, { root: wrap, rootMargin: '300px 0px' });
+    // cards are painted when the virtual grid renders them
 
     document.addEventListener('dragover', onDocDragOver);
     document.addEventListener('dragleave', e => { if (!e.relatedTarget || e.relatedTarget === document.documentElement) { hideDZ(); hiTree(null); } });
@@ -189,9 +206,9 @@
   function applyPrefs() {
     const s = L.settings;
     document.body.classList.toggle('noside', !s.sidebarOpen);
-    document.documentElement.style.setProperty('--ts', (s.thumbSize || 150) + 'px');
+    G.cols = Math.max(1, Math.min(12, parseInt(s.gridCols, 10) || 4));
+    $('#colLbl').textContent = G.cols + (G.cols === 1 ? ' col' : ' cols');
     document.documentElement.style.setProperty('--sw', (s.sidebarWidth || 190) + 'px');
-    $('#size').value = s.thumbSize || 150;
     $('#rec').checked = !!s.recursive;
   }
 
@@ -335,6 +352,10 @@
       base = L.assets.filter(a => a.root === v.rootPath && (a.folder === v.rel || (rec && (v.rel === '' || a.folder.indexOf(pre) === 0))));
     } else base = L.assets;
     if (S.type !== 'all') base = base.filter(a => S.type === 'other' ? (a.type === 'project' || a.type === 'preset') : a.type === S.type);
+    if (S.ai) {
+      const inScope = new Set(base.map(a => a.key));
+      return S.ai.order.filter(k => inScope.has(k)).map(k => L.get(k)).filter(Boolean);
+    }
     if (S.q) {
       const toks = norm(S.q).split(/\s+/).filter(Boolean);
       base = base.filter(a => {
@@ -345,26 +366,90 @@
     return base;
   }
 
+  /* ---- Virtual grid: only the visible rows exist as elements, so 7000+ clips stay smooth ---- */
   function renderGrid(keepScroll) {
-    const wrap = $('#gridwrap'), grid = $('#grid');
+    const wrap = $('#gridwrap');
     const st = keepScroll ? wrap.scrollTop : 0;
     S.list = viewAssets();
-    S.io.disconnect();
     S.cards.forEach(c => detachMedia(c));
     S.cards.clear();
-    grid.innerHTML = '';
-    const frag = document.createDocumentFragment();
-    for (const a of S.list) {
-      const c = buildCard(a);
-      S.cards.set(a.key, c);
-      frag.appendChild(c);
-    }
-    grid.appendChild(frag);
-    S.cards.forEach(c => S.io.observe(c));
+    $('#gridIn').textContent = '';
+    layoutGrid();
     renderCrumb();
     renderEmpty();
     wrap.scrollTop = st;
+    renderRange(true);
     status();
+  }
+  function layoutGrid() {
+    const grid = $('#grid');
+    const W = grid.clientWidth || 1;
+    G.gap = parseFloat(getComputedStyle(document.body).getPropertyValue('--gap')) || 8;
+    const cardW = (W - G.gap * (G.cols - 1)) / G.cols;
+    if (!G.nameH) G.nameH = Math.round((parseFloat(getComputedStyle(document.body).fontSize) || 12) * 1.35 + 9);
+    G.cardH = Math.round(cardW * 9 / 16 + G.nameH + 2);
+    G.rowH = G.cardH + G.gap;
+    document.documentElement.style.setProperty('--cols', G.cols);
+    const rows = Math.ceil(S.list.length / G.cols);
+    grid.style.height = rows ? Math.max(0, rows * G.rowH - G.gap) + 'px' : '0px';
+  }
+  function renderRange(force) {
+    const wrap = $('#gridwrap'), grid = $('#grid'), inn = $('#gridIn');
+    const n = S.list.length;
+    if (!n) { inn.textContent = ''; S.cards.clear(); G.first = G.last = -1; return; }
+    const y0 = wrap.scrollTop - grid.offsetTop, y1 = y0 + wrap.clientHeight;
+    const rows = Math.ceil(n / G.cols);
+    const first = Math.max(0, Math.floor(y0 / G.rowH) - 2);
+    const last = Math.min(rows - 1, Math.ceil(y1 / G.rowH) + 2);
+    if (!force && first === G.first && last === G.last) return;
+    G.first = first; G.last = last;
+    const keep = new Map(), fresh = [];
+    const frag = document.createDocumentFragment();
+    for (let i = first * G.cols, to = Math.min(n, (last + 1) * G.cols); i < to; i++) {
+      const a = S.list[i];
+      let c = S.cards.get(a.key);
+      if (!c) { c = buildCard(a); fresh.push([c, a]); }
+      keep.set(a.key, c);
+      frag.appendChild(c);
+    }
+    S.cards.forEach((c, k) => { if (!keep.has(k)) detachMedia(c); });
+    inn.textContent = '';
+    inn.style.transform = 'translateY(' + (first * G.rowH) + 'px)';
+    inn.appendChild(frag);
+    S.cards = keep;
+    for (const [c, a] of fresh) {
+      paintCard(c, a);
+      if (L.thumbState(a) === 'pending') L.prioritize(a);
+    }
+    // the real card height may differ a bit from the estimate (font): measure once, then lay out again
+    const c0 = inn.firstElementChild;
+    if (c0 && Math.abs(c0.offsetHeight - G.cardH) > 0.5) {
+      G.nameH += c0.offsetHeight - G.cardH;
+      layoutGrid();
+      G.first = -1;
+      renderRange(true);
+    }
+  }
+  function setCols(n) {
+    n = Math.max(1, Math.min(12, n));
+    if (n === G.cols) return;
+    const wrap = $('#gridwrap');
+    const topIndex = G.rowH ? Math.floor(Math.max(0, wrap.scrollTop - $('#grid').offsetTop) / G.rowH) * G.cols : 0;
+    G.cols = n;
+    L.settings.gridCols = n;
+    L.saveSettings();
+    $('#colLbl').textContent = n + (n === 1 ? ' col' : ' cols');
+    layoutGrid();
+    wrap.scrollTop = $('#grid').offsetTop + Math.floor(topIndex / n) * G.rowH;
+    G.first = -1;
+    renderRange(true);
+  }
+  function ensureVisible(i) {
+    const wrap = $('#gridwrap');
+    const y = $('#grid').offsetTop + Math.floor(i / G.cols) * G.rowH;
+    if (y < wrap.scrollTop) wrap.scrollTop = y - 4;
+    else if (y + G.cardH > wrap.scrollTop + wrap.clientHeight) wrap.scrollTop = y + G.cardH - wrap.clientHeight + 4;
+    renderRange(false);
   }
 
   function typeLabel(a) { return a.type === 'sequence' ? 'SEQ' : a.ext.toUpperCase(); }
@@ -405,7 +490,7 @@
   }
   function refreshCard(key) {
     const c = S.cards.get(key), a = L.get(key);
-    if (c && a && c._vis) paintCard(c, a);
+    if (c && a) paintCard(c, a);
   }
   function fmtDur(s) {
     if (s < 10) return s.toFixed(1) + 's';
@@ -437,6 +522,10 @@
 
   function renderCrumb() {
     const v = S.view, el = $('#crumb');
+    if (S.ai) {
+      el.innerHTML = '<b>✦ AI: “' + esc(S.ai.q) + '”</b> · ' + plural(S.list.length, 'match', 'es') + ' <span data-act="clearAi">✕ clear</span>';
+      return;
+    }
     if (v.kind === 'all') { el.innerHTML = '<b>All assets</b>'; return; }
     if (v.kind === 'fav') { el.innerHTML = '<b>Favorites</b>'; return; }
     if (v.kind === 'recent') { el.innerHTML = '<b>Recently used</b>'; return; }
@@ -486,6 +575,8 @@
     let r = '';
     if (p.thumbsLeft) r = 'Thumbnails · ' + p.thumbsLeft;
     else if (p.previewsLeft) r = 'Previews · ' + p.previewsLeft;
+    else if (L.aiState === 'loading') r = 'AI: loading model …';
+    else if (L.aiLeft) r = 'AI index · ' + L.aiLeft;
     right.classList.remove('warn', 'upd');
     if (L.update) {
       right.textContent = '⬆ Update ' + L.update.version + (r ? '  ·  ' + r : '');
@@ -539,14 +630,67 @@
     if (!c.title) c.title = tooltip(a);
     if (a.type === 'audio') { if (L.settings.audioHover) playAudio(c, a); return; }
     if (a.type !== 'video' && a.type !== 'sequence') return;
+    if (L.settings.hoverMode !== 'video') {
+      const st = L.stripFor(a);
+      if (st) { attachStrip(c, st); return; }
+      const e = L.entry(a);
+      if (L.ff && (!e || e.strip === undefined)) { L.prioritize(a); return; } // strip comes with the thumbnail
+    }
     const p = L.previewFor(a);
     if (p) attachVideo(c, p);
     else if (L.canPreview(a)) { c.classList.add('loading'); L.requestPreview(a); }
+  }
+  // hover strip: 10 frames of the clip, the mouse position picks the frame (no video decoding)
+  function attachStrip(c, st) {
+    detachMedia(c);
+    const th = c.querySelector('.th');
+    const box = document.createElement('div');
+    box.className = 'strip';
+    box.innerHTML = '<div class="sf"></div><i class="sbar"></i>';
+    const sf = box.firstChild;
+    const url = Core.fileUrl(st.path) + '?v=' + st.v;
+    box._n = st.n;
+    const img = new Image();
+    img.onload = () => {
+      if (c._media !== box) return;
+      const tw = img.naturalWidth / st.n, tht = img.naturalHeight;
+      const bw = th.clientWidth, bh = th.clientHeight, ar = tw / tht;
+      let w = bw, h = bw / ar;
+      if (h > bh) { h = bh; w = bh * ar; }
+      Object.assign(sf.style, {
+        width: w + 'px', height: h + 'px', left: (bw - w) / 2 + 'px', top: (bh - h) / 2 + 'px',
+        backgroundImage: 'url("' + url + '")', backgroundSize: (w * st.n) + 'px ' + h + 'px'
+      });
+      box._w = w;
+      box.classList.add('on');
+      scrubTo(c, c._fx == null ? 0.5 : c._fx);
+    };
+    img.src = url;
+    th.appendChild(box);
+    c._media = box;
+  }
+  function scrubTo(c, fx) {
+    const box = c._media;
+    if (!box || !box.classList || !box.classList.contains('strip') || !box._w) return;
+    const n = box._n, i = Math.min(n - 1, Math.max(0, Math.floor(fx * n)));
+    box.firstChild.style.backgroundPosition = (-i * box._w) + 'px 0';
+    box.lastChild.style.width = ((i + 1) / n * 100) + '%';
+  }
+  function onGridMove(e) {
+    const c = cardOf(e);
+    if (!c) return;
+    const r = c.getBoundingClientRect();
+    c._fx = (e.clientX - r.left) / (r.width || 1);
+    scrubTo(c, c._fx);
   }
   function hoverOut(c) {
     if (S.hover === c.dataset.k) S.hover = null;
     c.classList.remove('loading');
     detachMedia(c);
+  }
+  function onThumbForHover(a) {
+    const c = S.cards.get(a.key);
+    if (c && S.hover === a.key && !c._media && L.settings.hoverMode !== 'video') { const st = L.stripFor(a); if (st) attachStrip(c, st); }
   }
   function onPreviewReady(a) {
     const c = S.cards.get(a.key);
@@ -627,7 +771,7 @@
     if (!list.length) { S.pd = null; return; }
     d.active = true;
     d.list = list;
-    try { d.card.setPointerCapture(d.id); } catch (e) { /* ignore */ }
+    try { $('#grid').setPointerCapture(d.id); } catch (e) { /* ignore */ } // the grid stays while the virtual grid swaps cards
     detachMedia(d.card);
     closeMenu();
     document.body.classList.add('dragging');
@@ -901,6 +1045,7 @@
   }
   function closeModal(v) {
     const md = $('#modal');
+    if (md._cleanup) { try { md._cleanup(); } catch (e) { /* ignore */ } md._cleanup = null; }
     md.classList.remove('on');
     md.innerHTML = '';
     md._busy = false;
@@ -1022,12 +1167,17 @@
       '<div class="fr"><label>Theme</label><select id="sTheme">' + opt([['ae', 'After Effects (colors & font from AE)'], ['tfrog', 'tfrog (dark + lime)']], s.theme || 'ae') + '</select></div>' +
       '<h3>Library folders</h3><div id="sRoots">' + rootsHtml() + '</div>' +
       '<div class="row"><button class="btn sm" id="sAddRoot">+ Add folder</button></div>' +
-      '<h3>Previews (ffmpeg)</h3>' +
+      '<h3>Thumbnails &amp; previews</h3>' +
+      '<div class="fr"><label>Thumbnail size</label><select id="sRes">' + opt([['small', 'Small – fastest (192 px)'], ['medium', 'Medium (320 px)'], ['large', 'Large (480 px)']], s.thumbRes || 'medium') + '</select></div>' +
+      '<div class="fr"><label>Hover</label><select id="sHover">' + opt([['scrub', 'Scrub through frames (fast)'], ['video', 'Play a preview video']], s.hoverMode || 'scrub') + '</select></div>' +
+      '<div class="fr"><label>Thumbnail folder</label><input id="sCachePath" type="text" placeholder="inside each library (hidden .tfrog_library)" value="' + esc(s.cachePath || '') + '"><button class="btn sm" id="sCachePick">…</button></div>' +
+      '<p class="hint">Thumbnails, frame strips, hover videos and the AI index go here. Empty = a hidden folder inside each library.</p>' +
+      '<div class="fr"><label>Parallel jobs</label><input id="sConc" type="number" min="1" max="8" value="' + (s.concurrency || 3) + '" style="flex:0 0 60px"></div>' +
+      '<h3>ffmpeg</h3>' +
       '<div class="fr"><label>ffmpeg path</label><input id="sFf" type="text" placeholder="find automatically" value="' + esc(s.ffmpeg || '') + '"><button class="btn sm" id="sFfPick">…</button><button class="btn sm" id="sFfTest">Check</button></div>' +
       '<div id="sFfState">' + ffState() + '</div>' +
       (Core.IS_WIN ? '<div class="row"><button class="btn sm" id="sFfDl">Download ffmpeg …</button></div>' : '') +
-      '<label class="chk"><input type="checkbox" id="sBg"' + (s.bgPreviews ? ' checked' : '') + '> Build hover previews in the background</label>' +
-      '<div class="fr"><label>Parallel jobs</label><input id="sConc" type="number" min="1" max="6" value="' + (s.concurrency || 2) + '" style="flex:0 0 60px"></div>' +
+      '<label class="chk"><input type="checkbox" id="sBg"' + (s.bgPreviews ? ' checked' : '') + '> Build preview videos in the background (hover mode “video”)</label>' +
       '<label class="chk"><input type="checkbox" id="sWatch"' + (s.watch ? ' checked' : '') + '> Watch folders (pick up new files automatically)</label>' +
       '<label class="chk"><input type="checkbox" id="sAudio"' + (s.audioHover ? ' checked' : '') + '> Play audio on hover</label>' +
       '<h3>Adding to After Effects</h3>' +
@@ -1037,13 +1187,21 @@
       '<label class="chk"><input type="checkbox" id="sPlay"' + (s.atPlayhead ? ' checked' : '') + '> Start at the playhead</label>' +
       '<div class="fr"><label>Scale</label><select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select></div>' +
       '<label class="chk"><input type="checkbox" id="sDrop"' + (s.dropCleanup ? ' checked' : '') + '> Tidy up imports (project folder, duplicates, blend/fit)</label>' +
+      '<h3>AI search (SigLIP 2)</h3>' +
+      '<div id="sAiState">' + aiStateHtml() + '</div>' +
+      '<label class="chk"><input type="checkbox" id="sAiAuto"' + (s.aiAutoIndex ? ' checked' : '') + '> Index new clips automatically (after their thumbnails)</label>' +
+      '<div class="fr"><label>Python</label><input id="sAiPy" type="text" placeholder="automatic (AMVerge Scene Scout)" value="' + esc(s.aiPython || '') + '"><button class="btn sm" id="sAiPyPick">…</button></div>' +
+      '<div class="fr"><label>Model cache</label><input id="sAiHf" type="text" placeholder="automatic (HF_HOME)" value="' + esc(s.aiHfHome || '') + '"></div>' +
+      '<div class="fr"><label>Unload after</label><input id="sAiIdle" type="number" min="0" max="600" value="' + (s.aiIdleMinutes == null ? 15 : s.aiIdleMinutes) + '" style="flex:0 0 60px"><span class="hint">min idle (0 = keep loaded)</span></div>' +
+      '<label class="chk"><input type="checkbox" id="sAiDl"' + (s.aiAllowDownload ? ' checked' : '') + '> Allow downloading the model if it\'s missing (≈ 4.5 GB)</label>' +
+      '<div class="row"><button class="btn sm" id="sAiLoad">Load model</button><button class="btn sm" id="sAiIndex">Build AI index</button><button class="btn sm" id="sAiStop">Unload</button></div>' +
       '<h3>Updates</h3>' +
       '<p class="hint">Installed: <b>v' + esc(L.version) + '</b> · from <span class="mono">github.com/' + esc(L.updateRepo) + '</span></p>' +
       '<label class="chk"><input type="checkbox" id="sAutoUpd"' + (s.autoUpdate ? ' checked' : '') + '> Check for updates when the panel opens</label>' +
       '<div class="row"><button class="btn sm" id="sUpd">Check for updates</button></div><div id="sUpdState"></div>' +
       '<h3>Maintenance</h3>' +
       '<div class="row"><button class="btn sm" id="sClear">Clear cache</button><button class="btn sm" id="sCache">Open cache folder</button><button class="btn sm" id="sReload">Reload panel</button><button class="btn sm" id="sCfg">Settings folder</button></div>' +
-      '<p class="hint">Thumbnails and previews are stored in a hidden <span class="mono">' + Core.CACHE_DIR + '</span> folder inside each library folder and are rebuilt automatically when missing.</p>';
+      '<p class="hint">Thumbnails, frame strips and the AI index live ' + (s.cachePath ? 'in <span class="mono">' + esc(s.cachePath) + '</span>' : 'in a hidden <span class="mono">' + Core.CACHE_DIR + '</span> folder inside each library') + ' and are rebuilt automatically when missing.</p>';
 
     await openModal('Settings', body, [{ label: 'Done', pri: true, value: true }], md => {
       const bindChk = (id, key, after) => $(id, md).addEventListener('change', e => { s[key] = e.target.checked; L.saveSettings(); if (after) after(); });
@@ -1055,7 +1213,31 @@
       bindChk('#sPlay', 'atPlayhead');
       bindChk('#sDrop', 'dropCleanup');
       bindChk('#sAutoUpd', 'autoUpdate');
-      $('#sConc', md).addEventListener('change', e => { s.concurrency = Math.max(1, Math.min(6, +e.target.value || 2)); L.saveSettings(); });
+      $('#sConc', md).addEventListener('change', e => { s.concurrency = Math.max(1, Math.min(8, +e.target.value || 3)); L.saveSettings(); });
+      $('#sRes', md).addEventListener('change', e => { s.thumbRes = e.target.value; L.saveSettings(); L.queueAll(); toast('Thumbnails are rebuilt in the background'); });
+      $('#sHover', md).addEventListener('change', e => { s.hoverMode = e.target.value; L.saveSettings(); L.queueAll(); });
+      const setCache = async p => {
+        p = String(p || '').trim();
+        if (p === (s.cachePath || '')) return;
+        closeModal(true);
+        toast(p ? 'Thumbnails now go to ' + p : 'Thumbnails now go into each library');
+        await L.setCachePath(p);
+      };
+      $('#sCachePath', md).addEventListener('change', e => setCache(e.target.value));
+      $('#sCachePick', md).addEventListener('click', async () => { const p = await pickFolderInline('Choose a thumbnail folder'); if (p) setCache(p); });
+      const aiRefresh = () => { const el = $('#sAiState', md); if (el) el.innerHTML = aiStateHtml(); };
+      const offAi = () => aiRefresh();
+      L.on('ai', offAi);
+      bindChk('#sAiAuto', 'aiAutoIndex', () => { if (s.aiAutoIndex && L.aiEnv()) L.aiIndex().catch(() => {}); });
+      bindChk('#sAiDl', 'aiAllowDownload');
+      $('#sAiPy', md).addEventListener('change', e => { s.aiPython = e.target.value.trim(); L.saveSettings(); L.aiStop(); aiRefresh(); });
+      $('#sAiPyPick', md).addEventListener('click', () => { const r = CEP.openDialog(false, false, 'Choose python.exe'); if (r && r[0]) { $('#sAiPy', md).value = r[0]; s.aiPython = r[0]; L.saveSettings(); L.aiStop(); aiRefresh(); } });
+      $('#sAiHf', md).addEventListener('change', e => { s.aiHfHome = e.target.value.trim(); L.saveSettings(); L.aiStop(); aiRefresh(); });
+      $('#sAiIdle', md).addEventListener('change', e => { s.aiIdleMinutes = Math.max(0, parseInt(e.target.value, 10) || 0); L.saveSettings(); });
+      $('#sAiLoad', md).addEventListener('click', () => L.aiStart().catch(() => {}).then(aiRefresh));
+      $('#sAiIndex', md).addEventListener('click', () => { L.aiIndex().catch(e => toast('AI index: ' + e.message, true)); setTimeout(aiRefresh, 300); });
+      $('#sAiStop', md).addEventListener('click', () => { L.aiStop(); aiRefresh(); });
+      md._cleanup = () => L.removeListener('ai', offAi);
       $('#sPf', md).addEventListener('change', e => { s.projectFolder = e.target.value.trim(); L.saveSettings(); });
       $('#sFit', md).addEventListener('change', e => { s.fit = e.target.value; L.saveSettings(); });
       $('#sTheme', md).addEventListener('change', e => { s.theme = e.target.value; L.saveSettings(); applyTheme(); });
@@ -1120,6 +1302,77 @@
   function reloadPanel() {
     try { L.flushAll(); } catch (e) { /* ignore */ }
     location.reload();
+  }
+
+  /* ================= AI search (SigLIP 2, like AMVerge's Scene Scout) ================= */
+  function renderAiButton() {
+    const b = $('#qAi');
+    if (!b) return;
+    b.classList.toggle('on', S.aiMode);
+    b.classList.toggle('busy', L.aiState === 'loading');
+    b.title = S.aiMode ? 'AI search on – describe a scene and press Enter (click: back to name search)' : 'AI search – describe a scene, e.g. “girl crying in the rain”';
+  }
+  function setAiMode(on) {
+    if (on && !L.settings.aiEnabled) { L.settings.aiEnabled = true; L.saveSettings(); }
+    if (on && !L.aiEnv()) { aiSetupDialog(); return; }
+    S.aiMode = on;
+    const q = $('#q');
+    q.placeholder = on ? 'Describe a scene … ↵' : 'Search …';
+    document.body.classList.toggle('ai-mode', on);
+    if (!on && S.ai) { S.ai = null; S.q = q.value.trim(); renderGrid(); }
+    else if (!on) { S.q = q.value.trim(); renderGrid(); }
+    else {
+      S.q = '';
+      renderGrid();
+      L.aiStart().catch(() => {}); // load the model while typing
+    }
+    renderAiButton();
+    q.focus();
+  }
+  function clearAi() {
+    S.ai = null;
+    $('#q').value = '';
+    $('.search').classList.remove('has');
+    renderGrid();
+  }
+  async function runAiSearch(text) {
+    if (!text) { clearAi(); return; }
+    renderAiButton();
+    toast(L.aiState === 'ready' ? 'Searching …' : 'Loading the AI model … (first search takes a moment)');
+    try {
+      const hits = await L.aiSearch(text, 600);
+      S.ai = { q: text, order: hits.map(h => h.a.key), score: new Map(hits.map(h => [h.a.key, h.score])) };
+      $('#gridwrap').scrollTop = 0;
+      renderGrid();
+      if (!hits.length) toast('No AI index yet – it is built in the background after the thumbnails (see status bar).', true);
+      else if (L.aiLeft) toast('Still indexing ' + L.aiLeft + ' clips – results get more complete.');
+      if (!L.aiLeft && L.aiShouldAutoIndex()) L.aiIndex({ auto: true }).catch(() => {});
+    } catch (e) {
+      toast('AI search failed: ' + e.message, true);
+    }
+    renderAiButton();
+  }
+  function aiSetupDialog() {
+    openModal('AI search',
+      '<p>AI search finds clips by describing them – “girl crying in the rain”, “close-up of eyes”, “city at night”. It uses Google\'s <b>SigLIP 2</b>, the same model as Scene Scout in AMVerge, and runs on your graphics card.</p>' +
+      '<p class="hint bad">No AI environment found.</p>' +
+      '<p class="hint">Easiest: install the <b>Scene Scout</b> AI pack in AMVerge and use Scene Scout once (it downloads the model). The panel finds it automatically – nothing is downloaded twice.</p>' +
+      '<p class="hint">Or point the panel to any Python with <span class="mono">torch</span> + <span class="mono">transformers</span> under ⚙ › AI search.</p>',
+      [{ label: 'Settings', value: 'set' }, { label: 'OK', pri: true, value: true }]).then(v => { if (v === 'set') openSettings(); });
+  }
+  function aiStateHtml() {
+    const env = L.aiEnv();
+    let h = '';
+    if (!env) h += '<p class="hint bad">No AI environment found (AMVerge Scene Scout pack or own Python).</p>';
+    else {
+      h += '<p class="hint">' + (env.source === 'amverge' ? 'Using AMVerge\'s Scene Scout environment' : 'Using your Python') +
+        ' · model ' + (env.modelReady ? '<span class="ok">downloaded</span>' : '<span class="bad">not downloaded yet</span>') + '<br><span class="mono">' + esc(env.python) + '</span></p>';
+    }
+    if (L.aiState === 'ready' && L.aiInfo) h += '<p class="hint ok">✓ Ready on ' + esc(L.aiInfo.gpu || L.aiInfo.device) + (L.aiLeft ? ' · indexing ' + L.aiLeft + ' clips' : '') + '</p>';
+    else if (L.aiState === 'loading') h += '<p class="hint">Loading the model …</p>';
+    else if (L.aiState === 'error') h += '<p class="hint bad">' + esc(L.aiError) + '</p>';
+    else h += '<p class="hint">Model not loaded (loads on the first AI search' + (L.settings.aiAutoIndex ? ' or for indexing' : '') + ').</p>';
+    return h;
   }
 
   /* ================= ffmpeg ================= */
@@ -1236,10 +1489,7 @@
   }
 
   /* ================= Keyboard ================= */
-  function gridCols() {
-    const cs = getComputedStyle($('#grid')).gridTemplateColumns;
-    return Math.max(1, cs.split(' ').filter(Boolean).length);
-  }
+  function gridCols() { return G.cols; }
   function moveSel(d) {
     if (!S.list.length) return;
     let i = S.anchor ? S.list.findIndex(a => a.key === S.anchor) : -1;
@@ -1247,8 +1497,7 @@
     const a = S.list[i];
     S.sel.clear(); S.sel.add(a.key); S.anchor = a.key;
     paintSel();
-    const c = S.cards.get(a.key);
-    if (c) c.scrollIntoView({ block: 'nearest' });
+    ensureVisible(i);
     status();
   }
   function onKey(e) {
@@ -1259,7 +1508,7 @@
       if (S.pd && S.pd.active) { cancelDrag(); return; }
       if (menuOpen()) closeMenu();
       else if (modalOpen()) { if (!$('#modal')._busy) closeModal(null); }
-      else if (typing && e.target.id === 'q') { if (e.target.value) { e.target.value = ''; S.q = ''; $('.search').classList.remove('has'); renderGrid(); } else e.target.blur(); }
+      else if (typing && e.target.id === 'q') { if (e.target.value || S.ai) { e.target.value = ''; S.q = ''; S.ai = null; $('.search').classList.remove('has'); renderGrid(); } else e.target.blur(); }
       else { S.sel.clear(); paintSel(); status(); }
       return;
     }

@@ -79,8 +79,10 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 | **Double-click** / **Enter**             | Adds the asset to the active comp – at the playhead, above the selected layer, with the folder's blend/fit |
 | **Drag** a card out of the panel and let go over After Effects | Added to the active comp at the playhead (same as double-click) |
 | Right-click                              | Add with Screen/Add/Multiply/…, replace selected layers, import only, favorite, show in Explorer |
-| Hover                                    | Video / sequence preview                                                                |
+| Hover                                    | Scrub through 10 frames of the clip with the mouse (or play a preview video – ⚙ › *Hover*) |
 | `Ctrl+F` or `/`                          | Search (names and folders)                                                              |
+| **✦ AI** in the search field             | AI search: describe a scene (“girl crying in the rain”) and press Enter                 |
+| `−` / `+` (Grid: N cols), `Ctrl` + mouse wheel | Number of columns (1–12)                                                       |
 | Arrows, `Ctrl+A`, `Shift`/`Ctrl`-click   | Selection                                                                               |
 | `F`                                      | Toggle favorite                                                                         |
 | `F5`                                     | Rescan                                                                                  |
@@ -89,6 +91,19 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 Imports go into the project folder **"tfrog Library"**, with the library's folder structure rebuilt inside. Files that are already in the project are reused, not imported again. All of this can be changed under ⚙ › *Adding to After Effects*.
 
 > **How drag works:** After Effects doesn't accept drags from extension panels. So the panel doesn't use the browser's drag & drop (that would show a 🚫 cursor over AE): it keeps the mouse while you hold the button, shows a small preview of the card inside the panel and a copy cursor everywhere. Let go outside the panel = add to the active comp at the playhead. Let go on a folder in the left bar = move the files there. `Esc` cancels.
+
+## AI search
+
+Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe what you're looking for and press Enter – clips and images are sorted by how well they match. It uses Google's **SigLIP 2** (`google/siglip2-so400m-patch16-naflex`) on your graphics card and looks at the thumbnail plus the 10 frames of the hover strip of every clip.
+
+- **No extra install if you have AMVerge:** the panel uses AMVerge's Scene Scout environment (Python + model) automatically – use Scene Scout in AMVerge once so the model is downloaded. Nothing is downloaded twice.
+- Without AMVerge: ⚙ › *AI search* › *Python* – any Python with `torch`, `transformers`, `pillow` and `numpy`. Tick *Allow downloading the model* once (≈ 4.5 GB).
+- The index is built in the background after the thumbnails (status bar: *AI index · N*) and stored next to the thumbnails (`ai/`). Only new or changed files are indexed again.
+- The model is unloaded after 15 minutes without use (⚙ › *Unload after*), so the VRAM is free for After Effects.
+
+## Big libraries
+
+Folders with thousands of clips stay fast: only the visible cards exist in the panel (virtual grid), thumbnails are small JPGs made once by ffmpeg (⚙ › *Thumbnail size*: small 192 px / medium 320 px / large 480 px), and the hover preview is a single strip image of 10 frames instead of a video. ⚙ › *Parallel jobs* (up to 8) makes the first run faster.
 
 ## Look
 
@@ -99,7 +114,7 @@ Imports go into the project folder **"tfrog Library"**, with the library's folde
 - Panel: `%APPDATA%\Adobe\CEP\extensions\tfrog.library`
 - Settings & favorites: `%APPDATA%\tfrog\library\settings.json`
 - Downloaded ffmpeg: `%APPDATA%\tfrog\library\ffmpeg`
-- Thumbnail/preview cache: hidden `.tfrog_library` folder inside each library folder (`thumbs/`, `previews/`, `index.json`). It travels with the library, is rebuilt automatically when files change or go missing and can be deleted any time (⚙ › *Clear cache* / *Open cache folder*). If a library folder is read-only the cache goes to `%APPDATA%\tfrog\library\cache`.
+- Thumbnail folder: by default a hidden `.tfrog_library` folder inside each library folder (`thumbs/`, `strips/`, `previews/`, `ai/`, `index.json`) – it travels with the library. ⚙ › *Thumbnail folder* puts all of it into one folder of your choice instead (e.g. on a fast SSD; one subfolder per library). It is rebuilt automatically when files change or go missing and can be deleted any time (⚙ › *Clear cache* / *Open cache folder*). If a library folder is read-only the cache goes to `%APPDATA%\tfrog\library\cache`.
 
 ## Troubleshooting
 

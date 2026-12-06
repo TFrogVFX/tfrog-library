@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+- **AI search** (like Scene Scout in AMVerge): ✦ AI in the search field, describe a scene, Enter. SigLIP 2 on the GPU; uses AMVerge's Scene Scout environment automatically (or your own Python). Index is built in the background and saved next to the thumbnails; model unloads when idle.
+- **Big libraries (7000+ clips):** virtual grid – only visible cards exist; low-res thumbnails (small/medium/large); hover scrubs through a 10-frame strip made in the same ffmpeg run as the thumbnail (no video decoding while hovering). Up to 8 parallel jobs.
+- **Thumbnail folder:** ⚙ › Thumbnail folder – one folder of your choice for all thumbnails, strips, previews and the AI index (default: hidden folder inside each library).
+- **Columns instead of the size slider:** − Grid: N cols + (1–12), also Ctrl + mouse wheel.
+- Existing thumbnails are rebuilt once (to add the frame strips).
+
 ## 1.2.3
 - Signed `tfrog-library.zxp` for the aescripts ZXP/UXP Installer – built automatically for every version (GitHub Releases).
 - Updates for ZXP installs: in a protected folder the update button downloads the new .zxp; otherwise the panel updates in place and switches to unsigned mode (PlayerDebugMode).

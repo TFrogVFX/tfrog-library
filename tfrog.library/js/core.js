@@ -29,8 +29,12 @@
   const CACHE_VER = 1;
   const CONFIG_FILE = '_tfrog.json';
   const IS_WIN = process.platform === 'win32';
-  const THUMB = 400;   // max edge of a thumbnail
-  const PREV = 360;    // max edge of a hover preview
+  const THUMB_SIZES = { small: 192, medium: 320, large: 480 }; // max edge of a thumbnail
+  const STRIP_N = 10;                                          // frames in a hover strip
+  const STRIP_W = { small: 160, medium: 200, large: 240 };    // width of one strip frame
+  const PREV = 360;    // max edge of a hover video (hover mode "video")
+  const AI_MODEL = 'google/siglip2-so400m-patch16-naflex';     // same model as AMVerge's Scene Scout
+  const AI_TYPES = new Set(['video', 'sequence', 'image']);
 
   const TYPES = {
     video: ['mov', 'mp4', 'm4v', 'avi', 'mxf', 'mpg', 'mpeg', 'mts', 'm2ts', 'wmv'],
@@ -58,10 +62,20 @@
   const DEFAULTS = {
     roots: [],
     ffmpeg: '',
-    thumbSize: 150,
+    gridCols: 4,
+    thumbRes: 'medium',      // small | medium | large
+    hoverMode: 'scrub',      // scrub (frame strip) | video (webm)
+    cachePath: '',           // '' = hidden .tfrog_library inside each library, else own thumbnail folder
     recursive: true,
-    bgPreviews: true,
-    concurrency: 2,
+    bgPreviews: false,       // hover videos in the background (only for hoverMode "video")
+    concurrency: 3,
+    aiEnabled: true,
+    aiAutoIndex: true,
+    aiPython: '',            // '' = find AMVerge's Scene Scout environment
+    aiHfHome: '',
+    aiModel: '',
+    aiAllowDownload: false,
+    aiIdleMinutes: 15,
     watch: true,
     projectFolder: 'tfrog Library',
     mirrorFolders: true,
@@ -232,7 +246,7 @@
     return m;
   }
 
-  async function genThumb(ff, a, meta, dir, ck) {
+  async function genThumb(ff, a, meta, dir, ck, size, stripW) {
     await fsp.mkdir(path.join(dir, 'thumbs'), { recursive: true });
     const png = !!(meta.alpha || meta.pix === 'pal8' || a.type === 'audio');
     const rel = 'thumbs/' + ck + (png ? '.png' : '.jpg');
@@ -240,11 +254,40 @@
     try { fs.unlinkSync(out); } catch (e) { /* ignore */ }
     // JPG: full-range YUV (correct blacks), no deprecated yuvj formats -> works with old and new ffmpeg
     const enc = png ? ['-pix_fmt', 'rgba'] : ['-q:v', '3', '-strict', 'unofficial'];
-    const vf = scaleF(THUMB) + (png ? '' : ':out_range=full');
+    const vfT = scaleF(size) + (png ? '' : ':out_range=full');
+    const res = { thumb: null, strip: null, sn: 0 };
+
+    // videos + sequences: thumbnail and hover strip from ONE decode pass
+    if (a.type === 'video' || a.type === 'sequence') {
+      await fsp.mkdir(path.join(dir, 'strips'), { recursive: true });
+      const srel = 'strips/' + ck + '.jpg';
+      const sout = path.join(dir, srel);
+      try { fs.unlinkSync(sout); } catch (e) { /* ignore */ }
+      let inp, dur;
+      if (a.type === 'sequence') {
+        dur = a.seq.count / 24;
+        inp = ['-f', 'image2', '-framerate', '24', '-start_number', String(a.seq.start)].concat(trc(a.seq.ext), ['-i', a.seq.pattern]);
+      } else {
+        dur = meta.dur || 0;
+        inp = (dur > 90 ? ['-skip_frame', 'nokey'] : []).concat(['-i', a.path]); // long clips: keyframes are enough
+      }
+      const fps = dur > 0 ? Math.max(0.01, STRIP_N / dur) : 2;
+      const mid = Math.floor(STRIP_N * 0.3);
+      const fc = '[0:v]fps=' + fps.toFixed(5) + ',split=2[a][b];' +
+        '[a]scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1[s];' +
+        "[b]select='eq(n\\," + mid + ")'," + vfT + '[t]';
+      const r = await run(ff, PRE.concat(inp, ['-filter_complex', fc,
+        '-map', '[t]', '-frames:v', '1'], enc, ['-update', '1', out,
+        '-map', '[s]', '-frames:v', '1', '-q:v', '4', '-strict', 'unofficial', '-update', '1', sout]), 180000);
+      if (exists(sout) && fs.statSync(sout).size > 0) { res.strip = srel; res.sn = STRIP_N; }
+      if (exists(out) && fs.statSync(out).size > 0) { res.thumb = rel; return res; }
+      if (r.code !== 0 && !res.strip) log('strip/thumb failed for ' + a.file + ': ' + lastLine(r.err));
+    }
+
     let tries;
     if (a.type === 'audio') {
       tries = [PRE.concat(['-i', a.path, '-filter_complex',
-        'aformat=channel_layouts=mono,showwavespic=s=480x160:colors=0xc4f240', '-frames:v', '1', '-update', '1', out])];
+        'aformat=channel_layouts=mono,showwavespic=s=480x160:colors=0x9aa0a6', '-frames:v', '1', '-update', '1', out])];
     } else {
       let inp;
       if (a.type === 'video') {
@@ -252,15 +295,16 @@
         inp = [t > 0 ? ['-ss', t.toFixed(3), '-i', a.path] : ['-i', a.path], ['-i', a.path]];
       } else if (a.type === 'sequence') inp = [trc(a.seq.ext).concat(['-i', a.seq.mid])];
       else inp = [trc(a.ext).concat(['-i', a.path])];
-      tries = inp.map(i => PRE.concat(i, ['-frames:v', '1', '-vf', vf], enc, ['-update', '1', out]));
+      tries = inp.map(i => PRE.concat(i, ['-frames:v', '1', '-vf', vfT], enc, ['-update', '1', out]));
     }
     let r = null;
     for (const args of tries) {
       r = await run(ff, args, 90000);
-      if (exists(out) && fs.statSync(out).size > 0) return rel;
+      if (exists(out) && fs.statSync(out).size > 0) { res.thumb = rel; return res; }
     }
     throw new Error(lastLine(r && r.err));
   }
+  const log = m => { if (typeof console !== 'undefined') console.warn('[tfrog]', m); };
 
   async function genPreview(ff, vp9, a, meta, dir, ck) {
     await fsp.mkdir(path.join(dir, 'previews'), { recursive: true });
@@ -437,9 +481,11 @@
 
   /* ---------- Cache ---------- */
   class Cache {
-    constructor(rootPath, fallbackBase) {
+    constructor(rootPath, fallbackBase, customBase) {
       this.root = rootPath;
-      const primary = path.join(rootPath, CACHE_DIR);
+      const primary = customBase
+        ? path.join(customBase, (safeName(path.basename(String(rootPath).replace(/[\\/]+$/, ''))) || 'library') + '-' + sha(normKey(rootPath)).slice(0, 8))
+        : path.join(rootPath, CACHE_DIR);
       try {
         const isNew = !exists(primary);
         fs.mkdirSync(primary, { recursive: true });
@@ -447,7 +493,7 @@
         fs.writeFileSync(probeFile, '1');
         fs.unlinkSync(probeFile);
         this.dir = primary;
-        if (IS_WIN && isNew) { try { cp.spawn('attrib', ['+h', primary], { windowsHide: true }).on('error', () => {}); } catch (e) { /* ignore */ } }
+        if (IS_WIN && isNew && !customBase) { try { cp.spawn('attrib', ['+h', primary], { windowsHide: true }).on('error', () => {}); } catch (e) { /* ignore */ } }
       } catch (e) {
         this.dir = path.join(fallbackBase, 'cache', sha(normKey(rootPath)));
         fs.mkdirSync(this.dir, { recursive: true });
@@ -476,20 +522,22 @@
     }
     abs(rel) { return rel ? path.join(this.dir, rel) : null; }
     _unlinkFiles(e, keep) {
-      ['thumb', 'preview'].forEach(k => {
+      ['thumb', 'preview', 'strip'].forEach(k => {
         if (e[k] && (!keep || keep[k] !== e[k])) { try { fs.unlinkSync(path.join(this.dir, e[k])); } catch (x) { /* ignore */ } }
       });
     }
     invalidate(a) { const e = this.items[a.ck]; if (e) { this._unlinkFiles(e); delete this.items[a.ck]; this.save(); } }
-    save() { clearTimeout(this._t); this._t = setTimeout(() => this.flush(), 1500); }
+    save() { if (!this._t) this._t = setTimeout(() => this.flush(), 4000); }
     flush() {
       clearTimeout(this._t);
+      this._t = null;
       try { writeJsonSync(this.file, { v: CACHE_VER, items: this.items }); } catch (e) { /* ignore */ }
     }
     clear() {
       clearTimeout(this._t);
       try { rmrf(path.join(this.dir, 'thumbs')); } catch (e) { /* ignore */ }
       try { rmrf(path.join(this.dir, 'previews')); } catch (e) { /* ignore */ }
+      try { rmrf(path.join(this.dir, 'strips')); } catch (e) { /* ignore */ }
       this.items = {};
       this.flush();
     }
@@ -602,6 +650,114 @@
     return out;
   }
 
+  /* ---------- AI search: SigLIP 2 in a Python worker (ai/tfrog_ai.py) ---------- */
+  function hfModelDir(hfHome, model) {
+    let hub;
+    if (hfHome) hub = path.join(hfHome, 'hub');
+    else if (process.env.HF_HUB_CACHE) hub = process.env.HF_HUB_CACHE;
+    else if (process.env.HF_HOME) hub = path.join(process.env.HF_HOME, 'hub');
+    else hub = path.join(os.homedir(), '.cache', 'huggingface', 'hub');
+    return path.join(hub, 'models--' + String(model).replace(/\//g, '--'));
+  }
+  // Python with torch + transformers: own setting, else AMVerge's Scene Scout environment
+  function findAiEnv(settings) {
+    const model = settings.aiModel || AI_MODEL;
+    const exe = IS_WIN ? path.join('Scripts', 'python.exe') : path.join('bin', 'python');
+    const found = [];
+    const add = (python, hfHome, source) => {
+      if (!python || !exists(python) || found.some(f => f.python.toLowerCase() === python.toLowerCase())) return;
+      const hf = hfHome && exists(hfHome) ? hfHome : '';
+      found.push({ python, hfHome: hf, source, modelReady: exists(hfModelDir(hf, model)) || exists(hfModelDir('', model)) });
+    };
+    if (settings.aiPython) add(settings.aiPython, settings.aiHfHome || '', 'custom');
+    const home = os.homedir();
+    const la = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const ad = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    const roots = [];
+    const custom = readText(path.join(ad, 'app.amverge', 'ai_storage_path.txt')).trim();
+    if (custom) roots.push(custom);
+    if (IS_WIN) {
+      roots.push(path.join(la, 'AMVerge'), path.join(la, 'AMVerge', 'ai'), path.join(la, 'Programs', 'AMVerge', 'ai'));
+      'CDEFGH'.split('').forEach(d => roots.push(d + ':\\AMVerge\\ai'));
+    } else {
+      roots.push(path.join(home, 'Library', 'Application Support', 'AMVerge'), path.join(home, '.local', 'share', 'AMVerge'));
+    }
+    roots.push(path.join(ad, 'app.amverge'));
+    for (const r of roots) {
+      add(path.join(r, 'runtime', 'pyenv', exe), path.join(r, 'hf-cache'), 'amverge');
+      add(path.join(r, 'pyenv', exe), path.join(r, 'hf-cache'), 'amverge');
+    }
+    found.sort((x, y) => (y.source === 'custom') - (x.source === 'custom') || y.modelReady - x.modelReady);
+    return found[0] || null;
+  }
+
+  class AiWorker extends EventEmitter {
+    constructor(script) {
+      super();
+      this.script = script;
+      this.proc = null;
+      this.buf = '';
+      this.nextId = 1;
+      this.waiting = new Map();
+      this.errTail = '';
+    }
+    get running() { return !!this.proc; }
+    start(env) {
+      if (this.proc) return;
+      const e = Object.assign({}, process.env, {
+        PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', TOKENIZERS_PARALLELISM: 'false',
+        TRANSFORMERS_VERBOSITY: 'error', HF_HUB_DISABLE_PROGRESS_BARS: '1'
+      });
+      if (env.hfHome) { e.HF_HOME = env.hfHome; e.HF_HUB_CACHE = path.join(env.hfHome, 'hub'); delete e.TRANSFORMERS_CACHE; }
+      if (env.fake) e.TFROG_AI_FAKE = '1';
+      this.errTail = '';
+      this.proc = cp.spawn(env.python, ['-u', this.script], { env: e, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      this.proc.stdout.on('data', d => {
+        this.buf += d;
+        let i;
+        while ((i = this.buf.indexOf('\n')) >= 0) {
+          const line = this.buf.slice(0, i).trim();
+          this.buf = this.buf.slice(i + 1);
+          if (!line) continue;
+          let m;
+          try { m = JSON.parse(line); } catch (x) { continue; }
+          const w = m.id != null && this.waiting.get(m.id);
+          if (!w) continue;
+          this.waiting.delete(m.id);
+          clearTimeout(w.t);
+          if (m.ok) w.resolve(m); else w.reject(new Error(m.error || 'AI worker error'));
+        }
+      });
+      this.proc.stderr.on('data', d => { this.errTail = (this.errTail + String(d)).slice(-3000); });
+      this.proc.on('error', err => { this.errTail += '\n' + String(err); });
+      this.proc.on('exit', code => {
+        this.proc = null;
+        const why = (this.errTail.trim().split(/\r?\n/).filter(l => !/^\s*$/.test(l)).pop() || ('exit code ' + code)).slice(0, 300);
+        this.waiting.forEach(w => { clearTimeout(w.t); w.reject(new Error('AI worker stopped: ' + why)); });
+        this.waiting.clear();
+        this.emit('exit', why);
+      });
+    }
+    request(cmd, data, timeoutMs) {
+      return new Promise((resolve, reject) => {
+        if (!this.proc) { reject(new Error('AI worker isn\'t running')); return; }
+        const id = this.nextId++;
+        const t = setTimeout(() => { this.waiting.delete(id); reject(new Error('AI worker timeout (' + cmd + ')')); }, timeoutMs || 120000);
+        this.waiting.set(id, { resolve, reject, t });
+        const line = JSON.stringify(Object.assign({ id, cmd }, data || {}))
+          .replace(/[\u007f-\uffff]/g, c => '\\u' + ('0000' + c.charCodeAt(0).toString(16)).slice(-4));
+        try { this.proc.stdin.write(line + '\n'); }
+        catch (e) { clearTimeout(t); this.waiting.delete(id); reject(e); }
+      });
+    }
+    stop() {
+      if (!this.proc) return;
+      try { this.proc.stdin.write('{"cmd":"quit"}\n'); } catch (e) { /* ignore */ }
+      const p = this.proc;
+      setTimeout(() => { try { p.kill(); } catch (e) { /* ignore */ } }, 4000);
+    }
+  }
+
   /* ---------- Library ---------- */
   class Library extends EventEmitter {
     constructor(opts) {
@@ -611,6 +767,11 @@
       this.extPath = opts.extPath || null;
       this.version = manifestVersion(this.extPath) || FALLBACK_VERSION;
       this.update = null;
+      this.ai = null;            // AiWorker
+      this.aiState = 'off';      // off | loading | ready | error
+      this.aiInfo = null;
+      this.aiError = '';
+      this.aiLeft = 0;           // clips still to index
       this.settings = JSON.parse(JSON.stringify(DEFAULTS));
       this.roots = [];
       this.assets = [];
@@ -661,11 +822,29 @@
 
     cacheFor(rootPath) {
       let c = this.caches.get(rootPath);
-      if (!c) { c = new Cache(rootPath, this.dir); this.caches.set(rootPath, c); }
+      if (!c) { c = new Cache(rootPath, this.dir, String(this.settings.cachePath || '').trim()); this.caches.set(rootPath, c); }
       return c;
     }
     entry(a) { const c = this.caches.get(a.root); return c ? c.get(a) : null; }
     meta(a) { const e = this.entry(a); return e && e.meta ? e.meta : null; }
+
+    thumbSize() { return THUMB_SIZES[this.settings.thumbRes] || THUMB_SIZES.medium; }
+    stripWidth() { return STRIP_W[this.settings.thumbRes] || STRIP_W.medium; }
+    stripFor(a) {
+      const e = this.entry(a);
+      return e && e.strip ? { path: this.cacheFor(a.root).abs(e.strip), v: e.tv || 0, n: e.sn || STRIP_N } : null;
+    }
+    // thumbnail folder changed: forget the open caches, scan again (thumbnails are rebuilt in the new place)
+    async setCachePath(p) {
+      this.caches.forEach(c => c.flush());
+      this.caches.clear();
+      this.jobs.clear(); this.hi = []; this.lo = [];
+      this.settings.cachePath = p || '';
+      this.saveSettings();
+      if (this.ai) this.aiStop();
+      await this.scanAll();
+    }
+    cacheDirs() { return this.roots.filter(r => !r.error).map(r => ({ root: r.name, dir: this.cacheFor(r.path).dir })); }
 
     thumbable(a) {
       return a.type === 'video' || a.type === 'sequence' || a.type === 'audio' || (a.type === 'image' && FF_IMG.has(a.ext));
@@ -700,10 +879,13 @@
     }
     _needsThumb(a) {
       if (!this.ff) return false;
-      if (!this.thumbable(a) && !(a.side && a.side.thumb)) return false;
+      if (!this.thumbable(a)) return false;
       const e = this.entry(a);
-      if (a.side && a.side.thumb) return !(e && e.meta) && this.thumbable(a);
-      return !(e && e.thumb !== undefined);
+      if (!e || e.thumb === undefined) return true;
+      if (e.thumb === null) return false;                                    // failed before - don't retry every scan
+      if (e.tsz !== undefined && e.tsz !== this.thumbSize()) return true;    // thumbnail size changed
+      if ((a.type === 'video' || a.type === 'sequence') && e.strip === undefined) return true; // no hover strip yet
+      return false;
     }
     _needsPreview(a) {
       if (a.type !== 'video' && a.type !== 'sequence') return false;
@@ -736,7 +918,7 @@
       return null;
     }
     _pump() {
-      const conc = Math.max(1, Math.min(6, parseInt(this.settings.concurrency, 10) || 2));
+      const conc = Math.max(1, Math.min(8, parseInt(this.settings.concurrency, 10) || 3));
       while (this.running < conc) {
         const job = this._next();
         if (!job) break;
@@ -752,7 +934,7 @@
         });
       }
       if (!this.running && !this.hi.length && !this.lo.length) {
-        if (this.ff && this.settings.bgPreviews && !this._bgDone) {
+        if (this.ff && this.settings.bgPreviews && this.settings.hoverMode === 'video' && !this._bgDone) {
           this._bgDone = true;
           let n = 0;
           for (const a of this.assets) if (this._needsPreview(a)) { this._enqueue('preview', a, false); n++; }
@@ -773,7 +955,7 @@
       const c = this.caches.get(a.root);
       if (c) c.invalidate(a);
       this._enqueue('thumb', a, true);
-      if (a.type === 'video' || a.type === 'sequence') this._enqueue('preview', a, true);
+      if ((a.type === 'video' || a.type === 'sequence') && this.settings.hoverMode === 'video') this._enqueue('preview', a, true);
       this._pump();
     }
 
@@ -784,8 +966,13 @@
       const f = {};
       try {
         if (!cur.meta && this.thumbable(a)) f.meta = await probe(this.ff.path, a);
-        if (!(a.side && a.side.thumb) && this.thumbable(a)) {
-          f.thumb = await genThumb(this.ff.path, a, f.meta || cur.meta || {}, c.dir, a.ck);
+        if (this.thumbable(a)) {
+          const size = this.thumbSize();
+          const r = await genThumb(this.ff.path, a, f.meta || cur.meta || {}, c.dir, a.ck, size, this.stripWidth());
+          f.thumb = r.thumb;
+          f.tsz = size;
+          f.strip = r.strip;
+          f.sn = r.sn;
           f.tv = Date.now();
         }
       } catch (err) {
@@ -980,6 +1167,156 @@
       await this.scanAll();
     }
 
+    /* --- AI search --- */
+    aiEnv() { return findAiEnv(this.settings); }
+    aiModel() { return String(this.settings.aiModel || AI_MODEL).trim(); }
+    _aiTouch() {
+      clearTimeout(this._aiIdle);
+      const min = parseInt(this.settings.aiIdleMinutes, 10);
+      if (min > 0) this._aiIdle = setTimeout(() => { if (!this._aiIndexing) this.aiStop(); }, min * 60000);
+    }
+    async aiStart(envOverride) {
+      if (this.aiState === 'ready' && this.ai && this.ai.running) { this._aiTouch(); return this.aiInfo; }
+      if (this._aiStarting) return this._aiStarting;
+      const env = envOverride || this.aiEnv();
+      if (!env) {
+        this.aiState = 'error';
+        this.aiError = 'No AI environment found. Install the Scene Scout AI pack in AMVerge, or set a Python with torch + transformers in the settings.';
+        this.emit('ai');
+        throw new Error(this.aiError);
+      }
+      const script = path.join(this.extPath || '', 'ai', 'tfrog_ai.py');
+      if (!exists(script)) throw new Error('ai/tfrog_ai.py is missing – reinstall the panel');
+      if (!this.ai) {
+        this.ai = new AiWorker(script);
+        this.ai.on('exit', why => {
+          if (this.aiState === 'loading') { this.aiState = 'error'; this.aiError = why; }
+          else if (this.aiState === 'ready') this.aiState = 'off';
+          this.emit('ai');
+        });
+      }
+      this._aiStarting = (async () => {
+        this.aiState = 'loading';
+        this.aiError = '';
+        this.emit('ai');
+        this.ai.start(env);
+        const r = await this.ai.request('load', { model: this.aiModel(), allowDownload: !!this.settings.aiAllowDownload }, 20 * 60000);
+        this.aiInfo = { device: r.device, gpu: r.gpu, model: r.model, dim: r.dim, python: env.python, source: env.source };
+        this.aiState = 'ready';
+        this.emit('ai');
+        this._aiTouch();
+        return this.aiInfo;
+      })();
+      try { return await this._aiStarting; }
+      catch (e) {
+        this.aiState = 'error';
+        this.aiError = e.message;
+        this.emit('ai');
+        if (this.ai) this.ai.stop();
+        throw e;
+      } finally { this._aiStarting = null; }
+    }
+    aiStop() {
+      clearTimeout(this._aiIdle);
+      if (this.ai) this.ai.stop();
+      this.aiState = 'off';
+      this.emit('ai');
+    }
+    aiIndexDir(rootPath) { return path.join(this.cacheFor(rootPath).dir, 'ai'); }
+    _aiItem(a) {
+      if (!AI_TYPES.has(a.type)) return null;
+      const t = this.thumbFor(a);
+      if (!t || /\.svg$/i.test(t.path)) return null;
+      const item = { ck: a.ck, sig: a.sig, images: [t.path] };
+      const st = this.stripFor(a);
+      if (st) item.strip = { path: st.path, n: st.n };
+      return item;
+    }
+    // what the saved index already holds (read here, so auto-indexing doesn't load the model for nothing)
+    _aiKnownOnDisk(dir) {
+      try {
+        const j = JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8'));
+        if (j.model !== this.aiModel()) return null;
+        const m = {};
+        for (const r of j.rows || []) m[r[0]] = r[1];
+        return m;
+      } catch (e) { return {}; }
+    }
+    aiPending() {
+      let n = 0, stale = false;
+      for (const r of this.roots) {
+        if (r.error) continue;
+        const known = this._aiKnownOnDisk(this.aiIndexDir(r.path));
+        if (!known) return { n: 1, stale: true };
+        const keys = new Set();
+        for (const a of r.assets) {
+          keys.add(a.ck);
+          if (known[a.ck] !== a.sig && this._aiItem(a)) n++;
+        }
+        for (const k in known) if (!keys.has(k)) { stale = true; break; }
+      }
+      return { n, stale };
+    }
+    // embed every clip that has a thumbnail but isn't in the index yet (runs again by itself if called meanwhile)
+    async aiIndex(opts) {
+      opts = opts || {};
+      if (this._aiIndexing) { this._aiAgain = true; return; }
+      if (opts.auto && this.aiState !== 'ready') {
+        const p = this.aiPending();
+        if (!p.n && !p.stale) return;
+      }
+      this._aiIndexing = true;
+      try {
+        await this.aiStart();
+        const jobs = [];
+        for (const r of this.roots) {
+          if (r.error) continue;
+          const dir = this.aiIndexDir(r.path);
+          const known = (await this.ai.request('known', { index: dir }, 60000)).items || {};
+          const todo = [];
+          for (const a of r.assets) {
+            if (known[a.ck] === a.sig) continue;
+            const it = this._aiItem(a);
+            if (it) todo.push(it);
+          }
+          jobs.push({ r, dir, todo });
+        }
+        this.aiLeft = jobs.reduce((n, j) => n + j.todo.length, 0);
+        this.emit('ai');
+        for (const j of jobs) {
+          await this.ai.request('prune', { index: j.dir, keep: j.r.assets.map(a => a.ck) }, 60000);
+          for (let i = 0; i < j.todo.length; i += 24) {
+            const batch = j.todo.slice(i, i + 24);
+            await this.ai.request('embed', { index: j.dir, items: batch }, 15 * 60000);
+            this.aiLeft = Math.max(0, this.aiLeft - batch.length);
+            this.emit('ai-progress', this.aiLeft);
+            if ((i / 24) % 20 === 19) await this.ai.request('save', { index: j.dir }, 120000);
+            this._aiTouch();
+          }
+          await this.ai.request('save', { index: j.dir }, 120000);
+        }
+      } finally {
+        this._aiIndexing = false;
+        this.aiLeft = 0;
+        this.emit('ai');
+        if (this._aiAgain) { this._aiAgain = false; setTimeout(() => this.aiIndex().catch(() => {}), 1500); }
+      }
+    }
+    // -> [{ a, score }] best first
+    async aiSearch(text, limit) {
+      await this.aiStart();
+      const roots = this.roots.filter(r => !r.error);
+      const res = await this.ai.request('search', { indexes: roots.map(r => this.aiIndexDir(r.path)), text, limit: limit || 600 }, 120000);
+      this._aiTouch();
+      const maps = roots.map(r => new Map(r.assets.map(a => [a.ck, a])));
+      return (res.hits || []).map(h => ({ a: maps[h[0]] && maps[h[0]].get(h[1]), score: h[2] })).filter(x => x.a);
+    }
+    aiShouldAutoIndex() {
+      if (!this.settings.aiEnabled || !this.settings.aiAutoIndex || this.aiState === 'error' || this.aiState === 'loading') return false;
+      const env = this.aiEnv();
+      return !!(env && (env.modelReady || this.settings.aiAllowDownload));
+    }
+
     flushAll() {
       this.flushSettings();
       this.caches.forEach(c => c.flush());
@@ -1155,6 +1492,6 @@
 
   return {
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
-    Library, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
+    Library, AiWorker, findAiEnv, AI_MODEL, THUMB_SIZES, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
   };
 });
