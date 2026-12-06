@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1
+- Fix: drag & drop showed "ExtendScript error (tfLib_dropped)" – the host script used `native`, a reserved word in ExtendScript, so it didn't load.
+- ffmpeg download: if no ffmpeg is found, the panel offers to download it (BtbN static build, checksum-verified).
+- JPG thumbnails with correct black levels; works with old and new ffmpeg versions.
+- Clearer error when the panel script isn't loaded; "Open cache folder" in the settings.
+- `tools/release.py` checks the ExtendScript files for ES3 problems.
+
 ## 1.1.0
 - Drag & drop into After Effects works: letting go outside the panel adds the assets to the active comp (AE doesn't accept file drops from extension panels). Presets can be dragged too.
 - English interface.

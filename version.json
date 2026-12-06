@@ -1,6 +1,6 @@
 {
-  "version": "1.1.0",
-  "notes": "Drag & drop into AE works (let go outside the panel), English UI, updates from GitHub",
+  "version": "1.1.1",
+  "notes": "Fix drag & drop error (tfLib_dropped), ffmpeg download, better thumbnails",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "e0dc74e822e8d786889f989655e105af6896a25b4961a51b3fb6dc3c1daa6161",
+      "sha256": "f7b88f6791dc8ebac26c7be5cfbe89cf2666055e047e38b4686656db1b681b71",
       "size": 1861
     },
     {
@@ -54,8 +54,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "2ccd8dca4555a3d6cd6b4fd113fe15e0a88e6d738ae5475ea66a7e4d4ada2485",
-      "size": 54418
+      "sha256": "f002dee8f74eafae0ca4d5c88820373e94b403ff84b0929659925fe5fca4bd74",
+      "size": 58781
     },
     {
       "path": "js/cep.js",
@@ -64,13 +64,13 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "33297ee8d06c68d23eefc487691235b0ec136170b6291b6df84c8692b1acb416",
-      "size": 44969
+      "sha256": "498a3d76a769680715e8f9c1a072e1864bd1e781c3c3c8cdf4abc2a0926be9cb",
+      "size": 49993
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "cee88ac278bc04d45d72f250dd3a524332efdaf441b58f2ed85fc820bc50e8e2",
-      "size": 12772
+      "sha256": "a78964b5a044281868c20540853b42cbed69807823e6283cc476096143edc72d",
+      "size": 12796
     }
   ]
 }
