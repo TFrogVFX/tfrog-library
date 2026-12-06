@@ -1317,7 +1317,7 @@
       '<p>The folder is removed from the library and its <b>thumbnails, frame strips, preview videos and AI index are deleted</b> <span class="hint" id="rmSize"></span>.</p>' +
       '<p class="hint">Your files in the folder are not touched.</p>',
       [{ label: 'Cancel', value: false }, { label: 'Remove', pri: true, value: true }],
-      md => setTimeout(() => { const el = $('#rmSize', md); if (el) el.textContent = '(' + fmtBytes(L.cacheSize(root)) + ')'; }, 30));
+      md => { L.cacheSizeAsync(root).then(n => { const el = $('#rmSize', md); if (el) el.textContent = '(' + fmtBytes(n) + ')'; }).catch(() => {}); });
     if (!ok) return;
     await dropRoot(root);
     toast('“' + name + '” removed');
@@ -1531,9 +1531,9 @@
       ? '<span class="hint ok">✓ ffmpeg ' + esc(L.ff.version) + (L.vp9 ? '' : ' (no VP9 – preview videos as MP4)') +
         (L.caps && L.caps.hwaccels && L.caps.hwaccels.length ? ' · GPU: ' + esc(L.caps.hwaccels.join(', ')) : ' · no GPU decoding') + '</span><br><span class="hint mono">' + esc(L.ff.path) + '</span>'
       : '<span class="hint bad">✗ ffmpeg not found – without it there are only previews for PNG/JPG/SVG.</span>';
-    const rootsHtml = () => !s.roots.length ? '<p class="hint">No folder yet.</p>' : s.roots.map((rp, i) => {
+    const rootsHtml = () => { const missAll = L.thumbsMissingAll ? L.thumbsMissingAll() : null; return !s.roots.length ? '<p class="hint">No folder yet.</p>' : s.roots.map((rp, i) => {
       const o = L.rootOpt(rp), r = L.roots.find(x => x.path === rp);
-      const n = r && !r.error ? (r.assets || []).length || r.tree.total || 0 : 0, miss = L.thumbsMissing(rp);
+      const n = r && !r.error ? (r.assets || []).length || r.tree.total || 0 : 0, miss = missAll ? (missAll.get(rp) || 0) : L.thumbsMissing(rp);
       return '<div class="lroot" data-i="' + i + '">' +
         '<div class="lr1"><b>' + esc(r ? r.name : rp) + '</b><span class="hint mono" title="' + esc(rp) + '">' + esc(rp) + '</span>' +
         '<button class="btn sm" data-open="' + i + '" title="Open in Explorer">Open</button><button class="btn x" data-rm="' + i + '" title="Remove from the library (deletes its thumbnails, never your files)">×</button></div>' +
@@ -1542,7 +1542,7 @@
         '<span' + TIP('Fast: all CPU cores now. Background: one file at a time with low priority – you can keep working. Later: only the thumbnails you scroll to.') + '>Thumbnails <select data-thumbs="' + i + '">' + opt(THUMB_MODES, o.thumbs) + '</select></span>' +
         '<span class="hint">' + (r && r.error ? '<span class="bad">not reachable</span>' : plural(n, 'asset') + (miss ? ' · ' + miss + ' without thumbnail' : '')) + ' · <span data-size="' + i + '">…</span></span>' +
         '</div></div>';
-    }).join('');
+    }).join(''); };
     const updMode = s.autoUpdate === true ? 'auto' : s.autoUpdate === false ? 'off' : (s.autoUpdate || 'auto');
     const kind = L.installKind();
     const pat = s.importPattern == null ? 'Library/{root}/{folder}' : s.importPattern;
@@ -1584,7 +1584,7 @@
           schk('sBg', s.bgPreviews, 'Build preview videos in the background', 'Only for hover mode “Play a preview video”: makes the small videos for all clips in advance instead of on the first hover.'))],
       ['ai', 'AI search',
         sgroup('AI search (SigLIP 2)',
-          '<div id="sAiState">' + aiStateHtml() + '</div>' +
+          '<div id="sAiState"><p class="hint">Checking …</p></div>' +
           schk('sAiAuto', s.aiAutoIndex, 'Index new clips automatically', 'After the thumbnails are made, the AI looks at them once and remembers what is in each clip. Needed for AI search; runs on the GPU.') +
           srow('Python', '<input id="sAiPy" type="text" placeholder="automatic (AMVerge Scene Scout)" value="' + esc(s.aiPython || '') + '"><button class="btn sm" id="sAiPyPick">…</button>', 'Empty: uses the Python + model of AMVerge\'s Scene Scout. Or any python.exe with torch, transformers, pillow and numpy.') +
           srow('Model cache', '<input id="sAiHf" type="text" placeholder="automatic" value="' + esc(s.aiHfHome || '') + '">', 'Folder with the downloaded model (HF_HOME). Empty = AMVerge\'s or the default Hugging Face folder.') +
@@ -1652,12 +1652,17 @@
       bindSel('#sRes', 'thumbRes', () => { L.queueAll(); toast('Thumbnails are rebuilt in the background'); });
 
       // library folders
-      const sizes = () => s.roots.forEach((rp, i) => setTimeout(() => {
-        const el = md.querySelector('[data-size="' + i + '"]');
-        if (el) el.textContent = fmtBytes(L.cacheSize(rp)) + ' thumbnails';
-      }, 50 + i * 30));
+      // sizes are counted in the background (tens of thousands of files) – the dialog can be used right away
+      const sizes = async () => {
+        for (let i = 0; i < s.roots.length; i++) {
+          const n = await L.cacheSizeAsync(s.roots[i]).catch(() => null);
+          const el = md.querySelector('[data-size="' + i + '"]');
+          if (el && n !== null) el.textContent = fmtBytes(n) + ' thumbnails';
+          if (!md.classList.contains('on')) return;
+        }
+      };
       const refreshRoots = () => { $('#sRoots', md).innerHTML = rootsHtml(); sizes(); };
-      sizes();
+      setTimeout(sizes, 300);
       $('#sRoots', md).addEventListener('click', async e => {
         const rm = e.target.closest('[data-rm]'), op = e.target.closest('[data-open]');
         const yes = e.target.closest('[data-rmyes]'), no = e.target.closest('[data-rmno]');
@@ -1717,6 +1722,7 @@
 
       // AI
       const aiRefresh = () => { const el = $('#sAiState', md); if (el) el.innerHTML = aiStateHtml(); };
+      setTimeout(aiRefresh, 120); // looking for the AI environment touches many paths -> after the dialog is shown
       const offAi = () => aiRefresh();
       L.on('ai', offAi);
       md._cleanup = () => L.removeListener('ai', offAi);

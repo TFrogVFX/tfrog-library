@@ -1,6 +1,6 @@
 {
-  "version": "1.7.0",
-  "notes": "AE names shown in the panel (also renames done in AE), multi-select folders and drag them together, AMVerge pictures used as thumbnails (no second thumbnail), hover mode that plays the clip itself (no extra files)",
+  "version": "1.7.1",
+  "notes": "Settings open instantly (thumbnail sizes counted in the background, AI environment looked up after the dialog is shown)",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "80a74e44bb8e4ef368b00bb1a223e2225cbc376ec85000185d1ed2ca0d0e9b0c",
+      "sha256": "107a522ab33453f43760740acc166db6d3c963a95a4527efd89cb8aeb758a37f",
       "size": 1849
     },
     {
@@ -59,8 +59,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "00c80e36c28291bb7231bccadd792f6175d2940d07225b08a888da41b0e8d16a",
-      "size": 142135
+      "sha256": "e7d68e1b9cd5e85881075ce929af81270c1be4e50e8a18b47f69163d0991b009",
+      "size": 142657
     },
     {
       "path": "js/cep.js",
@@ -69,8 +69,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "7bac544519e3441588e845380c9ac9bb7f87323d947fb52c61a73ddfc64a37c7",
-      "size": 102118
+      "sha256": "dfc2fc93b46c7d5c88abd554c06ca50ad2580bb30e49deb350147f122fc45afe",
+      "size": 104239
     },
     {
       "path": "jsx/host.jsx",
