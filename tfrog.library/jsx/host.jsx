@@ -233,7 +233,7 @@ function tfLib_insert(json) {
                     }
                     res = _tfImport(a, opts, map);
                     if (res.reused) r.reused++; else r.imported++;
-                    if (comp && a.type !== 'project' && (res.item instanceof AVItem)) {
+                    if (comp && a.type !== 'project' && ((res.item instanceof FootageItem) || (res.item instanceof CompItem))) {
                         added.push(_tfAddLayer(comp, res.item, a, opts, target));
                         r.added++;
                     }

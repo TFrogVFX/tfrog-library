@@ -36,6 +36,8 @@ def check_jsx(path):
     src = re.sub(r"//[^\n]*", " ", src)
     src = re.sub(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', '""', src)
     bad = sorted({w for w in ES3_RESERVED if re.search(r"(?<![\w$])" + w + r"(?![\w$])", src)})
+    # classes After Effects doesn't expose to scripts (instanceof on them throws "... is undefined")
+    bad += [w for w in ("AVItem",) if re.search(r"(?<![\w$])" + w + r"(?![\w$])", src)]
     for kw in ("=>", "`"):
         if kw in src:
             bad.append(kw)
