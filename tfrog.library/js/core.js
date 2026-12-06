@@ -1054,6 +1054,38 @@
       } catch (e) { return true; }
     }
 
+    // where updates can go: 'dev' (git/linked), 'readonly' (e.g. installed by ZXP Installer into Program Files), 'ok'
+    installKind() {
+      if (this.isDevInstall()) return 'dev';
+      try {
+        const probe = path.join(this.extPath, '.tfrog-write-test');
+        fs.writeFileSync(probe, '1');
+        fs.unlinkSync(probe);
+        return 'ok';
+      } catch (e) { return 'readonly'; }
+    }
+    get zxpUrl() { return 'https://github.com/' + this.updateRepo + '/releases/latest/download/tfrog-library.zxp'; }
+
+    // a signed (ZXP) install that gets updated in place loses its signature -> CEP must accept unsigned panels
+    enableDebugMode() {
+      try {
+        if (IS_WIN) {
+          for (let v = 9; v <= 16; v++) {
+            cp.spawn('reg', ['add', 'HKCU\\Software\\Adobe\\CSXS.' + v, '/v', 'PlayerDebugMode', '/t', 'REG_SZ', '/d', '1', '/f'], { windowsHide: true }).on('error', () => {});
+          }
+        } else if (process.platform === 'darwin') {
+          for (let v = 9; v <= 16; v++) cp.spawn('defaults', ['write', 'com.adobe.CSXS.' + v, 'PlayerDebugMode', '1']).on('error', () => {});
+        }
+      } catch (e) { /* ignore */ }
+    }
+
+    openUrl(url) {
+      try {
+        if (IS_WIN) cp.spawn('explorer.exe', [url], { detached: true, windowsHide: true }).on('error', () => {});
+        else cp.spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url]).on('error', () => {});
+      } catch (e) { /* ignore */ }
+    }
+
     async checkUpdate() {
       const repo = this.updateRepo;
       let base = this.settings.updateBase || ('https://raw.githubusercontent.com/' + repo + '/main/');
@@ -1076,8 +1108,11 @@
 
     async installUpdate(upd, onProgress) {
       if (!upd || !upd.info) throw new Error('No update data');
-      if (this.isDevInstall()) throw new Error('This panel runs from a git checkout or a linked folder – update it with "git pull".');
+      const kind = this.installKind();
+      if (kind === 'dev') throw new Error('This panel runs from a git checkout or a linked folder – update it with "git pull".');
+      if (kind === 'readonly') throw new Error('The panel folder is write-protected (installed with the ZXP Installer). Download the new .zxp instead.');
       const dst = path.resolve(this.extPath);
+      const wasSigned = exists(path.join(dst, 'META-INF', 'signatures.xml'));
       const files = upd.info.files.map(f => {
         const rel = String(f.path || '').replace(/\\/g, '/');
         if (!rel || rel.split('/').indexOf('..') >= 0 || path.isAbsolute(rel) || /^[a-z]:/i.test(rel)) throw new Error('Bad path in version.json: ' + rel);
@@ -1105,8 +1140,13 @@
           fs.copyFileSync(path.join(stage, ...f.rel.split('/')), out);
         }
         for (const p of listFiles(dst)) { if (!keep.has(p.toLowerCase())) { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } } }
+        if (wasSigned) {
+          // the ZXP signature no longer matches the updated files -> drop it and let CEP load the panel unsigned
+          try { rmrf(path.join(dst, 'META-INF')); } catch (e) { /* ignore */ }
+          this.enableDebugMode();
+        }
         this.update = null;
-        return { version: upd.version, restart };
+        return { version: upd.version, restart, unsigned: wasSigned };
       } finally {
         try { rmrf(stage); } catch (e) { /* ignore */ }
       }
