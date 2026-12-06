@@ -1,6 +1,6 @@
 {
-  "version": "1.2.1",
-  "notes": "Drag & drop works again (native drag now experimental, off by default), After Effects look",
+  "version": "1.2.2",
+  "notes": "No more red cursor when dragging, experimental drag helper removed",
   "files": [
     {
       "path": ".debug",
@@ -14,13 +14,13 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "6a0cb332385ccd664f75fb9c3928aa53c8b0b64edceb5d1792a7c4bab3eb69df",
+      "sha256": "888b112dff01035ee79c5078335795117f26240f915aef000607a15c700b45e5",
       "size": 1861
     },
     {
       "path": "css/style.css",
-      "sha256": "75ffed8cba034bf307d7bba84a7aef91a24d186d867465eba04a303c765bcd8e",
-      "size": 15259
+      "sha256": "6c185c75d3f8ae65d0738e0c246ed5e16fec944cf5b35301387044881333c2c4",
+      "size": 16010
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -53,14 +53,9 @@
       "size": 12840
     },
     {
-      "path": "helper/dragdrop.ps1",
-      "sha256": "18593aefa3e5c92bf1d136699b26fc81995e11bc93519b3098868330cc296f69",
-      "size": 7968
-    },
-    {
       "path": "js/app.js",
-      "sha256": "65216a556719842832f06dc8df33263ff7ed7f45c7a09e5c1c16c5f743f37fcc",
-      "size": 65548
+      "sha256": "827a5f8ace7833243a40528a3a424101baad2b668b03254969d380a64480cd37",
+      "size": 63646
     },
     {
       "path": "js/cep.js",
@@ -69,8 +64,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "07e3fb59335a0df38251d101b6a5b2e58aacea4f2cc8c28f33b7b241ef59a28f",
-      "size": 53277
+      "sha256": "0ef2e5fe3f68aff1ffc761995ca77a0778dd6a0c4779a5fef6bc05198ab55a5a",
+      "size": 50080
     },
     {
       "path": "jsx/host.jsx",
