@@ -25,7 +25,7 @@ jobs:
         run: |
           $j = Get-Content version.json -Raw | ConvertFrom-Json
           "version=$($j.version)" >> $env:GITHUB_OUTPUT
-          $notes = if ($j.notes) { $j.notes } else { 'tfrog Library ' + $j.version }
+          $notes = if ($j.notes) { $j.notes } else { 'Library ' + $j.version }
           "notes<<EOF`n$notes`nEOF" >> $env:GITHUB_OUTPUT
 
       - name: Get ZXPSignCmd (Adobe, pinned)
@@ -43,7 +43,7 @@ jobs:
           # no symlinks / OS junk in the package (they break ZXP signatures)
           Get-ChildItem tfrog.library -Recurse -Force -Include '.DS_Store','Thumbs.db' | Remove-Item -Force
           $pw = [guid]::NewGuid().ToString('N')
-          .\ZXPSignCmd.exe -selfSignedCert DE NRW tfrog "tfrog Library" $pw cert.p12 -validityDays 3650
+          .\ZXPSignCmd.exe -selfSignedCert DE NRW tfrog "Library" $pw cert.p12 -validityDays 3650
           if ($LASTEXITCODE -ne 0) { throw 'Creating the certificate failed' }
           .\ZXPSignCmd.exe -sign tfrog.library dist\tfrog-library.zxp cert.p12 $pw -tsa http://timestamp.digicert.com
           if ($LASTEXITCODE -ne 0) {
@@ -56,14 +56,21 @@ jobs:
           .\ZXPSignCmd.exe -verify dist\tfrog-library.zxp -certInfo
           if ($LASTEXITCODE -ne 0) { throw 'Signature check failed' }
 
+      - name: Installer download
+        shell: pwsh
+        run: Copy-Item install.bat dist\Install-Library.bat
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.v.outputs.version }}
-          name: tfrog Library ${{ steps.v.outputs.version }}
+          name: Library ${{ steps.v.outputs.version }}
           body: |
             ${{ steps.v.outputs.notes }}
 
-            **Install:** drop `tfrog-library.zxp` into the [aescripts ZXP/UXP Installer](https://aescripts.com/learn/zxp-installer/), or use the one-line installer from the README.
-          files: dist/tfrog-library.zxp
+            **Install (recommended):** download `Install-Library.bat` and double-click it – it installs the newest version from GitHub, and from then on the panel updates itself inside After Effects.
+            Or drop `tfrog-library.zxp` into the [aescripts ZXP/UXP Installer](https://aescripts.com/learn/zxp-installer/).
+          files: |
+            dist/tfrog-library.zxp
+            dist/Install-Library.bat
           make_latest: true

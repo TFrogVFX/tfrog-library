@@ -1,4 +1,4 @@
-/* tfrog Library — minimal CEP shim (instead of CSInterface.js) */
+/* Library (tfrog) — minimal CEP shim (instead of CSInterface.js) */
 (function () {
   'use strict';
   var cep = window.__adobe_cep__ || null;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tfrog Library - AI search worker (SigLIP 2).
+"""Library (tfrog) - AI search worker (SigLIP 2).
 
 The panel starts this script with a Python that has torch + transformers + pillow
 (by default the Scene Scout environment of AMVerge, which already has SigLIP 2 downloaded)
@@ -281,16 +281,20 @@ def embed(folder, items):
     return done
 
 
-def search(folders, text, limit):
+def search(folders, text, limit, only=None):
     t = text_vectors([text])[0]
     hits = []
     for no, folder in enumerate(folders):
         mat, cks, starts = get_index(folder).matrix()
         if mat is None:
             continue
+        allowed = None
+        if only and no < len(only) and only[no] is not None:
+            allowed = set(only[no])  # search only some subfolders of this library folder
         best = np.maximum.reduceat(mat @ t, starts)  # best frame per clip
         for ck, score in zip(cks, best.tolist()):
-            hits.append([no, ck, round(float(score), 5)])
+            if allowed is None or ck in allowed:
+                hits.append([no, ck, round(float(score), 5)])
     hits.sort(key=lambda h: -h[2])
     return hits[:max(1, int(limit))]
 
@@ -316,7 +320,7 @@ def handle(req):
         get_index(req["index"]).save()
         return {}
     if cmd == "search":
-        return {"hits": search(req.get("indexes") or [], str(req.get("text") or ""), req.get("limit") or 500)}
+        return {"hits": search(req.get("indexes") or [], str(req.get("text") or ""), req.get("limit") or 500, req.get("only"))}
     raise RuntimeError("unknown command: %s" % cmd)
 
 

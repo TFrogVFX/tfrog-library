@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>tfrog Library</title>
+<title>Library</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -38,7 +38,7 @@
   <button data-t="audio">Audio</button>
   <button data-t="other">AEP/FFX</button>
   <span class="sp"></span>
-  <label class="tg" title="Also show assets from subfolders"><input type="checkbox" id="rec"> Subfolders</label>
+  <label class="tg" id="recLbl" data-tip="Also show what is in the subfolders of this folder. Remembered per folder – its subfolders take the same setting unless you set them differently."><input type="checkbox" id="rec"> Subfolders</label>
 </nav>
 
 <main id="main">
@@ -52,11 +52,17 @@
   </section>
 </main>
 
-<footer id="status"><span id="stLeft"></span><span id="stRight"></span></footer>
+<footer id="status">
+  <span id="stLeft"></span>
+  <div id="stProg"><span id="pgTxt"></span><span id="pgBar"><i></i></span><button id="pgPause" data-tip="Pause">❚❚</button><button id="pgSpeed" data-tip="Speed">Fast</button><button id="pgStop" data-tip="Stop – the rest is made later (right-click a library folder › Thumbnails to continue)">✕</button></div>
+  <span id="stRight"></span>
+</footer>
 
 <div id="menu" class="menu"></div>
 <div id="modal" class="modal"></div>
 <div id="toast"></div>
+<div id="pop" class="pop"></div>
+<div id="tipbox"></div>
 
 <script src="js/cep.js"></script>
 <script src="js/core.js"></script>

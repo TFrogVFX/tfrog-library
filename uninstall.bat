@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title tfrog Library - uninstall
+title Library for After Effects - uninstall
 set "DST=%APPDATA%\Adobe\CEP\extensions\tfrog.library"
 if exist "%DST%" (
   rmdir /s /q "%DST%"

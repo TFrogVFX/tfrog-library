@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.0
+- **Name:** the panel is now just **Library** (Window › Extensions › Library; restart AE once after the update).
+- **Thumbnails when adding a folder:** choose *Create now* (fast, all cores), *In the background* (one file, low priority) or *Later*. Progress in the status bar (done / total, time left) with pause, fast/background and stop; continue per folder via right-click › Thumbnails.
+- **GPU decoding** (⚙ › Thumbnails): ffmpeg decodes H.264/HEVC/AV1 on the GPU for 4K/long clips, falls back to the CPU by itself. Long clips are no longer read completely (10 seeks). Lower process priority so AE stays responsive. Parallel jobs default to half the CPU cores.
+- **EXR sequences:** previews and hover strips (linear → sRGB, also with newer ffmpeg builds without -apply_trc); only 11 frames of a sequence are decoded; unpadded numbering (render.1.exr …) is detected; multi-layer EXRs fall back to the C/rgba/beauty layer.
+- **Settings** in tabs (General, Folders, Thumbnails, AI search, After Effects, Updates); every option explains itself on hover.
+- **Removing a library folder deletes its thumbnails**, strips, preview videos and AI index (never the files).
+- **Subfolders per folder:** *Include subfolders* per library folder; the *Subfolders* switch is remembered per folder and inherited by subfolders.
+- **Own project structure in AE:** presets or a pattern with {root} {folder} {top} {type} {ext}; *Sort imported items now* re-sorts everything already imported.
+- **AI search in several folders:** “in: …” above the results – everything or any set of folders.
+- **Install from GitHub + updates inside AE:** `Install-Library.bat` / one-line installer; updates install automatically when the panel opens and the panel reloads itself. Write-protected ZXP installs are moved to the user folder on their first update; older duplicate copies are removed.
+
 ## 1.3.0
 - **AI search** (like Scene Scout in AMVerge): ✦ AI in the search field, describe a scene, Enter. SigLIP 2 on the GPU; uses AMVerge's Scene Scout environment automatically (or your own Python). Index is built in the background and saved next to the thumbnails; model unloads when idle.
 - **Big libraries (7000+ clips):** virtual grid – only visible cards exist; low-res thumbnails (small/medium/large); hover scrubs through a 10-frame strip made in the same ffmpeg run as the thumbnail (no video decoding while hovering). Up to 8 parallel jobs.

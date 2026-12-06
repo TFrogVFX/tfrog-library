@@ -1,4 +1,4 @@
-/*  tfrog Library — host.jsx (ExtendScript / ES3)
+/*  Library (tfrog) — host.jsx (ExtendScript / ES3)
     Import, insert into the active comp, replace, presets, clean-up after drag & drop. */
 
 /* ---------- JSON (ExtendScript has none) ---------- */
@@ -66,8 +66,14 @@ function _tfChildFolder(parent, name) {
     return f;
 }
 
-function _tfTargetFolder(opts, rel) {
+function _tfTargetFolder(opts, rel, segs) {
     var f, parts, i;
+    // own structure from the panel: list of folder names below the project root ([] = project root)
+    if (segs && (segs instanceof Array)) {
+        f = app.project.rootFolder;
+        for (i = 0; i < segs.length; i++) { if (segs[i]) f = _tfChildFolder(f, String(segs[i])); }
+        return f;
+    }
     if (!opts.projectFolder) return app.project.rootFolder;
     f = _tfChildFolder(app.project.rootFolder, opts.projectFolder);
     if (opts.mirror && rel) {
@@ -105,7 +111,7 @@ function _tfImport(a, opts, map) {
         if (a.type === 'sequence') { io.sequence = true; io.forceAlphabetical = false; }
     }
     item = app.project.importFile(io);
-    try { item.parentFolder = _tfTargetFolder(opts, a.folder); } catch (e2) {}
+    try { item.parentFolder = _tfTargetFolder(opts, a.folder, a.segs); } catch (e2) {}
     if (item instanceof FootageItem) {
         if (!map[key]) map[key] = [];
         map[key].push(item);
@@ -197,7 +203,7 @@ function tfLib_insert(json) {
     mode = p.mode || 'insert';
     assets = p.assets || [];
 
-    app.beginUndoGroup("tfrog Library");
+    app.beginUndoGroup("Library");
     try {
         map = _tfFootageMap();
         comp = (mode === 'import') ? null : _tfActiveComp();
@@ -263,7 +269,7 @@ function tfLib_postDrop(json) {
     since = p.sinceId;
     if (since === undefined || since === null) return _tfJSON({ ok: false, error: "sinceId missing" });
 
-    app.beginUndoGroup("tfrog Library: Drop");
+    app.beginUndoGroup("Library: Drop");
     try {
         map = _tfFootageMap();
         comp = _tfActiveComp();
@@ -289,7 +295,7 @@ function tfLib_postDrop(json) {
                     try { it.remove(); r.merged++; } catch (e2) {}
                 } else {
                     canon = it;
-                    try { it.parentFolder = _tfTargetFolder(opts, a.folder); r.moved++; } catch (e3) {}
+                    try { it.parentFolder = _tfTargetFolder(opts, a.folder, a.segs); r.moved++; } catch (e3) {}
                     // a dropped sequence arrives as its first frame (still) -> turn it into the sequence
                     if (a.type === 'sequence') {
                         try { if (it.mainSource.isStill) { it.replaceWithSequence(new File(a.path), false); r.sequenced = (r.sequenced || 0) + 1; } } catch (e5) {}
@@ -339,4 +345,55 @@ function tfLib_dropped(json) {
         return _tfJSON(r);
     }
     return tfLib_insert(json);
+}
+
+/* Footage in the project that comes from files (for "Sort imported items now") */
+function tfLib_footage() {
+    var out = [], items = app.project.items, i, it, f;
+    try {
+        for (i = 1; i <= items.length; i++) {
+            it = items[i];
+            if (!(it instanceof FootageItem)) continue;
+            f = null;
+            try { f = it.file; } catch (e1) {}
+            if (!f) continue;
+            out.push({ id: it.id, path: String(f.fsName) });
+        }
+    } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
+    return _tfJSON({ ok: true, items: out });
+}
+
+/* Move project items into folders: [{ id, segs: [...] }]; empty folders left behind are removed */
+function tfLib_organize(json) {
+    var p, r = { ok: true, moved: 0, removed: 0 }, byId = {}, items, i, it, m, olds = [], f, k;
+    try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
+    app.beginUndoGroup("Library: Sort imported items");
+    try {
+        for (i = 0; i < p.items.length; i++) byId[String(p.items[i].id)] = p.items[i].segs;
+        items = app.project.items;
+        for (i = 1; i <= items.length; i++) {
+            it = items[i];
+            if (!byId.hasOwnProperty(String(it.id))) continue;
+            f = _tfTargetFolder({}, '', byId[String(it.id)]);
+            if (it.parentFolder !== f) {
+                if (it.parentFolder !== app.project.rootFolder) olds.push(it.parentFolder);
+                it.parentFolder = f;
+                r.moved++;
+            }
+        }
+        // remove folders that became empty (and their empty parents)
+        for (k = 0; k < olds.length; k++) {
+            f = olds[k];
+            while (f && f !== app.project.rootFolder) {
+                m = null;
+                try { if (f.numItems === 0) { m = f.parentFolder; f.remove(); r.removed++; } } catch (e2) { m = null; }
+                f = m;
+            }
+        }
+    } catch (e) {
+        r.ok = false;
+        r.error = e.toString();
+    }
+    app.endUndoGroup();
+    return _tfJSON(r);
 }

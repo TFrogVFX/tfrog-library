@@ -1,6 +1,6 @@
 {
-  "version": "1.3.0",
-  "notes": "AI search (SigLIP 2, like Scene Scout), virtual grid + low-res thumbnails and frame strips for big libraries, thumbnail folder setting, column control",
+  "version": "1.4.0",
+  "notes": "Name 'Library', thumbnails with progress/pause/stop + background mode + GPU decoding, EXR sequences, settings in tabs with explanations, per-folder subfolders, removing a folder deletes its thumbnails, own AE project structure, AI search in several folders, install from GitHub with automatic updates in AE",
   "files": [
     {
       "path": ".debug",
@@ -9,23 +9,23 @@
     },
     {
       "path": "index.html",
-      "sha256": "ca5e5b108c57d71dfc3b2ca65659b592a45322b66436b950193650da1accc848",
-      "size": 2860
+      "sha256": "586fcdf2a78b7b01654df603d64844513953f835fe300cf959fe03b281c9448f",
+      "size": 3366
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "a9e5d7e7b387a3da15029f4891b6f7e38bb3030f0f5fdf4e6531edde60a519d5",
-      "size": 1861
+      "sha256": "f5c368cb250579989326f2cbcd2d7222ad1791ceda6b52179e489499e180b7df",
+      "size": 1849
     },
     {
       "path": "ai/tfrog_ai.py",
-      "sha256": "fb513fd9893c1d9b6eea111b7bd59e2953eb166a115268cb5870b1ea1de04719",
-      "size": 12669
+      "sha256": "47ef26a18b40ee5a8d9811fe1edbebbcd0fcb95a0a45b1147aa6d43b6e8f6f85",
+      "size": 12926
     },
     {
       "path": "css/style.css",
-      "sha256": "193c89670adc1e7a96058c9abf59b55310c09b9d3e70e8d7c1a3a6885225d932",
-      "size": 17647
+      "sha256": "c0848438e7bec006291fcf214d0dd8006d4d5cc6276886c345ea0d042c29bcd4",
+      "size": 22657
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -59,23 +59,23 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "834936b9485f05e690acd91477a8fd0cbd56df94af47343d1da0cfd4460b4095",
-      "size": 79501
+      "sha256": "a8a7e36505d2e83920643fdab794b98a358c2e64b98bd0020aea5dfb716be805",
+      "size": 102895
     },
     {
       "path": "js/cep.js",
-      "sha256": "ec5c04f6fc0b535a11f6d70e241706a2f5cdf948db66031fd30c5b85f45054ee",
-      "size": 1979
+      "sha256": "1a6126534569467fd542120e324b3440281ce2b4563cf2fcbb6debd8cea88135",
+      "size": 1981
     },
     {
       "path": "js/core.js",
-      "sha256": "443863078f1257c828424fbe9e12630c131ec98e010d4d27a56f993f6246eab8",
-      "size": 68323
+      "sha256": "de742bdb1219f42cfc67ba2731d0add40fc3adc691f2a6fd6c5172a12047a708",
+      "size": 84032
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "bb519a8dd10038616d038bc027d55eaa0755d2a38ee6f0bbbcdb534e1800254d",
-      "size": 13178
+      "sha256": "237378bbd2e1f5481b715bc77f8d39e5bb81b396c10ea49b0217a594d6447b3c",
+      "size": 15558
     }
   ]
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a release of the tfrog Library panel.
+"""Prepare a release of the Library (tfrog) panel.
 
     python tools/release.py 1.2.0 "What changed"
 
@@ -85,7 +85,7 @@ def main():
         json.dump(out, f, indent=2, ensure_ascii=False)
         f.write("\n")
 
-    print(f"tfrog Library {old.group(1) if old else '?'} -> {ver}  ({len(files)} files)")
+    print(f"Library {old.group(1) if old else '?'} -> {ver}  ({len(files)} files)")
     print(f'Next: git add -A && git commit -m "v{ver}" && git push')
 
 
