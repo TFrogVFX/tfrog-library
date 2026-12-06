@@ -1,6 +1,6 @@
 {
-  "version": "1.2.3",
-  "notes": "Signed .zxp for the ZXP Installer, updates for ZXP installs",
+  "version": "1.3.0",
+  "notes": "AI search (SigLIP 2, like Scene Scout), virtual grid + low-res thumbnails and frame strips for big libraries, thumbnail folder setting, column control",
   "files": [
     {
       "path": ".debug",
@@ -9,18 +9,23 @@
     },
     {
       "path": "index.html",
-      "sha256": "c2a7e822a6ea08e7accb39ae7506cd37c10d54b75ae4149e677878a56790898c",
-      "size": 2608
+      "sha256": "ca5e5b108c57d71dfc3b2ca65659b592a45322b66436b950193650da1accc848",
+      "size": 2860
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "5e60a3354f6ae5da699b3bc029243ff29688da8aaa15c0b7a9da681284a4a5af",
+      "sha256": "a9e5d7e7b387a3da15029f4891b6f7e38bb3030f0f5fdf4e6531edde60a519d5",
       "size": 1861
     },
     {
+      "path": "ai/tfrog_ai.py",
+      "sha256": "fb513fd9893c1d9b6eea111b7bd59e2953eb166a115268cb5870b1ea1de04719",
+      "size": 12669
+    },
+    {
       "path": "css/style.css",
-      "sha256": "6c185c75d3f8ae65d0738e0c246ed5e16fec944cf5b35301387044881333c2c4",
-      "size": 16010
+      "sha256": "193c89670adc1e7a96058c9abf59b55310c09b9d3e70e8d7c1a3a6885225d932",
+      "size": 17647
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -54,8 +59,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "b5b2befbbc5a4befad16000023cff3e028a4f1cbd2fe0de4f2b7f0d345ac5d37",
-      "size": 64570
+      "sha256": "834936b9485f05e690acd91477a8fd0cbd56df94af47343d1da0cfd4460b4095",
+      "size": 79501
     },
     {
       "path": "js/cep.js",
@@ -64,8 +69,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "072a62d3ad3222cbf3b2f130252d1be57241bad633fe69f84d1bc444fcbcb326",
-      "size": 52086
+      "sha256": "443863078f1257c828424fbe9e12630c131ec98e010d4d27a56f993f6246eab8",
+      "size": 68323
     },
     {
       "path": "jsx/host.jsx",

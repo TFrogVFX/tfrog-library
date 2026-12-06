@@ -14,8 +14,11 @@
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
     <input id="q" type="text" placeholder="Search …" spellcheck="false" autocomplete="off">
     <button class="x" id="qx" title="Clear search">×</button>
+    <button class="ai" id="qAi" title="AI search – describe a scene">✦ AI</button>
   </div>
-  <input type="range" id="size" min="80" max="320" step="10" title="Preview size">
+  <div class="cols" title="Columns (Ctrl + mouse wheel over the grid)">
+    <button id="colMinus" title="Fewer columns">−</button><span id="colLbl">4 cols</span><button id="colPlus" title="More columns">+</button>
+  </div>
   <button class="ib" id="btnAdd" title="Add">
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10"/></svg>
   </button>
@@ -43,7 +46,7 @@
   <div id="resizer" title="Drag: width · double-click: hide"></div>
   <section id="gridwrap">
     <div id="crumb"></div>
-    <div id="grid"></div>
+    <div id="grid"><div id="gridIn"></div></div>
     <div id="empty"></div>
     <div id="dropzone"><div><span>Drop files here</span><b id="dzTarget"></b></div></div>
   </section>
