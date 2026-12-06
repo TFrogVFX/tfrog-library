@@ -24,6 +24,25 @@ SKIP_DIRS = {".git", "__pycache__", ".tfrog_library"}
 SKIP_FILES = {".DS_Store", "Thumbs.db"}
 
 
+ES3_RESERVED = ("abstract boolean byte char class const debugger double enum export extends final float goto "
+                "implements import int interface let long native package private protected public short static "
+                "super synchronized throws transient volatile yield").split()
+
+
+def check_jsx(path):
+    """ExtendScript is ES3: reserved words like 'native' or 'class' break the whole file."""
+    src = open(path, encoding="utf-8").read()
+    src = re.sub(r"/\*.*?\*/", " ", src, flags=re.S)
+    src = re.sub(r"//[^\n]*", " ", src)
+    src = re.sub(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', '""', src)
+    bad = sorted({w for w in ES3_RESERVED if re.search(r"(?<![\w$])" + w + r"(?![\w$])", src)})
+    for kw in ("=>", "`"):
+        if kw in src:
+            bad.append(kw)
+    if bad:
+        sys.exit(f"{os.path.relpath(path, ROOT)}: not valid ExtendScript (ES3): {', '.join(bad)}")
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -32,6 +51,11 @@ def main():
     notes = sys.argv[2] if len(sys.argv) > 2 else ""
     if not re.fullmatch(r"\d+\.\d+\.\d+", ver):
         sys.exit("Version must look like 1.2.3")
+
+    for dp, _, fn in os.walk(os.path.join(EXT, "jsx")):
+        for name in fn:
+            if name.endswith((".jsx", ".js")):
+                check_jsx(os.path.join(dp, name))
 
     with open(MANIFEST, "rb") as f:
         raw = f.read()

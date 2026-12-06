@@ -316,22 +316,22 @@ function tfLib_postDrop(json) {
 /* Drag released outside the panel. If After Effects imported the files itself (native drop),
    only clean up; otherwise insert them like a double-click. */
 function tfLib_dropped(json) {
-    var p, map, i, j, list, native = false, r;
+    var p, map, i, j, list, aeImported = false, r;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
     if (p.sinceId !== null && p.sinceId !== undefined) {
         try {
             map = _tfFootageMap();
-            for (i = 0; i < p.assets.length && !native; i++) {
+            for (i = 0; i < p.assets.length && !aeImported; i++) {
                 list = map[_tfNorm(p.assets[i].path)];
                 if (!list) continue;
-                for (j = 0; j < list.length; j++) { if (list[j].id > p.sinceId) { native = true; break; } }
+                for (j = 0; j < list.length; j++) { if (list[j].id > p.sinceId) { aeImported = true; break; } }
             }
         } catch (e1) {}
     }
-    if (native) {
-        if (!p.cleanup) return _tfJSON({ ok: true, native: true });
+    if (aeImported) {
+        if (!p.cleanup) return _tfJSON({ ok: true, nativeDrop: true });
         r = _tfParse(tfLib_postDrop(json));
-        r.native = true;
+        r.nativeDrop = true;
         return _tfJSON(r);
     }
     return tfLib_insert(json);

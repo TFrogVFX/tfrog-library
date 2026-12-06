@@ -42,12 +42,16 @@
     loadHost();
     render();
     if (L.settings.roots.length) await L.scanAll();
-    autoCheckUpdate();
+    if (!L.ff && !L.settings.ffmpegAsked) { L.settings.ffmpegAsked = true; L.saveSettings(); ffmpegDialog(); }
+    else autoCheckUpdate();
   }
 
   function loadHost() {
     if (!CEP.available) return;
-    CEP.evalScript('$.evalFile(' + jsStr(CEP.extPath + '/jsx/host.jsx') + ')', () => {});
+    const f = jsStr(CEP.extPath + '/jsx/host.jsx');
+    CEP.evalScript('(function(){try{$.evalFile(' + f + ');return "ok";}catch(e){return "ERR " + e.toString() + " (line " + e.line + ")";}})()', res => {
+      if (res !== 'ok') { S.hostError = String(res); toast('Panel script failed to load: ' + res, true); }
+    });
   }
 
   /* ================= ExtendScript bridge ================= */
@@ -57,9 +61,10 @@
   function jsx(fn, payload) {
     return new Promise(resolve => {
       if (!CEP.available) { resolve({ ok: false, error: 'Only works inside After Effects.' }); return; }
-      const call = fn + '(' + (payload === undefined ? '' : jsStr(JSON.stringify(payload))) + ')';
+      const call = '(typeof ' + fn + ' === "function") ? ' + fn + '(' + (payload === undefined ? '' : jsStr(JSON.stringify(payload))) + ') : "{\\"ok\\":false,\\"error\\":\\"NOHOST\\"}"';
       CEP.evalScript(call, res => {
         if (!res || res === 'EvalScript error.' || res === 'undefined') { resolve({ ok: false, error: 'ExtendScript error (' + fn + ')' }); return; }
+        if (res.indexOf('NOHOST') >= 0) { resolve({ ok: false, error: 'The panel script isn\'t loaded (' + (S.hostError || fn + ' missing') + '). Reload the panel or restart After Effects.' }); return; }
         try { resolve(JSON.parse(res)); } catch (e) { resolve({ ok: false, error: String(res) }); }
       });
     });
@@ -91,7 +96,7 @@
     L.addRecent(assets);
     if (S.view.kind === 'recent') renderGrid(true);
     renderTreeCounts();
-    if (r.native) return; // After Effects imported the drop itself
+    if (r.nativeDrop) return; // After Effects imported the drop itself
     const parts = [];
     if (r.added) parts.push(r.added + ' added');
     if (r.replaced) parts.push(plural(r.replaced, 'layer') + ' replaced');
@@ -123,7 +128,7 @@
     $('#btnRefresh').addEventListener('click', () => rescan());
     $('#btnSettings').addEventListener('click', openSettings);
     $('#btnAdd').addEventListener('click', e => { e.stopPropagation(); showMenu(e.currentTarget, addMenuItems()); });
-    $('#stRight').addEventListener('click', () => { if (L.update) openUpdate(L.update); else if (!L.ff) openSettings(); });
+    $('#stRight').addEventListener('click', () => { if (L.update) openUpdate(L.update); else if (!L.ff) ffmpegDialog(); });
 
     const rz = $('#resizer');
     rz.addEventListener('mousedown', e => {
@@ -440,9 +445,9 @@
       right.classList.add('upd');
       right.title = 'Click to install version ' + L.update.version;
     } else if (!L.ff) {
-      right.textContent = '⚠ ffmpeg not found – limited previews  ·  v' + L.version;
+      right.textContent = '⚠ No ffmpeg – click to install  ·  v' + L.version;
       right.classList.add('warn');
-      right.title = 'Click to open the settings';
+      right.title = 'ffmpeg makes the thumbnails and hover previews – click to download it';
     } else {
       right.textContent = (r ? r + '  ·  ' : '') + 'v' + L.version;
       right.title = 'ffmpeg ' + L.ff.version + ' · ' + L.ff.path;
@@ -568,7 +573,7 @@
     if (!list || S.droppedInside || !releasedOutside(e)) return;
     if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
     (pending || Promise.resolve(null)).then(r => {
-      const payload = { sinceId: r && r.ok ? r.maxId : null, cleanup: !!L.settings.dropCleanup, opts: hostOpts(), assets: list.map(a => hostAsset(a)) };
+      const payload = { sinceId: r && r.ok && typeof r.maxId === 'number' ? r.maxId : null, cleanup: !!L.settings.dropCleanup, opts: hostOpts(), assets: list.map(a => hostAsset(a)) };
       setTimeout(() => runHost('tfLib_dropped', payload, list), 250);
     });
   }
@@ -925,6 +930,7 @@
       '<h3>Previews (ffmpeg)</h3>' +
       '<div class="fr"><label>ffmpeg path</label><input id="sFf" type="text" placeholder="find automatically" value="' + esc(s.ffmpeg || '') + '"><button class="btn sm" id="sFfPick">…</button><button class="btn sm" id="sFfTest">Check</button></div>' +
       '<div id="sFfState">' + ffState() + '</div>' +
+      (Core.IS_WIN ? '<div class="row"><button class="btn sm" id="sFfDl">Download ffmpeg …</button></div>' : '') +
       '<label class="chk"><input type="checkbox" id="sBg"' + (s.bgPreviews ? ' checked' : '') + '> Build hover previews in the background</label>' +
       '<div class="fr"><label>Parallel jobs</label><input id="sConc" type="number" min="1" max="6" value="' + (s.concurrency || 2) + '" style="flex:0 0 60px"></div>' +
       '<label class="chk"><input type="checkbox" id="sWatch"' + (s.watch ? ' checked' : '') + '> Watch folders (pick up new files automatically)</label>' +
@@ -941,7 +947,8 @@
       '<label class="chk"><input type="checkbox" id="sAutoUpd"' + (s.autoUpdate ? ' checked' : '') + '> Check for updates when the panel opens</label>' +
       '<div class="row"><button class="btn sm" id="sUpd">Check for updates</button></div><div id="sUpdState"></div>' +
       '<h3>Maintenance</h3>' +
-      '<div class="row"><button class="btn sm" id="sClear">Clear cache</button><button class="btn sm" id="sReload">Reload panel</button><button class="btn sm" id="sCfg">Settings folder</button></div>';
+      '<div class="row"><button class="btn sm" id="sClear">Clear cache</button><button class="btn sm" id="sCache">Open cache folder</button><button class="btn sm" id="sReload">Reload panel</button><button class="btn sm" id="sCfg">Settings folder</button></div>' +
+      '<p class="hint">Thumbnails and previews are stored in a hidden <span class="mono">' + Core.CACHE_DIR + '</span> folder inside each library folder and are rebuilt automatically when missing.</p>';
 
     await openModal('Settings', body, [{ label: 'Done', pri: true, value: true }], md => {
       const bindChk = (id, key, after) => $(id, md).addEventListener('change', e => { s[key] = e.target.checked; L.saveSettings(); if (after) after(); });
@@ -991,6 +998,13 @@
         } catch (e) { st.innerHTML = '<span class="hint bad">Couldn\'t check: ' + esc(e.message) + '</span>'; }
         status();
       });
+      if ($('#sFfDl', md)) $('#sFfDl', md).addEventListener('click', () => { closeModal(true); ffmpegDialog(); });
+      $('#sCache', md).addEventListener('click', () => {
+        const v = S.view;
+        const root = (v.kind === 'folder' && v.rootPath) || (L.roots.find(r => !r.error) || {}).path;
+        if (!root) { toast('Add a library folder first.', true); return; }
+        L.openFolder(L.cacheFor(root).dir);
+      });
       $('#sClear', md).addEventListener('click', async () => { closeModal(true); toast('Rebuilding the cache …'); await L.clearCache(); });
       $('#sReload', md).addEventListener('click', reloadPanel);
       $('#sCfg', md).addEventListener('click', () => L.openFolder(L.dir));
@@ -1010,6 +1024,59 @@
   function reloadPanel() {
     try { L.flushAll(); } catch (e) { /* ignore */ }
     location.reload();
+  }
+
+  /* ================= ffmpeg ================= */
+  function ffmpegDialog() {
+    if (L.ff) { toast('ffmpeg ' + L.ff.version + ' is ready.'); return; }
+    const win = Core.IS_WIN;
+    const body =
+      '<p>ffmpeg makes the thumbnails for videos, sequences, EXR, TIF, PSD and audio, and the hover previews. Without it you only get previews for PNG, JPG and SVG.</p>' +
+      (win
+        ? '<p class="hint">Download: free static build from <span class="mono">github.com/BtbN/FFmpeg-Builds</span> (≈ 200 MB download, checksum-verified). It is stored in <span class="mono">' + esc(L.ffHome || '%APPDATA%\\tfrog\\library\\ffmpeg') + '</span> and used only by this panel.</p>'
+        : '<p class="hint">On macOS install it with <span class="mono">brew install ffmpeg</span>, then press “Choose ffmpeg …” or restart the panel.</p>') +
+      '<p class="hint">Already have ffmpeg somewhere? Choose its ffmpeg.exe instead.</p>' +
+      '<div id="ffState" class="hint"></div>';
+    const btns = [
+      { label: 'Choose ffmpeg …', click: async md => {
+        const r = CEP.openDialog(false, false, 'Choose ffmpeg.exe');
+        if (!r || !r[0]) return;
+        L.settings.ffmpeg = r[0]; L.saveSettings();
+        await L.detectFfmpeg();
+        if (L.ff) { closeModal(true); toast('ffmpeg ' + L.ff.version + ' found – building thumbnails …'); L.queueAll(); }
+        else $('#ffState', md).innerHTML = '<span class="bad">That file doesn\'t work as ffmpeg.</span>';
+        status();
+      } },
+      { label: 'Later', value: null }
+    ];
+    if (win) btns.push({
+      label: 'Download', pri: true, click: async (md, btn) => {
+        if (md._done) { closeModal(true); return; }
+        btn.disabled = true;
+        md._busy = true;
+        const st = $('#ffState', md);
+        try {
+          const r = await L.downloadFfmpeg((stage, got, total) => {
+            if (stage === 'check') st.textContent = 'Looking for the newest build …';
+            else if (stage === 'download') st.textContent = 'Downloading ' + Math.round(got / 1e6) + (total ? ' / ' + Math.round(total / 1e6) : '') + ' MB …';
+            else if (stage === 'unpack') st.textContent = 'Unpacking …';
+          });
+          md._busy = false;
+          if (!L.ff) throw new Error('downloaded, but it doesn\'t start (' + r.path + ')');
+          st.innerHTML = '<span class="ok">✓ ffmpeg ' + esc(L.ff.version) + ' installed – building thumbnails …</span>';
+          md._done = true;
+          btn.textContent = 'OK';
+          btn.disabled = false;
+          status();
+          render(true);
+        } catch (e) {
+          md._busy = false;
+          btn.disabled = false;
+          st.innerHTML = '<span class="bad">Download failed: ' + esc(e.message) + '</span>';
+        }
+      }
+    });
+    openModal('ffmpeg for previews', body, btns);
   }
 
   /* ================= Updates ================= */

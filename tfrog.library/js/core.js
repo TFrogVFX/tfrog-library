@@ -77,6 +77,7 @@
     expanded: {},
     lastView: null,
     autoUpdate: true,
+    ffmpegAsked: false,
     lastUpdateCheck: 0,
     updateRepo: ''
   };
@@ -146,9 +147,10 @@
     return m ? { path: p, version: m[1] } : null;
   }
 
-  async function findFfmpeg(custom) {
+  async function findFfmpeg(custom, extra) {
     const exe = IS_WIN ? 'ffmpeg.exe' : 'ffmpeg';
     const c = [];
+    (extra || []).forEach(p => c.push(p));
     if (custom) {
       c.push(custom);
       if (!/ffmpeg(\.exe)?$/i.test(custom)) c.push(path.join(custom, exe), path.join(custom, 'bin', exe));
@@ -235,7 +237,9 @@
     const rel = 'thumbs/' + ck + (png ? '.png' : '.jpg');
     const out = path.join(dir, rel);
     try { fs.unlinkSync(out); } catch (e) { /* ignore */ }
-    const enc = png ? ['-pix_fmt', 'rgba'] : ['-q:v', '3', '-pix_fmt', 'yuvj420p'];
+    // JPG: full-range YUV (correct blacks), no deprecated yuvj formats -> works with old and new ffmpeg
+    const enc = png ? ['-pix_fmt', 'rgba'] : ['-q:v', '3', '-strict', 'unofficial'];
+    const vf = scaleF(THUMB) + (png ? '' : ':out_range=full');
     let tries;
     if (a.type === 'audio') {
       tries = [PRE.concat(['-i', a.path, '-filter_complex',
@@ -247,7 +251,7 @@
         inp = [t > 0 ? ['-ss', t.toFixed(3), '-i', a.path] : ['-i', a.path], ['-i', a.path]];
       } else if (a.type === 'sequence') inp = [trc(a.seq.ext).concat(['-i', a.seq.mid])];
       else inp = [trc(a.ext).concat(['-i', a.path])];
-      tries = inp.map(i => PRE.concat(i, ['-frames:v', '1', '-vf', scaleF(THUMB)], enc, ['-update', '1', out]));
+      tries = inp.map(i => PRE.concat(i, ['-frames:v', '1', '-vf', vf], enc, ['-update', '1', out]));
     }
     let r = null;
     for (const args of tries) {
@@ -541,6 +545,33 @@
       req.setTimeout(timeoutMs || 20000, () => req.destroy(new Error('Timeout (' + u.host + ')')));
     });
   }
+  function httpDownload(url, dest, onProgress, hops) {
+    return new Promise((resolve, reject) => {
+      let u;
+      try { u = new URL(url); } catch (e) { reject(e); return; }
+      const mod = u.protocol === 'http:' ? http : https;
+      const req = mod.get(u, { headers: { 'User-Agent': 'tfrog-library' } }, res => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (hops || 0) < 6) {
+          res.resume();
+          resolve(httpDownload(new URL(res.headers.location, url).toString(), dest, onProgress, (hops || 0) + 1));
+          return;
+        }
+        if (res.statusCode !== 200) { res.resume(); reject(new Error('HTTP ' + res.statusCode + ' (' + u.host + ')')); return; }
+        const total = parseInt(res.headers['content-length'], 10) || 0;
+        const hash = crypto.createHash('sha256');
+        const out = fs.createWriteStream(dest);
+        let got = 0;
+        res.on('data', c => { got += c.length; hash.update(c); if (onProgress) onProgress(got, total); });
+        res.on('error', reject);
+        out.on('error', reject);
+        out.on('finish', () => resolve({ size: got, sha256: hash.digest('hex') }));
+        res.pipe(out);
+      });
+      req.on('error', reject);
+      req.setTimeout(60000, () => req.destroy(new Error('Timeout (' + u.host + ')')));
+    });
+  }
+  const FF_BUILDS = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/';
   const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex');
   function cmpVer(a, b) {
     const pa = String(a).replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
@@ -601,6 +632,7 @@
       this.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), s && typeof s === 'object' ? s : {});
       ['favorites', 'recent', 'roots'].forEach(k => { if (!Array.isArray(this.settings[k])) this.settings[k] = []; });
       if (!this.settings.expanded || typeof this.settings.expanded !== 'object') this.settings.expanded = {};
+    this.ffHome = path.join(this.dir, 'ffmpeg');
       await this.detectFfmpeg();
     }
 
@@ -615,7 +647,8 @@
     }
 
     async detectFfmpeg() {
-      this.ff = await findFfmpeg(this.settings.ffmpeg);
+      const exe = IS_WIN ? 'ffmpeg.exe' : 'ffmpeg';
+      this.ff = await findFfmpeg(this.settings.ffmpeg, [path.join(this.dir, 'ffmpeg', exe)]);
       this.vp9 = true;
       if (this.ff) {
         const r = await run(this.ff.path, ['-hide_banner', '-encoders'], 15000);
@@ -951,6 +984,62 @@
       this.caches.forEach(c => c.flush());
     }
 
+    /* --- ffmpeg download (Windows): static GPL build from github.com/BtbN/FFmpeg-Builds --- */
+    async downloadFfmpeg(onProgress, opts) {
+      opts = opts || {};
+      if (!IS_WIN && !opts.test) throw new Error('Automatic download is for Windows. On macOS: brew install ffmpeg');
+      const prog = (stage, a, b) => { if (onProgress) onProgress(stage, a, b); };
+      prog('check');
+      // newest release build listed in checksums.sha256 (fallback: master build)
+      let name = 'ffmpeg-master-latest-win64-gpl.zip', want = null;
+      const base = opts.base || FF_BUILDS;
+      try {
+        const lines = String(await httpGet(base + 'checksums.sha256', null, 20000)).split(/\r?\n/);
+        const sums = {};
+        lines.forEach(l => { const m = /^([0-9a-f]{64})\s+\*?(\S+)$/.exec(l.trim()); if (m) sums[m[2]] = m[1]; });
+        const rel = Object.keys(sums).filter(n => /^ffmpeg-n\d+\.\d+-latest-win64-gpl-\d+\.\d+\.zip$/.test(n))
+          .sort((a, b) => cmpVer(/n(\d+\.\d+)/.exec(b)[1], /n(\d+\.\d+)/.exec(a)[1]));
+        if (opts.name) name = opts.name; else if (rel.length) name = rel[0];
+        want = sums[name] || null;
+      } catch (e) { /* no checksum list -> download unchecked master build */ }
+      const tmp = path.join(os.tmpdir(), 'tfrog-ffmpeg-' + Date.now());
+      fs.mkdirSync(tmp, { recursive: true });
+      try {
+        const zip = path.join(tmp, name);
+        const dl = await httpDownload(base + name, zip, (g, t) => prog('download', g, t));
+        if (want && dl.sha256 !== want) throw new Error('Checksum mismatch for ' + name + ' – try again later');
+        prog('unpack');
+        const out = path.join(tmp, 'x');
+        fs.mkdirSync(out);
+        let r;
+        if (IS_WIN) {
+          r = await run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', zip, '-C', out], 600000);
+          if (r.code !== 0) {
+            const q = s => "'" + String(s).replace(/'/g, "''") + "'";
+            r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Expand-Archive -LiteralPath ' + q(zip) + ' -DestinationPath ' + q(out) + ' -Force'], 900000);
+          }
+        } else r = await run('unzip', ['-q', '-o', zip, '-d', out], 600000);
+        const exe = IS_WIN ? 'ffmpeg.exe' : 'ffmpeg';
+        const found = listFiles(out).filter(p => path.basename(p).toLowerCase() === exe || (opts.test && path.basename(p).toLowerCase() === 'ffmpeg.exe'));
+        if (!found.length) throw new Error('ffmpeg not found in the download (' + lastLine(r.err) + ')');
+        const home = this.ffHome || path.join(this.dir, 'ffmpeg');
+        try { rmrf(home); } catch (e) { /* ignore */ }
+        fs.mkdirSync(home, { recursive: true });
+        const target = path.join(home, exe);
+        fs.copyFileSync(found[0], target);
+        try { fs.chmodSync(target, 0o755); } catch (e) { /* ignore */ }
+        if (!opts.test) {
+          this.settings.ffmpeg = target;
+          this.saveSettings();
+          await this.detectFfmpeg();
+          if (this.ff) this.queueAll();
+        }
+        return { path: target, name, checked: !!want, ff: this.ff };
+      } finally {
+        try { rmrf(tmp); } catch (e) { /* ignore */ }
+      }
+    }
+
     /* --- Updates from GitHub (version.json in the repo, same as tfrog's other tools) --- */
     get updateRepo() { return String(this.settings.updateRepo || UPDATE_REPO).trim(); }
 
@@ -1024,7 +1113,7 @@
   }
 
   return {
-    FALLBACK_VERSION, UPDATE_REPO, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
+    FALLBACK_VERSION, UPDATE_REPO, IS_WIN, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
     Library, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
   };
 });

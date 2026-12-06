@@ -16,7 +16,7 @@ It loads the newest version from this repository, checks every file and installs
 
 Then start After Effects → **Window › Extensions › tfrog Library** → **Choose library folder**.
 
-**ffmpeg** is needed for thumbnails of MOV/MP4/EXR/TIF/PSD and for the hover previews. The panel looks for it in the PATH, WinGet, Scoop, Chocolatey and `C:\ffmpeg\bin`; otherwise set the path under ⚙ › *ffmpeg path*.
+**ffmpeg** makes the thumbnails of MOV/MP4/EXR/TIF/PSD/audio and the hover previews. The panel looks for it in the PATH, WinGet, Scoop, Chocolatey and `C:\ffmpeg\bin`. If there is none, it offers to download it once (static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), ≈ 200 MB, checksum-verified) into `%APPDATA%\tfrog\library\ffmpeg` – or you pick your own `ffmpeg.exe` (⚙ › *ffmpeg path*).
 
 ## Updates
 
@@ -90,12 +90,14 @@ Imports go into the project folder **"tfrog Library"**, with the library's folde
 
 - Panel: `%APPDATA%\Adobe\CEP\extensions\tfrog.library`
 - Settings & favorites: `%APPDATA%\tfrog\library\settings.json`
-- Thumbnail/preview cache: hidden `.tfrog_library` folder inside each library folder (travels with the library; if the folder is read-only the cache goes to `%APPDATA%\tfrog\library\cache`)
+- Downloaded ffmpeg: `%APPDATA%\tfrog\library\ffmpeg`
+- Thumbnail/preview cache: hidden `.tfrog_library` folder inside each library folder (`thumbs/`, `previews/`, `index.json`). It travels with the library, is rebuilt automatically when files change or go missing and can be deleted any time (⚙ › *Clear cache* / *Open cache folder*). If a library folder is read-only the cache goes to `%APPDATA%\tfrog\library\cache`.
 
 ## Troubleshooting
 
 - **Panel missing in Window › Extensions:** run the installer again, restart After Effects completely.
 - **"Node.js is not enabled":** broken install – run the installer again.
+- **"Panel script isn't loaded":** ⚙ › *Reload panel*, or restart After Effects.
 - **Nothing happens when dropping:** After Effects needs an active comp (click into the timeline once). Running AE as administrator blocks drag & drop between windows.
 - **Debugging:** with the panel open, open `http://localhost:8099` in Chrome.
 - **Uninstall:** `uninstall.bat`.
@@ -123,7 +125,7 @@ git commit -m "v1.2.0"
 git push
 ```
 
-Run `release.py` **after** the last change – the updater checks every file against its sha256 and refuses mismatches. Installed panels only update to a higher version number.
+`release.py` also refuses ES3-incompatible code in `jsx/` (ExtendScript breaks on reserved words like `native` or `class`, arrow functions, template strings). Run it **after** the last change – the updater checks every file against its sha256 and refuses mismatches. Installed panels only update to a higher version number.
 
 For live development, link the repo instead of copying it (the in-panel updater is switched off for linked installs – use `git pull`):
 
