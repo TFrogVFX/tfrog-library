@@ -95,7 +95,11 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 | `{type}` | Videos / Images / Sequences / Audio / Projects / Presets |
 | `{ext}` | file type (MOV, EXR …) |
 
-*Sort imported items now* moves everything already imported from the library into the current structure (one undo step). Files that are already in the project are reused, not imported again.
+**Own structure:** *Edit structure …* (or right-click a library folder › *Name in After Effects …*) shows the folder tree of the project panel. Create folders, rename them, drag them around, delete them – names here are **only for After Effects**, the folders on disk keep their names. Each folder shows which library folder fills it (`← 030_Grunge/010_blackWhiteGrunge`). New library folders appear in it by themselves.
+
+Folders the panel creates in AE carry a small tag in their comment (`[lib:…]`). So you can also rename or move them directly in the project panel – the next import still goes into the same folder instead of making a new one.
+
+*Sort imported items now* moves everything already imported from the library into the current structure (one undo step); empty folders left behind are removed. Files that are already in the project are reused, not imported again.
 
 ### Subfolders
 - Right-click a library folder › **Include subfolders** (or in ⚙ › *Folders*): off = only the files directly in that folder.
@@ -113,6 +117,10 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 - The model is unloaded after 15 minutes without use (⚙ › *Unload after*), so the VRAM is free for After Effects.
 
 **Search in several folders:** with ✦ AI on, click **in: all folders ▾** above the results and tick the folders (or *Everything*).
+
+## Listening to sounds
+
+Audio files (WAV, MP3, AIFF, M4A …) and videos with sound get a **▶** on their card (videos: on hover). Click it – or select the card and press **Space** – and it plays in the bar at the bottom: pause, seek, loop, volume. On a playing audio card, click into the waveform to jump there. WAV/MP3 play directly; AIFF/M4A and the sound of videos are converted once by ffmpeg into a small OGG next to the thumbnails.
 
 ## Thumbnails & big libraries
 
@@ -136,7 +144,7 @@ Folders with thousands of clips stay fast: only the visible cards exist in the p
 - Panel: `%APPDATA%\Adobe\CEP\extensions\tfrog.library`
 - Settings & favorites: `%APPDATA%\tfrog\library\settings.json`
 - Downloaded ffmpeg: `%APPDATA%\tfrog\library\ffmpeg`
-- Thumbnails: by default a hidden `.tfrog_library` folder inside each library folder (`thumbs/`, `strips/`, `previews/`, `ai/`, `index.json`) – it travels with the library. ⚙ › *Thumbnail folder* puts all of it into one folder of your choice instead (e.g. on a fast SSD; one subfolder per library). It is rebuilt automatically when files change or go missing and can be deleted any time (⚙ › *Thumbnails* › *Rebuild all* / *Open thumbnail folder*). If a library folder is read-only the cache goes to `%APPDATA%\tfrog\library\cache`.
+- Thumbnails: **one thumbnail folder** – `%LOCALAPPDATA%\tfrog\Library\Thumbnails` – with one subfolder per library folder (`030_Grunge-1a2b3c4d/` with `thumbs/`, `strips/`, `audio/`, `previews/`, `ai/`, `index.json`). ⚙ › *Thumbnails*: another place (e.g. a fast SSD), *Open*, *Clean up* (deletes thumbnails of folders no longer in the library), or *Inside each library folder* (hidden `.tfrog_library`, travels with the library). Switching moves the existing thumbnails – nothing is made twice. Thumbnails from older versions (inside the library folders) are moved into the thumbnail folder automatically.
 
 ## Troubleshooting
 

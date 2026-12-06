@@ -66,12 +66,63 @@ function _tfChildFolder(parent, name) {
     return f;
 }
 
-function _tfTargetFolder(opts, rel, segs) {
+/* Folders the panel creates carry a tag in their comment ("[lib:<id>]"). Renaming or moving such a folder in
+   After Effects is respected: the next import finds it by its tag, not by its name. */
+var _tfTags = null;
+function _tfTagOf(it) {
+    var m;
+    try { m = /\[lib:([^\]]+)\]/.exec(String(it.comment || '')); } catch (e) { m = null; }
+    return m ? m[1] : null;
+}
+function _tfTagMap() {
+    var m = {}, items = app.project.items, i, it, t;
+    for (i = 1; i <= items.length; i++) {
+        it = items[i];
+        if (!(it instanceof FolderItem)) continue;
+        t = _tfTagOf(it);
+        if (t && !m[t]) m[t] = it;
+    }
+    return m;
+}
+function _tfSetTag(f, id) {
+    var c = '';
+    try { c = String(f.comment || ''); } catch (e) {}
+    c = c.replace(/\s*\[lib:[^\]]+\]/g, '');
+    try { f.comment = (c ? c + ' ' : '') + '[lib:' + id + ']'; } catch (e2) {}
+}
+// one level: tagged folder (wherever it is now) > folder with that name in parent > new folder
+function _tfLevel(parent, seg, apply) {
+    var name = (typeof seg === 'string') ? seg : String(seg.n), id = (typeof seg === 'string') ? null : seg.id, f = null, i, it;
+    if (id) {
+        if (!_tfTags) _tfTags = _tfTagMap();
+        f = _tfTags[id] || null;
+        if (f) {
+            try { if (f.parentFolder === undefined) f = null; } catch (e0) { f = null; } // deleted meanwhile
+        }
+        if (f && apply) {
+            if (f.name !== name) { try { f.name = name; } catch (e1) {} }
+            if (f.parentFolder !== parent) { try { f.parentFolder = parent; } catch (e2) {} }
+        }
+        if (f) return f;
+    }
+    for (i = 1; i <= parent.numItems; i++) {
+        it = parent.item(i);
+        if ((it instanceof FolderItem) && it.name === name && (!id || !_tfTagOf(it) || _tfTagOf(it) === id)) { f = it; break; }
+    }
+    if (!f) {
+        f = app.project.items.addFolder(name);
+        f.parentFolder = parent;
+    }
+    if (id) { _tfSetTag(f, id); if (_tfTags) _tfTags[id] = f; }
+    return f;
+}
+
+function _tfTargetFolder(opts, rel, segs, apply) {
     var f, parts, i;
-    // own structure from the panel: list of folder names below the project root ([] = project root)
+    // own structure from the panel: list of folders below the project root ([] = project root)
     if (segs && (segs instanceof Array)) {
         f = app.project.rootFolder;
-        for (i = 0; i < segs.length; i++) { if (segs[i]) f = _tfChildFolder(f, String(segs[i])); }
+        for (i = 0; i < segs.length; i++) { if (segs[i]) f = _tfLevel(f, segs[i], apply); }
         return f;
     }
     if (!opts.projectFolder) return app.project.rootFolder;
@@ -196,6 +247,7 @@ function tfLib_maxId() {
 
 /* mode: insert | import | replace */
 function tfLib_insert(json) {
+    _tfTags = null;
     var r = { ok: true, added: 0, imported: 0, reused: 0, replaced: 0, applied: 0, msgs: [] };
     var p, opts, mode, assets, map, comp, target, sel, i, j, k, a, res, added, sl, a0, res0, Lq;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
@@ -262,6 +314,7 @@ function tfLib_insert(json) {
 /* After a native drag & drop: move new items into the library project folder,
    merge duplicates, apply blend/fit to the freshly dropped layers. */
 function tfLib_postDrop(json) {
+    _tfTags = null;
     var r = { ok: true, merged: 0, moved: 0, styled: 0 };
     var p, opts, since, map, comp, i, j, n, u, l, s, a, list, olds, news, canon, it, used, cc, L, sel, L2;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
@@ -365,16 +418,26 @@ function tfLib_footage() {
 
 /* Move project items into folders: [{ id, segs: [...] }]; empty folders left behind are removed */
 function tfLib_organize(json) {
+    _tfTags = null;
     var p, r = { ok: true, moved: 0, removed: 0 }, byId = {}, items, i, it, m, olds = [], f, k;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
     app.beginUndoGroup("Library: Sort imported items");
     try {
+        p.items = p.items || [];
         for (i = 0; i < p.items.length; i++) byId[String(p.items[i].id)] = p.items[i].segs;
+        // folder names changed in the panel (only in AE)
+        if (p.rename && p.rename.length) {
+            if (!_tfTags) _tfTags = _tfTagMap();
+            for (i = 0; i < p.rename.length; i++) {
+                f = _tfTags[p.rename[i].id];
+                if (f && f.name !== p.rename[i].name) { try { f.name = String(p.rename[i].name); r.renamed = (r.renamed || 0) + 1; } catch (e3) {} }
+            }
+        }
         items = app.project.items;
         for (i = 1; i <= items.length; i++) {
             it = items[i];
             if (!byId.hasOwnProperty(String(it.id))) continue;
-            f = _tfTargetFolder({}, '', byId[String(it.id)]);
+            f = _tfTargetFolder({}, '', byId[String(it.id)], p.apply === true);
             if (it.parentFolder !== f) {
                 if (it.parentFolder !== app.project.rootFolder) olds.push(it.parentFolder);
                 it.parentFolder = f;
@@ -396,4 +459,19 @@ function tfLib_organize(json) {
     }
     app.endUndoGroup();
     return _tfJSON(r);
+}
+
+/* Names of the folders the panel made (so renames done in After Effects show up in the panel's structure editor) */
+function tfLib_tagged() {
+    var out = [], items, i, it, t;
+    try {
+        items = app.project.items;
+        for (i = 1; i <= items.length; i++) {
+            it = items[i];
+            if (!(it instanceof FolderItem)) continue;
+            t = _tfTagOf(it);
+            if (t) out.push({ id: t, name: it.name });
+        }
+    } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
+    return _tfJSON({ ok: true, items: out });
 }
