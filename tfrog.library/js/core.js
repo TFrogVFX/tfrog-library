@@ -1,4 +1,4 @@
-/*  tfrog Library — core.js
+/*  Library (tfrog) — core.js
     Node side: folder scan, sequence detection, cache, ffmpeg thumbnails/previews,
     settings, file operations, GitHub updater. Runs inside the CEP panel (mixed context) and in plain Node (tests). */
 (function (root, factory) {
@@ -66,9 +66,12 @@
     thumbRes: 'medium',      // small | medium | large
     hoverMode: 'scrub',      // scrub (frame strip) | video (webm)
     cachePath: '',           // '' = hidden .tfrog_library inside each library, else own thumbnail folder
-    recursive: true,
+    rootOpts: {},            // per library folder (normKey): { scan: include subfolders, thumbs: 'fast' | 'slow' | 'later' }
+    subView: {},             // "show subfolder contents" per folder ('<rootKey>|<rel>'), inherited by subfolders
+    newFolderThumbs: 'fast', // thumbnails for newly added folders: fast | slow | later
+    gpuDecode: 'auto',       // auto (big/long clips) | on | off
     bgPreviews: false,       // hover videos in the background (only for hoverMode "video")
-    concurrency: 3,
+    concurrency: 0,          // parallel ffmpeg jobs, 0 = automatic
     aiEnabled: true,
     aiAutoIndex: true,
     aiPython: '',            // '' = find AMVerge's Scene Scout environment
@@ -77,8 +80,8 @@
     aiAllowDownload: false,
     aiIdleMinutes: 15,
     watch: true,
-    projectFolder: 'tfrog Library',
-    mirrorFolders: true,
+    importPattern: 'Library/{root}/{folder}', // folders in the AE project; tokens {root} {folder} {top} {type} {ext}
+    aiScope: [],             // AI search in: [] = everything, else ['<rootKey>|<rel>', …]
     aboveSelection: true,
     atPlayhead: true,
     fit: 'none',
@@ -90,7 +93,7 @@
     recent: [],
     expanded: {},
     lastView: null,
-    autoUpdate: true,
+    autoUpdate: 'auto',      // auto (install + reload) | notify | off
     ffmpegAsked: false,
     theme: 'ae',             // 'ae' = After Effects colors/font, 'tfrog' = tfrog look
     lastUpdateCheck: 0,
@@ -141,11 +144,13 @@
   const safeName = n => String(n).replace(/[\\/:*?"<>|]/g, '_').replace(/^\s+|\s+$/g, '').replace(/[. ]+$/, '');
 
   /* ---------- Processes / ffmpeg ---------- */
-  function run(bin, args, timeoutMs) {
+  function run(bin, args, timeoutMs, prio) {
     return new Promise(resolve => {
       let out = '', err = '', done = false, child;
       try { child = cp.spawn(bin, args, { windowsHide: true }); }
       catch (e) { resolve({ code: -1, out: '', err: String(e) }); return; }
+      // background jobs run with lower process priority, so After Effects stays responsive
+      if (prio !== undefined && child.pid) { try { os.setPriority(child.pid, prio); } catch (e) { /* ignore */ } }
       const t = setTimeout(() => { if (!done) { try { child.kill(); } catch (e) { /* ignore */ } } }, timeoutMs || 120000);
       child.stdout.on('data', d => { if (out.length < 200000) out += d; });
       child.stderr.on('data', d => { if (err.length < 200000) err += d; });
@@ -153,6 +158,9 @@
       child.on('close', code => { if (done) return; done = true; clearTimeout(t); resolve({ code, out, err }); });
     });
   }
+  const PRIO = (os.constants && os.constants.priority) || {};
+  const PRIO_FAST = PRIO.PRIORITY_BELOW_NORMAL !== undefined ? PRIO.PRIORITY_BELOW_NORMAL : 10;
+  const PRIO_SLOW = PRIO.PRIORITY_LOW !== undefined ? PRIO.PRIORITY_LOW : 19;
 
   async function checkFfmpeg(p) {
     if (!p) return null;
@@ -233,20 +241,51 @@
   }
 
   const scaleF = n => `scale='min(${n},iw)':'min(${n},ih)':force_original_aspect_ratio=decrease`;
-  const trc = ext => ext === 'exr' ? ['-apply_trc', 'iec61966_2_1'] : [];
+  // what the ffmpeg build can do (filled by Library.detectFfmpeg)
+  const CAPS = { trc: true, zscale: false, hwaccels: [] };
+  // EXR is linear light: ffmpeg <= 8 converts with -apply_trc, newer builds need zscale
+  const trc = ext => (ext === 'exr' && CAPS.trc) ? ['-apply_trc', 'iec61966_2_1'] : [];
+  const lin = ext => (ext === 'exr' && !CAPS.trc && CAPS.zscale) ? 'zscale=tin=linear:t=iec61966-2-1:pin=bt709:p=bt709,' : '';
   const PRE = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y'];
   const lastLine = s => (String(s || '').trim().split(/\r?\n/).pop() || 'ffmpeg error').slice(0, 240);
+  const HW_CODECS = new Set(['h264', 'hevc', 'av1', 'vp9', 'vp8', 'mpeg2video', 'vc1', 'mpeg4']);
+  // GPU decoding pays off for big/long clips; short HD clips decode faster on the CPU (no GPU start-up per file)
+  function wantHw(mode, a, meta) {
+    if (mode === 'off' || a.type !== 'video' || !CAPS.hwaccels.length || !HW_CODECS.has(meta.codec)) return false;
+    if (mode === 'on') return true;
+    const px = (meta.w || 0) * (meta.h || 0);
+    return px >= 2560 * 1440 || ((meta.dur || 0) >= 30 && px >= 1280 * 720);
+  }
 
-  async function probe(ff, a) {
+  async function probe(ff, a, prio) {
     const src = a.type === 'sequence' ? a.seq.mid : a.path;
-    const r = await run(ff, ['-hide_banner', '-nostdin'].concat(trc(a.type === 'sequence' ? a.seq.ext : a.ext), ['-i', src]), 30000);
+    const r = await run(ff, ['-hide_banner', '-nostdin'].concat(trc(a.type === 'sequence' ? a.seq.ext : a.ext), ['-i', src]), 30000, prio);
     const m = parseProbe(r.err);
     if (a.type === 'sequence') { m.frames = a.seq.count; m.dur = a.seq.count / 24; }
     if (a.type === 'image') delete m.dur;
     return m;
   }
 
-  async function genThumb(ff, a, meta, dir, ck, size, stripW) {
+  // n frames of an image sequence, evenly spread (only these files are decoded, not the whole sequence)
+  function seqFrames(a, n) {
+    const s = a.seq, out = [];
+    const name = k => path.join(a.dir, s.prefix + (s.pad ? String(k).padStart(s.pad, '0') : String(k)) + '.' + s.ext);
+    let last = null;
+    for (let i = 0; i < n; i++) {
+      const target = n === 1 ? s.start : Math.round(s.start + i * (s.end - s.start) / (n - 1));
+      let f = null;
+      for (let d = 0; d <= 4 && !f; d++) {
+        if (exists(name(target + d))) f = name(target + d);
+        else if (d && exists(name(target - d))) f = name(target - d);
+      }
+      f = f || last;
+      if (f) { out.push(f); last = f; }
+    }
+    return out;
+  }
+
+  async function genThumb(ff, a, meta, dir, ck, size, stripW, o) {
+    o = o || {};
     await fsp.mkdir(path.join(dir, 'thumbs'), { recursive: true });
     const png = !!(meta.alpha || meta.pix === 'pal8' || a.type === 'audio');
     const rel = 'thumbs/' + ck + (png ? '.png' : '.jpg');
@@ -254,34 +293,55 @@
     try { fs.unlinkSync(out); } catch (e) { /* ignore */ }
     // JPG: full-range YUV (correct blacks), no deprecated yuvj formats -> works with old and new ffmpeg
     const enc = png ? ['-pix_fmt', 'rgba'] : ['-q:v', '3', '-strict', 'unofficial'];
-    const vfT = scaleF(size) + (png ? '' : ':out_range=full');
-    const res = { thumb: null, strip: null, sn: 0 };
+    const ext = a.type === 'sequence' ? a.seq.ext : a.ext;
+    const vfT = lin(ext) + scaleF(size) + (png ? '' : ':out_range=full');
+    const sS = lin(ext) + 'scale=' + stripW + ':-2:out_range=full';
+    const hw = o.hw ? ['-hwaccel', 'auto'] : [];
+    const res = { thumb: null, strip: null, sn: 0, hw: !!o.hw };
+    const ok = p => { try { return fs.statSync(p).size > 0; } catch (e) { return false; } };
 
-    // videos + sequences: thumbnail and hover strip from ONE decode pass
+    // videos + sequences: thumbnail and hover strip in ONE ffmpeg run
     if (a.type === 'video' || a.type === 'sequence') {
       await fsp.mkdir(path.join(dir, 'strips'), { recursive: true });
       const srel = 'strips/' + ck + '.jpg';
       const sout = path.join(dir, srel);
       try { fs.unlinkSync(sout); } catch (e) { /* ignore */ }
-      let inp, dur;
+      const dur = a.type === 'sequence' ? a.seq.count / 24 : (meta.dur || 0);
+      let inp = [], fc, nS = STRIP_N;
+      const stack = (n, base) => {
+        let f = '';
+        for (let i = 0; i < n; i++) f += '[' + (base + i) + ':v]' + sS + ',trim=end_frame=1,setpts=0[s' + i + '];';
+        if (n === 1) return f + '[s0]null[s];';
+        for (let i = 0; i < n; i++) f += '[s' + i + ']';
+        return f + 'hstack=inputs=' + n + '[s];';
+      };
       if (a.type === 'sequence') {
-        dur = a.seq.count / 24;
-        inp = ['-f', 'image2', '-framerate', '24', '-start_number', String(a.seq.start)].concat(trc(a.seq.ext), ['-i', a.seq.pattern]);
+        // only the frames we need – a 4K EXR sequence isn't decoded completely
+        const fr = seqFrames(a, STRIP_N);
+        nS = fr.length;
+        fr.forEach(f => { inp = inp.concat(trc(ext), ['-i', f]); });
+        inp = inp.concat(trc(ext), ['-i', a.seq.mid]);
+        fc = stack(fr.length, 0) + '[' + fr.length + ':v]' + vfT + '[t]';
+      } else if (dur > 60) {
+        // long clips: jump to 10 points instead of reading the whole file
+        for (let i = 0; i < STRIP_N; i++) inp = inp.concat(hw, ['-noaccurate_seek', '-ss', (dur * (i + 0.5) / STRIP_N).toFixed(3), '-i', a.path]);
+        inp = inp.concat(hw, ['-ss', (dur * 0.3).toFixed(3), '-i', a.path]);
+        fc = stack(STRIP_N, 0) + '[' + STRIP_N + ':v]' + vfT + '[t]';
       } else {
-        dur = meta.dur || 0;
-        inp = (dur > 90 ? ['-skip_frame', 'nokey'] : []).concat(['-i', a.path]); // long clips: keyframes are enough
+        inp = hw.concat(['-i', a.path]);
+        const fps = dur > 0 ? Math.max(0.01, STRIP_N / dur) : 2;
+        const mid = Math.floor(STRIP_N * 0.3);
+        fc = '[0:v]fps=' + fps.toFixed(5) + ',split=2[a][b];' +
+          '[a]scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1[s];' +
+          "[b]select='eq(n\\," + mid + ")'," + vfT + '[t]';
       }
-      const fps = dur > 0 ? Math.max(0.01, STRIP_N / dur) : 2;
-      const mid = Math.floor(STRIP_N * 0.3);
-      const fc = '[0:v]fps=' + fps.toFixed(5) + ',split=2[a][b];' +
-        '[a]scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1[s];' +
-        "[b]select='eq(n\\," + mid + ")'," + vfT + '[t]';
       const r = await run(ff, PRE.concat(inp, ['-filter_complex', fc,
         '-map', '[t]', '-frames:v', '1'], enc, ['-update', '1', out,
-        '-map', '[s]', '-frames:v', '1', '-q:v', '4', '-strict', 'unofficial', '-update', '1', sout]), 180000);
-      if (exists(sout) && fs.statSync(sout).size > 0) { res.strip = srel; res.sn = STRIP_N; }
-      if (exists(out) && fs.statSync(out).size > 0) { res.thumb = rel; return res; }
+        '-map', '[s]', '-frames:v', '1', '-q:v', '4', '-strict', 'unofficial', '-update', '1', sout]), 180000, o.prio);
+      if (ok(sout)) { res.strip = srel; res.sn = Math.max(1, nS); }
+      if (ok(out) && (res.strip || !o.hw)) { res.thumb = rel; return res; }
       if (r.code !== 0 && !res.strip) log('strip/thumb failed for ' + a.file + ': ' + lastLine(r.err));
+      if (o.hw) { const e = new Error(lastLine(r.err)); e.hw = true; throw e; } // caller retries without GPU
     }
 
     let tries;
@@ -293,28 +353,33 @@
       if (a.type === 'video') {
         const t = meta.dur > 1 ? Math.max(0, Math.min(meta.dur * 0.3, meta.dur - 0.5)) : 0;
         inp = [t > 0 ? ['-ss', t.toFixed(3), '-i', a.path] : ['-i', a.path], ['-i', a.path]];
-      } else if (a.type === 'sequence') inp = [trc(a.seq.ext).concat(['-i', a.seq.mid])];
-      else inp = [trc(a.ext).concat(['-i', a.path])];
+      } else {
+        const src = a.type === 'sequence' ? a.seq.mid : a.path;
+        inp = [trc(ext).concat(['-i', src])];
+        // multi-layer EXRs (Karma/Mantra/Redshift AOVs): try the usual beauty layer names
+        if (ext === 'exr') ['C', 'rgba', 'beauty', 'Beauty'].forEach(l => inp.push(trc(ext).concat(['-layer', l, '-i', src])));
+      }
       tries = inp.map(i => PRE.concat(i, ['-frames:v', '1', '-vf', vfT], enc, ['-update', '1', out]));
     }
     let r = null;
     for (const args of tries) {
-      r = await run(ff, args, 90000);
-      if (exists(out) && fs.statSync(out).size > 0) { res.thumb = rel; return res; }
+      r = await run(ff, args, 90000, o.prio);
+      if (ok(out)) { res.thumb = rel; return res; }
     }
     throw new Error(lastLine(r && r.err));
   }
   const log = m => { if (typeof console !== 'undefined') console.warn('[tfrog]', m); };
 
-  async function genPreview(ff, vp9, a, meta, dir, ck) {
+  async function genPreview(ff, vp9, a, meta, dir, ck, prio) {
     await fsp.mkdir(path.join(dir, 'previews'), { recursive: true });
     const rel = 'previews/' + ck + (vp9 ? '.webm' : '.mp4');
     const out = path.join(dir, rel);
     try { fs.unlinkSync(out); } catch (e) { /* ignore */ }
-    let inp, dur;
+    let inp, dur, ext = a.ext;
     if (a.type === 'sequence') {
+      ext = a.seq.ext;
       dur = a.seq.count / 24;
-      inp = ['-f', 'image2', '-framerate', '24', '-start_number', String(a.seq.start)].concat(trc(a.seq.ext), ['-i', a.seq.pattern]);
+      inp = ['-f', 'image2', '-framerate', '24', '-start_number', String(a.seq.start)].concat(trc(ext), ['-i', a.seq.pattern]);
     } else {
       dur = meta.dur || 0;
       inp = (dur > 120 ? ['-t', '120'] : []).concat(['-i', a.path]);
@@ -322,12 +387,12 @@
     }
     const vf = [];
     if (dur > 8) vf.push('setpts=PTS*' + (6 / dur).toFixed(6)); // long clips become a 6 s time-lapse
-    vf.push('fps=15', scaleF(PREV) + ':force_divisible_by=2');
+    vf.push('fps=15', lin(ext) + scaleF(PREV) + ':force_divisible_by=2');
     const enc = vp9
       ? ['-c:v', 'libvpx-vp9', '-pix_fmt', meta.alpha ? 'yuva420p' : 'yuv420p', '-b:v', '0', '-crf', '40',
          '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', '-auto-alt-ref', '0']
       : ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '30', '-movflags', '+faststart'];
-    const r = await run(ff, PRE.concat(inp, ['-an', '-vf', vf.join(',')], enc, [out]), 600000);
+    const r = await run(ff, PRE.concat(inp, ['-an', '-vf', vf.join(',')], enc, [out]), 600000, prio);
     if (exists(out) && fs.statSync(out).size > 0) return rel;
     throw new Error(lastLine(r.err));
   }
@@ -340,10 +405,18 @@
       if (c.type !== 'image' || !SEQ_EXT.has(c.ext)) { singles.push(c); continue; }
       const m = /^(.*?)(\d+)$/.exec(stem(c.name));
       if (!m) { singles.push(c); continue; }
-      const key = m[1].toLowerCase() + '|' + c.ext + '|' + m[2].length;
+      const key = m[1].toLowerCase() + '|' + c.ext;
       let g = groups.get(key);
-      if (!g) { g = { prefix: m[1], ext: c.ext, pad: m[2].length, items: [] }; groups.set(key, g); }
-      g.items.push({ c, n: parseInt(m[2], 10) });
+      if (!g) { g = { prefix: m[1], ext: c.ext, items: [] }; groups.set(key, g); }
+      g.items.push({ c, n: parseInt(m[2], 10), len: m[2].length, zero: m[2].length > 1 && m[2][0] === '0' });
+    }
+    // same prefix but different digit counts: unpadded numbers (1 … 240) are one sequence, padded ones are split by length
+    for (const [key, g] of Array.from(groups)) {
+      const lens = new Set(g.items.map(i => i.len));
+      if (lens.size === 1) { g.pad = g.items[0].len; continue; }
+      if (!g.items.some(i => i.zero)) { g.pad = 0; continue; }
+      groups.delete(key);
+      for (const L of lens) groups.set(key + '|' + L, { prefix: g.prefix, ext: g.ext, pad: L, items: g.items.filter(i => i.len === L) });
     }
     const seqs = [];
     for (const g of groups.values()) {
@@ -351,13 +424,14 @@
       g.items.sort((x, y) => x.n - y.n);
       const span = g.items[cnt - 1].n - g.items[0].n + 1;
       const ok = cnt >= 2 && span <= cnt * 1.1 + 1 &&
-        (force || (g.pad >= 4 && cnt >= 8) || (g.pad >= 3 && cnt >= 24));
+        (force || (g.pad >= 4 && cnt >= 8) || (g.pad >= 3 && cnt >= 24) || (g.pad === 0 && cnt >= (g.ext === 'exr' ? 8 : 24)));
       if (ok) seqs.push(g); else g.items.forEach(i => singles.push(i.c));
     }
     return { singles, seqs };
   }
 
-  async function scanRoot(rootPath) {
+  async function scanRoot(rootPath, opts) {
+    opts = opts || {};
     const st = await fsp.stat(rootPath);
     if (!st.isDirectory()) throw new Error('Not a folder: ' + rootPath);
     const rootName = path.basename(rootPath.replace(/[\\/]+$/, '')) || rootPath;
@@ -437,7 +511,7 @@
           seq: {
             start: first.n, end: last.n, count: g.items.length, pad: g.pad, ext: g.ext, prefix: g.prefix,
             mid: path.join(node.path, mid.c.name),
-            pattern: path.join(node.path, g.prefix.replace(/%/g, '%%') + '%0' + g.pad + 'd.' + g.ext)
+            pattern: path.join(node.path, g.prefix.replace(/%/g, '%%') + (g.pad ? '%0' + g.pad + 'd.' : '%d.') + g.ext)
           }
         }, node.cfg));
       }
@@ -449,7 +523,7 @@
       }
 
       dirs.sort(ncmp);
-      for (const dn of dirs) {
+      for (const dn of (opts.noSub ? [] : dirs)) {
         const child = {
           name: dn, rel: node.rel ? node.rel + '/' + dn : dn, path: path.join(node.path, dn),
           children: [], assets: [], cfg: {}, own: null, total: 0, parentCfg: node.cfg
@@ -531,6 +605,7 @@
     flush() {
       clearTimeout(this._t);
       this._t = null;
+      if (this.dead) return;
       try { writeJsonSync(this.file, { v: CACHE_VER, items: this.items }); } catch (e) { /* ignore */ }
     }
     clear() {
@@ -639,6 +714,11 @@
   function readText(p) { try { return fs.readFileSync(p, 'utf8'); } catch (e) { return ''; } }
   // manifest without its version numbers: if that changed, AE has to restart
   const manifestCore = s => String(s).replace(/ExtensionBundleVersion="[^"]*"/, '').replace(/(<Extension\s+Id="[^"]*"\s+Version=)"[^"]*"/, '$1""');
+  function userExtRoot() {
+    return IS_WIN
+      ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Adobe', 'CEP', 'extensions')
+      : path.join(os.homedir(), 'Library', 'Application Support', 'Adobe', 'CEP', 'extensions');
+  }
   function listFiles(dir, out) {
     out = out || [];
     let ents = [];
@@ -783,6 +863,8 @@
       this.hi = [];
       this.lo = [];
       this.running = 0;
+      this.paused = false;
+      this.batch = { total: 0, done: 0, t0: Date.now() };
       this.watchers = [];
       this.scanning = false;
       this._bgDone = false;
@@ -794,6 +876,18 @@
       this.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), s && typeof s === 'object' ? s : {});
       ['favorites', 'recent', 'roots'].forEach(k => { if (!Array.isArray(this.settings[k])) this.settings[k] = []; });
       if (!this.settings.expanded || typeof this.settings.expanded !== 'object') this.settings.expanded = {};
+      ['rootOpts', 'subView'].forEach(k => { if (!this.settings[k] || typeof this.settings[k] !== 'object') this.settings[k] = {}; });
+      if (!Array.isArray(this.settings.aiScope)) this.settings.aiScope = [];
+      // settings from 1.3 and older
+      if (s.importPattern === undefined && (s.projectFolder !== undefined || s.mirrorFolders !== undefined)) {
+        let pf = String(s.projectFolder === undefined ? 'tfrog Library' : s.projectFolder).trim();
+        if (pf === 'tfrog Library') pf = 'Library';
+        this.settings.importPattern = !pf ? '' : (s.mirrorFolders === false ? pf : pf + '/{root}/{folder}');
+      }
+      if (s.recursive === false && !Object.keys(this.settings.subView).length) this.settings.roots.forEach(r => { this.settings.subView[normKey(r) + '|'] = false; });
+      if (this.settings.autoUpdate === true) this.settings.autoUpdate = 'auto';
+      else if (this.settings.autoUpdate === false) this.settings.autoUpdate = 'off';
+      ['projectFolder', 'mirrorFolders', 'recursive'].forEach(k => { delete this.settings[k]; });
     this.ffHome = path.join(this.dir, 'ffmpeg');
       await this.detectFfmpeg();
     }
@@ -813,8 +907,17 @@
       this.ff = await findFfmpeg(this.settings.ffmpeg, [path.join(this.dir, 'ffmpeg', exe)]);
       this.vp9 = true;
       if (this.ff) {
-        const r = await run(this.ff.path, ['-hide_banner', '-encoders'], 15000);
-        this.vp9 = (r.out + r.err).indexOf('libvpx-vp9') >= 0;
+        const [enc, flt, dec, hw] = await Promise.all([
+          run(this.ff.path, ['-hide_banner', '-encoders'], 15000),
+          run(this.ff.path, ['-hide_banner', '-filters'], 15000),
+          run(this.ff.path, ['-hide_banner', '-h', 'decoder=exr'], 15000),
+          run(this.ff.path, ['-hide_banner', '-hwaccels'], 15000)
+        ]);
+        this.vp9 = (enc.out + enc.err).indexOf('libvpx-vp9') >= 0;
+        CAPS.zscale = / zscale /.test(flt.out + flt.err);
+        CAPS.trc = (dec.out + dec.err).indexOf('apply_trc') >= 0;
+        CAPS.hwaccels = (hw.out + hw.err).split(/\r?\n/).map(x => x.trim()).filter(x => /^(cuda|d3d11va|dxva2|qsv|videotoolbox|vaapi|vulkan|d3d12va)$/.test(x));
+        this.caps = Object.assign({}, CAPS);
       }
       this.emit('ffmpeg', this.ff);
       return this.ff;
@@ -839,6 +942,7 @@
       this.caches.forEach(c => c.flush());
       this.caches.clear();
       this.jobs.clear(); this.hi = []; this.lo = [];
+      this.batch = { total: 0, done: 0, t0: Date.now() };
       this.settings.cachePath = p || '';
       this.saveSettings();
       if (this.ai) this.aiStop();
@@ -894,11 +998,40 @@
       return !(e && e.preview !== undefined);
     }
 
+    /* --- Library folder options --- */
+    rootOpt(rp) {
+      const o = this.settings.rootOpts[normKey(rp)] || {};
+      return { scan: o.scan !== false, thumbs: o.thumbs === 'slow' || o.thumbs === 'later' ? o.thumbs : 'fast' };
+    }
+    setRootOpt(rp, patch) {
+      const k = normKey(rp);
+      const before = this.rootOpt(rp);
+      this.settings.rootOpts[k] = Object.assign({}, this.settings.rootOpts[k] || {}, patch);
+      this.saveSettings();
+      const now = this.rootOpt(rp);
+      if (before.scan !== now.scan) return this.scanAll();
+      if (before.thumbs !== now.thumbs) {
+        if (now.thumbs === 'later') this.stopThumbs(rp, true); else { this.paused = false; this.queueAll(); }
+      }
+    }
+
     progress() {
       let t = 0, p = 0;
       this.jobs.forEach(j => { if (j.kind === 'thumb') t++; else p++; });
-      return { thumbsLeft: t, previewsLeft: p, running: this.running };
+      const b = this.batch, secs = (Date.now() - b.t0) / 1000;
+      const rate = b.done && secs > 2 ? b.done / secs : 0;
+      return {
+        thumbsLeft: t, previewsLeft: p, running: this.running, paused: this.paused,
+        total: Math.max(b.total, b.done + t), done: b.done, rate, eta: rate ? t / rate : 0,
+        slow: t > 0 && !this._fastQueued()
+      };
     }
+    _fastQueued() {
+      for (const j of this.lo) if (j.state === 'queued' && this.rootOpt(j.a.root).thumbs === 'fast') return true;
+      return this.hi.length > 0;
+    }
+    autoConcurrency() { return Math.max(2, Math.min(8, Math.floor((os.cpus() || []).length / 2) || 2)); }
+    concurrency() { return Math.max(1, Math.min(8, parseInt(this.settings.concurrency, 10) || this.autoConcurrency())); }
 
     /* --- Queue --- */
     _enqueue(kind, a, hi) {
@@ -908,46 +1041,104 @@
         if (hi && j.state === 'queued' && !j.hi) { j.hi = true; this.hi.push(j); }
         return;
       }
+      if (kind === 'thumb') {
+        if (!this.running && !this.jobs.size) this.batch = { total: 0, done: 0, t0: Date.now() };
+        this.batch.total++;
+      }
       j = { id, kind, a, state: 'queued', hi: !!hi };
       this.jobs.set(id, j);
       (hi ? this.hi : this.lo).push(j);
     }
+    // visible cards first, then folders set to "fast", then (one at a time) folders set to "slow"
     _next() {
       while (this.hi.length) { const j = this.hi.shift(); if (j.state === 'queued') return j; }
-      while (this.lo.length) { const j = this.lo.shift(); if (j.state === 'queued') return j; }
+      if (this.paused) return null;
+      let slowRunning = 0;
+      this.jobs.forEach(j => { if (j.state === 'running' && j.slow) slowRunning++; });
+      for (let i = 0; i < this.lo.length; i++) {
+        const j = this.lo[i];
+        if (j.state !== 'queued') { this.lo.splice(i--, 1); continue; }
+        const mode = this.rootOpt(j.a.root).thumbs;
+        if (mode === 'later') continue;
+        if (mode === 'slow') { if (slowRunning) continue; j.slow = true; }
+        this.lo.splice(i, 1);
+        return j;
+      }
       return null;
     }
     _pump() {
-      const conc = Math.max(1, Math.min(8, parseInt(this.settings.concurrency, 10) || 3));
+      const conc = this.concurrency();
       while (this.running < conc) {
         const job = this._next();
         if (!job) break;
         job.state = 'running';
         this.running++;
-        const p = job.kind === 'thumb' ? this._runThumb(job.a) : this._runPreview(job.a);
+        const p = job.kind === 'thumb' ? this._runThumb(job.a, job.slow) : this._runPreview(job.a, job.slow);
         p.catch(e => this.emit('error', e)).then(() => {
           job.state = 'done';
           this.running--;
-          this.jobs.delete(job.id);
-          this.emit('progress', this.progress());
+          if (this.jobs.get(job.id) === job) this.jobs.delete(job.id);
+          if (job.kind === 'thumb') this.batch.done++;
+          this._progress();
           this._pump();
         });
       }
-      if (!this.running && !this.hi.length && !this.lo.length) {
-        if (this.ff && this.settings.bgPreviews && this.settings.hoverMode === 'video' && !this._bgDone) {
+      if (!this.running && !this.hi.length && !this._queuedLo()) {
+        if (this.ff && this.settings.bgPreviews && this.settings.hoverMode === 'video' && !this._bgDone && !this.paused) {
           this._bgDone = true;
           let n = 0;
-          for (const a of this.assets) if (this._needsPreview(a)) { this._enqueue('preview', a, false); n++; }
-          if (n) { this.emit('progress', this.progress()); this._pump(); return; }
+          for (const a of this.assets) if (this._needsPreview(a) && this.rootOpt(a.root).thumbs !== 'later') { this._enqueue('preview', a, false); n++; }
+          if (n) { this._progress(); this._pump(); return; }
         }
         this.emit('idle');
       }
     }
+    _queuedLo() {
+      if (this.paused) return false;
+      for (const j of this.lo) if (j.state === 'queued' && this.rootOpt(j.a.root).thumbs !== 'later') return true;
+      return false;
+    }
+    _progress() {
+      // at most 5 updates per second – 7000 finished jobs shouldn't redraw the panel 7000 times
+      if (this._pT) return;
+      this._pT = setTimeout(() => { this._pT = null; this.emit('progress', this.progress()); }, 200);
+    }
     queueAll() {
       this._bgDone = false;
-      for (const a of this.assets) if (this._needsThumb(a)) this._enqueue('thumb', a, false);
-      this.emit('progress', this.progress());
+      for (const a of this.assets) if (this.rootOpt(a.root).thumbs !== 'later' && this._needsThumb(a)) this._enqueue('thumb', a, false);
+      this._progress();
       this._pump();
+    }
+    // thumbnails for one folder (or all) now – also for folders set to "later"
+    startThumbs(rp, mode) {
+      if (rp && mode) this.settings.rootOpts[normKey(rp)] = Object.assign({}, this.settings.rootOpts[normKey(rp)] || {}, { thumbs: mode });
+      else if (!rp && mode) this.settings.roots.forEach(r => { this.settings.rootOpts[normKey(r)] = Object.assign({}, this.settings.rootOpts[normKey(r)] || {}, { thumbs: mode }); });
+      this.saveSettings();
+      this.paused = false;
+      this.queueAll();
+    }
+    pause() { this.paused = true; this._progress(); }
+    resume() { this.paused = false; this.queueAll(); }
+    // stop the background work (running jobs finish); the folders stay on "later" until started again
+    stopThumbs(rp, keepMode) {
+      const k = rp ? normKey(rp) : null;
+      for (const j of this.lo) {
+        if (j.state !== 'queued' || (k && normKey(j.a.root) !== k)) continue;
+        j.state = 'cancelled';
+        this.jobs.delete(j.id);
+      }
+      this.lo = this.lo.filter(j => j.state === 'queued');
+      if (!keepMode) (rp ? [rp] : this.settings.roots).forEach(r => {
+        this.settings.rootOpts[normKey(r)] = Object.assign({}, this.settings.rootOpts[normKey(r)] || {}, { thumbs: 'later' });
+      });
+      this.saveSettings();
+      this.batch = { total: this.batch.done + this.jobs.size, done: this.batch.done, t0: this.batch.t0 };
+      this._progress();
+    }
+    thumbsMissing(rp) {
+      let n = 0;
+      for (const a of this.assets) if ((!rp || a.root === rp) && this._needsThumb(a)) n++;
+      return n;
     }
     prioritize(a) { if (this._needsThumb(a)) { this._enqueue('thumb', a, true); this._pump(); } }
     requestPreview(a) { if (this.ff && this._needsPreview(a)) { this._enqueue('preview', a, true); this._pump(); } }
@@ -959,16 +1150,27 @@
       this._pump();
     }
 
-    async _runThumb(a) {
+    async _runThumb(a, slow) {
       if (!this.ff) return;
       const c = this.cacheFor(a.root);
       const cur = c.get(a) || {};
       const f = {};
+      const prio = slow ? PRIO_SLOW : PRIO_FAST;
       try {
-        if (!cur.meta && this.thumbable(a)) f.meta = await probe(this.ff.path, a);
+        if (!cur.meta && this.thumbable(a)) f.meta = await probe(this.ff.path, a, prio);
         if (this.thumbable(a)) {
-          const size = this.thumbSize();
-          const r = await genThumb(this.ff.path, a, f.meta || cur.meta || {}, c.dir, a.ck, size, this.stripWidth());
+          const size = this.thumbSize(), meta = f.meta || cur.meta || {};
+          const hw = !this._hwOff && wantHw(this.settings.gpuDecode, a, meta);
+          let r;
+          try { r = await genThumb(this.ff.path, a, meta, c.dir, a.ck, size, this.stripWidth(), { prio, hw }); }
+          catch (e) {
+            if (!e.hw) throw e;
+            // GPU decoding failed for this file -> CPU; after a few failures without any success: CPU only
+            this._hwFail = (this._hwFail || 0) + 1;
+            if (this._hwFail >= 4 && !this._hwOk) this._hwOff = true;
+            r = await genThumb(this.ff.path, a, meta, c.dir, a.ck, size, this.stripWidth(), { prio, hw: false });
+          }
+          if (r.hw) this._hwOk = (this._hwOk || 0) + 1;
           f.thumb = r.thumb;
           f.tsz = size;
           f.strip = r.strip;
@@ -979,23 +1181,26 @@
         f.thumb = null;
         f.err = String(err && err.message || err).slice(0, 300);
       }
+      if (!this.caches.has(a.root)) return; // folder was removed meanwhile
       c.patch(a, f);
       this.emit('thumb', a);
     }
-    async _runPreview(a) {
+    async _runPreview(a, slow) {
       if (!this.ff) return;
       const c = this.cacheFor(a.root);
       const cur = c.get(a) || {};
       if (cur.preview !== undefined) { this.emit('preview', a); return; }
       const f = {};
+      const prio = slow ? PRIO_SLOW : PRIO_FAST;
       try {
-        const meta = cur.meta || (f.meta = await probe(this.ff.path, a));
-        f.preview = await genPreview(this.ff.path, this.vp9, a, meta, c.dir, a.ck);
+        const meta = cur.meta || (f.meta = await probe(this.ff.path, a, prio));
+        f.preview = await genPreview(this.ff.path, this.vp9, a, meta, c.dir, a.ck, prio);
         f.pv = Date.now();
       } catch (err) {
         f.preview = null;
         f.perr = String(err && err.message || err).slice(0, 300);
       }
+      if (!this.caches.has(a.root)) return;
       c.patch(a, f);
       this.emit('preview', a);
     }
@@ -1009,7 +1214,7 @@
       for (const rp of this.settings.roots) {
         const r = { path: rp, name: path.basename(String(rp).replace(/[\\/]+$/, '')) || rp, tree: null, assets: [], error: null };
         try {
-          const res = await scanRoot(rp);
+          const res = await scanRoot(rp, { noSub: !this.rootOpt(rp).scan });
           r.tree = res.tree;
           r.tree.name = r.name;
           r.assets = res.assets;
@@ -1022,6 +1227,8 @@
       this.assets = [];
       roots.forEach(r => { for (const a of r.assets) this.assets.push(a); });
       this.map = new Map(this.assets.map(a => [a.key, a]));
+      // queued jobs of files that are gone
+      for (const [id, j] of this.jobs) if (j.state === 'queued' && !this.map.has(j.a.key)) { j.state = 'cancelled'; this.jobs.delete(id); }
       this.scanning = false;
       this.setupWatchers();
       this.queueAll();
@@ -1069,17 +1276,45 @@
     }
 
     /* --- Library folders --- */
-    addRoot(p) {
+    addRoot(p, opts) {
       const k = normKey(p);
       if (this.settings.roots.some(r => normKey(r) === k)) return false;
       this.settings.roots.push(p);
+      if (opts) this.settings.rootOpts[k] = Object.assign({}, this.settings.rootOpts[k] || {}, opts);
       this.saveSettings();
       return true;
     }
-    removeRoot(p) {
-      this.settings.roots = this.settings.roots.filter(r => r !== p);
+    // removes the folder from the library and deletes its thumbnails, frame strips, previews and AI index (never the files)
+    removeRoot(p, keepCache) {
+      this.stopThumbs(p, true);
+      for (const [id, j] of this.jobs) if (j.a.root === p) { j.state = 'cancelled'; this.jobs.delete(id); }
+      this.hi = this.hi.filter(j => j.state === 'queued');
+      const c = this.caches.get(p) || (keepCache ? null : this.cacheFor(p));
       this.caches.delete(p);
+      if (c && !keepCache) {
+        clearTimeout(c._t);
+        c._t = null;
+        c.dead = true;
+        const d = path.resolve(c.dir), rp = path.resolve(p);
+        if (d !== rp && !isInside(rp, d)) { try { rmrf(d); } catch (e) { /* ignore */ } }
+      }
+      const k = normKey(p);
+      this.settings.roots = this.settings.roots.filter(r => r !== p);
+      delete this.settings.rootOpts[k];
+      Object.keys(this.settings.subView).forEach(x => { if (x.indexOf(k + '|') === 0) delete this.settings.subView[x]; });
+      this.settings.aiScope = this.settings.aiScope.filter(x => x.indexOf(k + '|') !== 0);
       this.saveSettings();
+      return c ? c.dir : null;
+    }
+    subdirCount(p) {
+      try { return fs.readdirSync(p, { withFileTypes: true }).filter(d => d.isDirectory() && d.name[0] !== '.' && d.name !== CACHE_DIR).length; }
+      catch (e) { return 0; }
+    }
+    cacheSize(rp) {
+      const c = this.cacheFor(rp);
+      let n = 0;
+      for (const f of listFiles(c.dir)) { try { n += fs.statSync(f).size; } catch (e) { /* ignore */ } }
+      return n;
     }
 
     /* --- File operations --- */
@@ -1115,7 +1350,7 @@
         if (path.resolve(a.dir) === dest) continue;
         const files = [];
         if (a.type === 'sequence') {
-          const re = new RegExp('^' + a.seq.prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\d{' + a.seq.pad + '}\\.' + a.seq.ext + '$', 'i');
+          const re = new RegExp('^' + a.seq.prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (a.seq.pad ? '\\d{' + a.seq.pad + '}' : '\\d+') + '\\.' + a.seq.ext + '$', 'i');
           for (const f of await fsp.readdir(a.dir)) if (re.test(f)) files.push(f);
         } else files.push(a.file);
         if (a.side) ['thumb', 'video'].forEach(k => { if (a.side[k] && path.dirname(a.side[k]) === a.dir) files.push(path.basename(a.side[k])); });
@@ -1163,6 +1398,7 @@
 
     async clearCache() {
       this.jobs.clear(); this.hi = []; this.lo = [];
+      this.batch = { total: 0, done: 0, t0: Date.now() };
       for (const r of this.roots) { try { this.cacheFor(r.path).clear(); } catch (e) { /* ignore */ } }
       await this.scanAll();
     }
@@ -1303,10 +1539,30 @@
       }
     }
     // -> [{ a, score }] best first
-    async aiSearch(text, limit) {
+    // scope: [] = everything, else ['<rootKey>|<rel>', …] (a folder includes its subfolders)
+    aiScopeFilter(scope) {
+      scope = (scope || []).filter(Boolean);
+      if (!scope.length) return null;
+      const by = new Map();
+      for (const x of scope) {
+        const i = x.indexOf('|'), k = x.slice(0, i), rel = x.slice(i + 1);
+        if (!by.has(k)) by.set(k, []);
+        by.get(k).push(rel);
+      }
+      return by;
+    }
+    inAiScope(a, by) {
+      if (!by) return true;
+      const rels = by.get(normKey(a.root));
+      if (!rels) return false;
+      return rels.some(rel => rel === '' || a.folder === rel || a.folder.indexOf(rel + '/') === 0);
+    }
+    async aiSearch(text, limit, scope) {
       await this.aiStart();
-      const roots = this.roots.filter(r => !r.error);
-      const res = await this.ai.request('search', { indexes: roots.map(r => this.aiIndexDir(r.path)), text, limit: limit || 600 }, 120000);
+      const by = this.aiScopeFilter(scope);
+      const roots = this.roots.filter(r => !r.error && (!by || by.has(normKey(r.path))));
+      const only = roots.map(r => (!by || by.get(normKey(r.path)).indexOf('') >= 0) ? null : r.assets.filter(a => this.inAiScope(a, by)).map(a => a.ck));
+      const res = await this.ai.request('search', { indexes: roots.map(r => this.aiIndexDir(r.path)), only, text, limit: limit || 600 }, 120000);
       this._aiTouch();
       const maps = roots.map(r => new Map(r.assets.map(a => [a.ck, a])));
       return (res.hits || []).map(h => ({ a: maps[h[0]] && maps[h[0]].get(h[1]), score: h[2] })).filter(x => x.a);
@@ -1443,13 +1699,30 @@
       return r;
     }
 
+    // older copies of this panel in the user's extension folder (e.g. from the ZXP Installer) compete with the updated one
+    _removeOtherCopies(keep) {
+      const k = keep.map(p => path.resolve(p).toLowerCase());
+      const root = userExtRoot();
+      let names = [];
+      try { names = fs.readdirSync(root); } catch (e) { return; }
+      for (const n of names) {
+        const dir = path.join(root, n);
+        if (k.indexOf(path.resolve(dir).toLowerCase()) >= 0) continue;
+        if (/ExtensionBundleId="de\.tfrog\.library"/.test(readText(path.join(dir, 'CSXS', 'manifest.xml')))) {
+          try { rmrf(dir); } catch (e) { /* in use / no rights */ }
+        }
+      }
+    }
+
     async installUpdate(upd, onProgress) {
       if (!upd || !upd.info) throw new Error('No update data');
       const kind = this.installKind();
       if (kind === 'dev') throw new Error('This panel runs from a git checkout or a linked folder – update it with "git pull".');
-      if (kind === 'readonly') throw new Error('The panel folder is write-protected (installed with the ZXP Installer). Download the new .zxp instead.');
-      const dst = path.resolve(this.extPath);
-      const wasSigned = exists(path.join(dst, 'META-INF', 'signatures.xml'));
+      // write-protected install (ZXP Installer into Program Files): install the new version into the user's
+      // extension folder instead – CEP loads the higher version, and from then on the panel updates itself
+      const moved = kind === 'readonly';
+      const dst = moved ? path.join(userExtRoot(), 'tfrog.library') : path.resolve(this.extPath);
+      const wasSigned = moved || exists(path.join(dst, 'META-INF', 'signatures.xml'));
       const files = upd.info.files.map(f => {
         const rel = String(f.path || '').replace(/\\/g, '/');
         if (!rel || rel.split('/').indexOf('..') >= 0 || path.isAbsolute(rel) || /^[a-z]:/i.test(rel)) throw new Error('Bad path in version.json: ' + rel);
@@ -1467,7 +1740,7 @@
           if (onProgress) onProgress(++i, files.length);
         }
         if (!exists(path.join(stage, 'CSXS', 'manifest.xml'))) throw new Error('Update is missing CSXS/manifest.xml');
-        const restart = manifestCore(readText(path.join(dst, 'CSXS', 'manifest.xml'))) !== manifestCore(readText(path.join(stage, 'CSXS', 'manifest.xml')));
+        const restart = moved || manifestCore(readText(path.join(dst, 'CSXS', 'manifest.xml'))) !== manifestCore(readText(path.join(stage, 'CSXS', 'manifest.xml')));
         // everything downloaded and checked -> copy over the installed panel
         const keep = new Set();
         for (const f of files) {
@@ -1483,7 +1756,8 @@
           this.enableDebugMode();
         }
         this.update = null;
-        return { version: upd.version, restart, unsigned: wasSigned };
+        this._removeOtherCopies([dst, path.resolve(this.extPath)]);
+        return { version: upd.version, restart, unsigned: wasSigned, moved: moved ? dst : null };
       } finally {
         try { rmrf(stage); } catch (e) { /* ignore */ }
       }
@@ -1492,6 +1766,6 @@
 
   return {
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
-    Library, AiWorker, findAiEnv, AI_MODEL, THUMB_SIZES, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
+    Library, AiWorker, findAiEnv, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
   };
 });

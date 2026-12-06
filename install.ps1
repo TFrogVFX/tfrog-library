@@ -1,4 +1,4 @@
-# tfrog Library - web installer / updater for After Effects (Windows)
+# Library (tfrog) - web installer / updater for After Effects (Windows)
 #   irm https://raw.githubusercontent.com/TFrogVFX/tfrog-library/main/install.ps1 | iex
 # Loads the newest panel from GitHub, checks every file (sha256) and installs it for the current user.
 
@@ -10,7 +10,7 @@ $ua = @{ 'User-Agent' = 'tfrog-library' }
 $dst = Join-Path $env:APPDATA 'Adobe\CEP\extensions\tfrog.library'
 
 Write-Host ''
-Write-Host '  tfrog Library - install / update' -ForegroundColor Green
+Write-Host '  Library for After Effects - install / update from GitHub' -ForegroundColor Green
 Write-Host ''
 
 # pin to the newest commit (raw 'main' can be cached for a few minutes)
@@ -41,7 +41,7 @@ try {
         $i++
         $rel = [string]$f.path
         if ($rel -match '\.\.' -or $rel -match '^[\\/]' -or $rel -match ':') { throw "Bad path in version.json: $rel" }
-        Write-Progress -Activity "tfrog Library $($info.version)" -Status $rel -PercentComplete ([int]($i * 100 / $files.Count))
+        Write-Progress -Activity "Library $($info.version)" -Status $rel -PercentComplete ([int]($i * 100 / $files.Count))
         $out = Join-Path $tmp ($rel -replace '/', '\')
         New-Item -ItemType Directory -Force -Path (Split-Path $out -Parent) | Out-Null
         $enc = ($rel -split '/' | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
@@ -51,13 +51,33 @@ try {
             if ($h -ne [string]$f.sha256) { throw "Checksum mismatch: $rel - try again in a minute." }
         }
     }
-    Write-Progress -Activity "tfrog Library $($info.version)" -Completed
+    Write-Progress -Activity "Library $($info.version)" -Completed
 
     if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
     New-Item -ItemType Directory -Force -Path (Split-Path $dst -Parent) | Out-Null
     Copy-Item -Recurse -Force $tmp $dst
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+}
+
+# other copies of the same panel in the user folder (e.g. from the ZXP Installer) would compete with this one -> remove them
+$extRoot = Split-Path $dst -Parent
+Get-ChildItem -Path $extRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $dst } | ForEach-Object {
+    $m = Join-Path $_.FullName 'CSXS\manifest.xml'
+    if ((Test-Path $m) -and ((Get-Content -Raw $m) -match 'ExtensionBundleId="de\.tfrog\.library"')) {
+        Write-Host "  Removing older copy: $($_.FullName)"
+        Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue
+    }
+}
+# copies in the protected system folder can't be removed without admin rights - After Effects uses the newer version anyway
+foreach ($sys in @("$env:ProgramFiles\Common Files\Adobe\CEP\extensions", "${env:ProgramFiles(x86)}\Common Files\Adobe\CEP\extensions")) {
+    if (-not $sys -or -not (Test-Path $sys)) { continue }
+    Get-ChildItem -Path $sys -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+        $m = Join-Path $_.FullName 'CSXS\manifest.xml'
+        if ((Test-Path $m) -and ((Get-Content -Raw $m) -match 'ExtensionBundleId="de\.tfrog\.library"')) {
+            Write-Host "  Note: an older copy is in $($_.FullName) (ZXP Installer). After Effects uses the newer one; remove the old one in the ZXP Installer if you like." -ForegroundColor Yellow
+        }
+    }
 }
 
 # allow unsigned extensions (CEP 9 to 16)
@@ -68,7 +88,7 @@ foreach ($v in 9..16) {
 }
 
 Write-Host ''
-Write-Host "  Done - tfrog Library $($info.version) is installed." -ForegroundColor Green
-Write-Host '  (Re)start After Effects > Window > Extensions > tfrog Library'
-Write-Host '  Later updates: the panel offers them itself (badge at the bottom right).'
+Write-Host "  Done - Library $($info.version) is installed." -ForegroundColor Green
+Write-Host '  (Re)start After Effects > Window > Extensions > Library'
+Write-Host '  Updates install themselves from GitHub when the panel opens (Settings > Updates).'
 Write-Host ''

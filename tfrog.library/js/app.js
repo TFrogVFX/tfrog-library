@@ -1,4 +1,4 @@
-/*  tfrog Library — app.js (panel UI) */
+/*  Library (tfrog) — app.js (panel UI) */
 (function () {
   'use strict';
 
@@ -25,7 +25,7 @@
 
   async function init() {
     if (!Core) {
-      document.body.innerHTML = '<div class="fatal">Node.js is not enabled in this panel.<br>Run install.bat again and restart After Effects.</div>';
+      document.body.innerHTML = '<div class="fatal">Node.js is not enabled in this panel.<br>Install it again (see github.com/TFrogVFX/tfrog-library) and restart After Effects.</div>';
       return;
     }
     L = new Core.Library({ extPath: CEP.extPath });
@@ -39,7 +39,7 @@
     L.on('scan', () => { $('#btnRefresh').classList.remove('spin'); onScan(); });
     L.on('thumb', a => { refreshCard(a.key); onThumbForHover(a); });
     L.on('preview', a => onPreviewReady(a));
-    L.on('progress', throttle(status, 300));
+    L.on('progress', throttle(status, 250));
     L.on('ffmpeg', () => status());
     L.on('update', () => status());
     L.on('ai', () => { status(); renderAiButton(); });
@@ -48,7 +48,13 @@
     L.on('error', e => console.warn('[tfrog]', e));
     window.addEventListener('beforeunload', () => { try { L.flushAll(); } catch (e) { /* ignore */ } });
     loadHost();
+    bindTips();
+    bindProgress();
     render();
+    if (L.settings.justUpdated) {
+      toast('Library updated to v' + L.settings.justUpdated + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : ''));
+      delete L.settings.justUpdated; delete L.settings.justUpdatedNotes; L.saveSettings();
+    }
     if (L.settings.roots.length) await L.scanAll();
     if (!L.ff && !L.settings.ffmpegAsked) { L.settings.ffmpegAsked = true; L.saveSettings(); ffmpegDialog(); }
     else autoCheckUpdate();
@@ -79,16 +85,11 @@
   }
   function hostOpts() {
     const s = L.settings;
-    return { projectFolder: s.projectFolder || '', mirror: !!s.mirrorFolders, aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead };
-  }
-  function projFolder(a) {
-    const r = L.roots.find(x => x.path === a.root);
-    const pre = L.roots.length > 1 && r ? r.name : '';
-    return pre && a.folder ? pre + '/' + a.folder : (pre || a.folder);
+    return { projectFolder: '', mirror: false, aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead };
   }
   function hostAsset(a, blend) {
     return {
-      path: a.path, type: a.type, name: a.name, folder: projFolder(a),
+      path: a.path, type: a.type, name: a.name, folder: a.folder, segs: importSegs(a),
       blend: blend || a.cfg.blendMode || '', fit: a.cfg.fit || L.settings.fit || 'none'
     };
   }
@@ -146,7 +147,8 @@
       $$('#chips button').forEach(x => x.classList.toggle('on', x === b));
       renderGrid();
     }));
-    $('#rec').addEventListener('change', e => { L.settings.recursive = e.target.checked; L.saveSettings(); renderGrid(); });
+    $('#rec').addEventListener('change', e => setSubOn(e.target.checked));
+    document.addEventListener('mousedown', e => { if (!e.target.closest('#pop') && !e.target.closest('[data-act="aiScope"]')) closePop(); });
 
     $('#btnSide').addEventListener('click', () => { L.settings.sidebarOpen = !L.settings.sidebarOpen; L.saveSettings(); applyPrefs(); });
     $('#btnRefresh').addEventListener('click', () => rescan());
@@ -178,6 +180,8 @@
     wrap.addEventListener('click', e => { if (e.target === wrap || e.target === grid || e.target.id === 'crumb') { S.sel.clear(); paintSel(); status(); } });
     $('#crumb').addEventListener('click', e => {
       if (e.target.closest('[data-act="clearAi"]')) { clearAi(); return; }
+      const sc = e.target.closest('[data-act="aiScope"]');
+      if (sc) { if ($('#pop').classList.contains('on')) closePop(); else openAiScope(sc); return; }
       const sp = e.target.closest('span[data-rel]');
       if (sp) setView({ kind: 'folder', rootPath: sp.dataset.root, rel: sp.dataset.rel });
     });
@@ -209,7 +213,7 @@
     G.cols = Math.max(1, Math.min(12, parseInt(s.gridCols, 10) || 4));
     $('#colLbl').textContent = G.cols + (G.cols === 1 ? ' col' : ' cols');
     document.documentElement.style.setProperty('--sw', (s.sidebarWidth || 190) + 'px');
-    $('#rec').checked = !!s.recursive;
+    syncSubChip();
   }
 
   /* ---- Look: After Effects' own panel color, highlight and font (or the tfrog look) ---- */
@@ -273,6 +277,7 @@
     S.sel.clear();
     S.anchor = null;
     if (v.kind === 'folder') expandTo(v.rootPath, v.rel);
+    syncSubChip();
     render();
     $('#gridwrap').scrollTop = 0;
   }
@@ -344,18 +349,19 @@
   function viewAssets() {
     const v = S.view;
     let base;
+    if (S.ai) {
+      // AI results: the folders were picked in "in: …" – only the type chips filter here
+      const byType = a => S.type === 'all' || (S.type === 'other' ? (a.type === 'project' || a.type === 'preset') : a.type === S.type);
+      return S.ai.order.map(k => L.get(k)).filter(a => a && byType(a));
+    }
     if (v.kind === 'fav') base = L.settings.favorites.map(k => L.get(k)).filter(Boolean);
     else if (v.kind === 'recent') base = L.settings.recent.map(k => L.get(k)).filter(Boolean);
     else if (v.kind === 'folder') {
-      const rec = L.settings.recursive || !!S.q;
+      const rec = subOn(v) || !!S.q;
       const pre = v.rel + '/';
       base = L.assets.filter(a => a.root === v.rootPath && (a.folder === v.rel || (rec && (v.rel === '' || a.folder.indexOf(pre) === 0))));
     } else base = L.assets;
     if (S.type !== 'all') base = base.filter(a => S.type === 'other' ? (a.type === 'project' || a.type === 'preset') : a.type === S.type);
-    if (S.ai) {
-      const inScope = new Set(base.map(a => a.key));
-      return S.ai.order.filter(k => inScope.has(k)).map(k => L.get(k)).filter(Boolean);
-    }
     if (S.q) {
       const toks = norm(S.q).split(/\s+/).filter(Boolean);
       base = base.filter(a => {
@@ -522,8 +528,13 @@
 
   function renderCrumb() {
     const v = S.view, el = $('#crumb');
+    const scope = '<span class="scope" data-act="aiScope"' + TIP('Which folders AI search looks in – pick several or everything') + '>in: ' + esc(aiScopeLabel()) + ' ▾</span>';
     if (S.ai) {
-      el.innerHTML = '<b>✦ AI: “' + esc(S.ai.q) + '”</b> · ' + plural(S.list.length, 'match', 'es') + ' <span data-act="clearAi">✕ clear</span>';
+      el.innerHTML = '<b>✦ AI: “' + esc(S.ai.q) + '”</b> · ' + plural(S.list.length, 'match', 'es') + ' ' + scope + ' <span data-act="clearAi">✕ clear</span>';
+      return;
+    }
+    if (S.aiMode) {
+      el.innerHTML = '<b>✦ AI search</b> ' + scope + ' <span class="hint">– describe a scene and press Enter</span>';
       return;
     }
     if (v.kind === 'all') { el.innerHTML = '<b>All assets</b>'; return; }
@@ -571,14 +582,18 @@
     }
     $('#stLeft').textContent = l;
     const p = L.progress();
+    renderProgress(p);
     const right = $('#stRight');
     let r = '';
-    if (p.thumbsLeft) r = 'Thumbnails · ' + p.thumbsLeft;
-    else if (p.previewsLeft) r = 'Previews · ' + p.previewsLeft;
+    if (p.previewsLeft && !p.thumbsLeft) r = 'Previews · ' + p.previewsLeft;
     else if (L.aiState === 'loading') r = 'AI: loading model …';
     else if (L.aiLeft) r = 'AI index · ' + L.aiLeft;
     right.classList.remove('warn', 'upd');
-    if (L.update) {
+    if (S.restartPending) {
+      right.textContent = '↻ v' + S.restartPending + ' installed – restart After Effects';
+      right.classList.add('upd');
+      right.title = 'The update is installed. It is active after restarting After Effects.';
+    } else if (L.update) {
       right.textContent = '⬆ Update ' + L.update.version + (r ? '  ·  ' + r : '');
       right.classList.add('upd');
       right.title = 'Click to install version ' + L.update.version;
@@ -900,7 +915,7 @@
     if (!tn) return;
     if (tn.dataset.act) { runAct(tn.dataset.act); return; }
     if (tn.dataset.v) { setView({ kind: tn.dataset.v }); return; }
-    if (tn.dataset.broken) { openSettings(); return; }
+    if (tn.dataset.broken) { openSettings('folders'); return; }
     if (e.target.closest('.tw') && e.target.textContent) { toggleExpand(tn.dataset.root, tn.dataset.rel); return; }
     setView({ kind: 'folder', rootPath: tn.dataset.root, rel: tn.dataset.rel });
   }
@@ -921,7 +936,17 @@
       { sep: true },
       { label: 'Folder settings …', hint: 'blend / fit', act: () => folderSettings(root, rel) }
     ];
-    if (rel === '') items.push({ sep: true }, { label: 'Remove library', hint: 'list only', act: () => removeLibrary(root) });
+    if (rel === '') {
+      const o = L.rootOpt(root), miss = L.thumbsMissing(root);
+      items.push({ sep: true },
+        { label: (o.scan ? '✓ ' : '    ') + 'Include subfolders', act: () => L.setRootOpt(root, { scan: !o.scan }) },
+        { head: 'Thumbnails' + (miss ? ' · ' + fmtN(miss) + ' missing' : '') },
+        { label: (o.thumbs === 'fast' ? '✓ ' : '    ') + 'Create now (fast)', sub: true, act: () => { L.startThumbs(root, 'fast'); status(); } },
+        { label: (o.thumbs === 'slow' ? '✓ ' : '    ') + 'In the background (slow)', sub: true, act: () => { L.startThumbs(root, 'slow'); status(); } },
+        { label: (o.thumbs === 'later' ? '✓ ' : '    ') + 'Later / stop', sub: true, act: () => { L.setRootOpt(root, { thumbs: 'later' }); status(); } },
+        { sep: true },
+        { label: 'Remove from library …', hint: 'deletes thumbnails', act: () => removeLibrary(root) });
+    }
     showMenu(e, items);
   }
 
@@ -1078,23 +1103,170 @@
     return Promise.resolve(r);
   }
 
+  /* ---- library folders: add (with options) / remove (deletes the thumbnails) ---- */
+  async function addFolderOptions(p) {
+    const s = L.settings;
+    const name = Core.path.basename(String(p).replace(/[\\/]+$/, '')) || p;
+    let subs = 0;
+    try { subs = L.subdirCount(p); } catch (e) { /* ignore */ }
+    const mode = s.newFolderThumbs || 'fast';
+    const radio = (v, label, hint) => '<label class="schk radio"><input type="radio" name="nfT" value="' + v + '"' + (v === mode ? ' checked' : '') + '><span>' + label + ' <span class="hint">' + hint + '</span></span></label>';
+    return openModal('Add library folder · <em>' + esc(name) + '</em>',
+      '<p class="hint mono">' + esc(p) + '</p>' +
+      '<label class="schk"' + TIP('Off: only the files directly in this folder are used, its subfolders are ignored.') + '><input type="checkbox" id="nfSub" checked><span>Include subfolders' + (subs ? ' <span class="hint">(' + subs + ')</span>' : '') + '</span></label>' +
+      '<h3>Thumbnails</h3>' +
+      radio('fast', 'Create now', '– fastest, uses all CPU cores') +
+      radio('slow', 'In the background', '– one file at a time, low priority') +
+      radio('later', 'Later', '– only for what you scroll to; start any time with right-click on the folder') +
+      '<p class="hint">You can pause or stop it at the bottom of the panel.</p>',
+      [{ label: 'Cancel', value: null }, {
+        label: 'Add', pri: true, value: md => ({ scan: $('#nfSub', md).checked, thumbs: (md.querySelector('input[name=nfT]:checked') || {}).value || 'fast' })
+      }]);
+  }
   async function addLibrary() {
     const p = await pickFolder('Choose library folder');
     if (!p) return;
-    if (!L.addRoot(p)) { toast('Already in the list.'); return; }
+    if (L.settings.roots.some(r => Core.normKey(r) === Core.normKey(p))) { toast('Already in the list.'); return; }
+    const o = await addFolderOptions(p);
+    if (!o) return;
+    L.addRoot(p, o);
     setView({ kind: 'folder', rootPath: p, rel: '' });
     await L.scanAll();
   }
-  async function removeLibrary(root) {
-    const ok = await openModal('Remove library?',
-      '<p class="hint">“' + esc(root) + '” is only removed from the list. No files are touched.</p>',
-      [{ label: 'Cancel', value: false }, { label: 'Remove', pri: true, value: true }]);
-    if (!ok) return;
+  async function dropRoot(root) {
     L.removeRoot(root);
     if (S.view.rootPath === root) S.view = { kind: 'all' };
+    if (S.ai) S.ai = null;
     await L.scanAll();
     render();
   }
+  async function removeLibrary(root) {
+    const name = Core.path.basename(String(root).replace(/[\\/]+$/, '')) || root;
+    const ok = await openModal('Remove “' + esc(name) + '”?',
+      '<p class="hint mono">' + esc(root) + '</p>' +
+      '<p>The folder is removed from the library and its <b>thumbnails, frame strips, preview videos and AI index are deleted</b> <span class="hint" id="rmSize"></span>.</p>' +
+      '<p class="hint">Your files in the folder are not touched.</p>',
+      [{ label: 'Cancel', value: false }, { label: 'Remove', pri: true, value: true }],
+      md => setTimeout(() => { const el = $('#rmSize', md); if (el) el.textContent = '(' + fmtBytes(L.cacheSize(root)) + ')'; }, 30));
+    if (!ok) return;
+    await dropRoot(root);
+    toast('“' + name + '” removed');
+  }
+
+  /* ---- "Subfolders" chip: show the content of subfolders – remembered per folder, inherited by its subfolders ---- */
+  function subOn(v) {
+    v = v || S.view;
+    if (!v || v.kind !== 'folder') return true;
+    const k = Core.normKey(v.rootPath);
+    let rel = v.rel || '';
+    for (;;) {
+      const x = L.settings.subView[k + '|' + rel];
+      if (x !== undefined) return !!x;
+      if (!rel) return true;
+      rel = rel.indexOf('/') >= 0 ? rel.slice(0, rel.lastIndexOf('/')) : '';
+    }
+  }
+  function setSubOn(on) {
+    const v = S.view;
+    if (v.kind !== 'folder') return;
+    const k = Core.normKey(v.rootPath);
+    L.settings.subView[k + '|' + (v.rel || '')] = !!on;
+    L.saveSettings();
+    renderGrid();
+  }
+  function syncSubChip() {
+    const r = $('#rec');
+    const folder = S.view.kind === 'folder';
+    r.checked = subOn();
+    r.disabled = !folder;
+    $('#recLbl').classList.toggle('dis', !folder);
+  }
+
+  /* ---- thumbnail progress (status bar): pause / fast-slow / stop ---- */
+  function fmtN(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
+  function fmtEta(s) {
+    if (!s || !isFinite(s)) return '';
+    if (s < 60) return '< 1 min';
+    if (s < 3600) return Math.round(s / 60) + ' min';
+    return Math.floor(s / 3600) + ' h ' + Math.round((s % 3600) / 60) + ' min';
+  }
+  function renderProgress(p) {
+    const box = $('#stProg');
+    const on = p.thumbsLeft > 0;
+    box.classList.toggle('on', on);
+    box.classList.toggle('paused', !!p.paused);
+    document.body.classList.toggle('thumbing', on);
+    if (!on) return;
+    const pct = p.total ? Math.min(100, p.done / p.total * 100) : 0;
+    $('#pgTxt').innerHTML = '<span class="pgL">' + (p.paused ? 'Paused ' : 'Thumbnails ') + '</span>' + fmtN(p.done) + ' / ' + fmtN(p.total) +
+      (!p.paused && p.eta ? '<span class="pgE"> · ' + fmtEta(p.eta) + '</span>' : '');
+    box.dataset.tip = (p.paused ? 'Paused – ' : 'Creating thumbnails – ') + fmtN(p.done) + ' of ' + fmtN(p.total) + ' done' + (p.eta ? ', about ' + fmtEta(p.eta) + ' left' : '');
+    $('#pgBar i').style.width = pct.toFixed(1) + '%';
+    const pb = $('#pgPause');
+    pb.textContent = p.paused ? '▶' : '❚❚';
+    pb.dataset.tip = p.paused ? 'Continue' : 'Pause (what is running finishes, nothing new starts)';
+    const sb = $('#pgSpeed');
+    sb.textContent = p.slow ? 'Background' : 'Fast';
+    sb.dataset.tip = p.slow ? 'Running slowly in the background (one file, low priority). Click: fast' : 'Running fast (all cores). Click: slowly in the background so you can keep working';
+  }
+  function bindProgress() {
+    $('#pgPause').addEventListener('click', () => { if (L.paused) L.resume(); else L.pause(); status(); });
+    $('#pgSpeed').addEventListener('click', () => {
+      const to = L.progress().slow ? 'fast' : 'slow';
+      L.settings.roots.forEach(r => { if (L.rootOpt(r).thumbs !== 'later') L.setRootOpt(r, { thumbs: to }); });
+      L.paused = false;
+      L.queueAll();
+      status();
+    });
+    $('#pgStop').addEventListener('click', () => {
+      L.stopThumbs();
+      status();
+      toast('Stopped. Continue any time: right-click a library folder › Thumbnails.');
+    });
+  }
+
+  /* ---- AI search: which folders ---- */
+  function aiScopeLabel() {
+    const sc = L.settings.aiScope || [];
+    if (!sc.length) return 'all folders';
+    const names = sc.map(x => {
+      const i = x.indexOf('|'), k = x.slice(0, i), rel = x.slice(i + 1);
+      const r = L.roots.find(rr => Core.normKey(rr.path) === k);
+      return rel ? rel.split('/').pop() : (r ? r.name : '?');
+    });
+    return names.length <= 2 ? names.join(', ') : names.length + ' folders';
+  }
+  function openAiScope(anchor) {
+    const pop = $('#pop');
+    const sc = new Set(L.settings.aiScope || []);
+    let h = '<label class="schk"><input type="checkbox" data-all="1"' + (sc.size ? '' : ' checked') + '><span><b>Everything</b></span></label><div class="ms"></div><div class="plist">';
+    const walk = (r, n, d) => {
+      const key = Core.normKey(r.path) + '|' + n.rel;
+      h += '<label class="schk" style="padding-left:' + (d * 14) + 'px"><input type="checkbox" data-k="' + esc(key) + '"' + (sc.has(key) ? ' checked' : '') + '><span>' + esc(n.name) + ' <span class="hint">' + n.total + '</span></span></label>';
+      if (d < 3) for (const c of n.children) walk(r, c, d + 1);
+    };
+    L.roots.forEach(r => { if (r.tree) walk(r, r.tree, 0); });
+    h += '</div><div class="row" style="justify-content:flex-end"><button class="btn sm pri" data-ok="1">Search</button></div>';
+    pop.innerHTML = h;
+    pop.classList.add('on');
+    const r = anchor.getBoundingClientRect();
+    pop.style.left = Math.max(6, Math.min(r.left, window.innerWidth - pop.offsetWidth - 6)) + 'px';
+    pop.style.top = Math.min(r.bottom + 4, window.innerHeight - pop.offsetHeight - 6) + 'px';
+    const save = () => {
+      const keys = $$('input[data-k]', pop).filter(i => i.checked).map(i => i.dataset.k);
+      L.settings.aiScope = keys;
+      L.saveSettings();
+      $('input[data-all]', pop).checked = !keys.length;
+      renderCrumb();
+    };
+    pop.onchange = e => {
+      if (e.target.dataset.all) { if (e.target.checked) $$('input[data-k]', pop).forEach(i => { i.checked = false; }); }
+      save();
+    };
+    pop.onclick = e => { if (e.target.closest('[data-ok]')) { closePop(); if (S.ai) runAiSearch(S.ai.q); else $('#q').focus(); } };
+  }
+  function closePop() { const p = $('#pop'); if (p) p.classList.remove('on'); }
+
   async function newFolder(dir) {
     if (!dir) { toast('Pick a folder on the left first.', true); return; }
     const n = await askText('New folder', 'Name', '');
@@ -1153,105 +1325,196 @@
     catch (e) { toast('Saving failed: ' + e.message, true); }
   }
 
-  async function openSettings() {
+  /* ================= Settings (tabs, every option explained on hover) ================= */
+  const TIP = t => ' data-tip="' + esc(t) + '"';
+  const srow = (label, ctl, tip, cls) => '<div class="srow' + (cls ? ' ' + cls : '') + '"' + (tip ? TIP(tip) : '') + '><label>' + label + (tip ? '<i class="qm">?</i>' : '') + '</label><div class="sctl">' + ctl + '</div></div>';
+  const schk = (id, on, label, tip) => '<label class="schk"' + (tip ? TIP(tip) : '') + '><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '><span>' + label + '</span>' + (tip ? '<i class="qm">?</i>' : '') + '</label>';
+  const sgroup = (title, html) => '<div class="sgrp"><h3>' + title + '</h3>' + html + '</div>';
+  const THUMB_MODES = [['fast', 'Create now (fast)'], ['slow', 'In the background (slow)'], ['later', 'Later (only what you look at)']];
+  const IMPORT_PRESETS = [
+    ['Library/{root}/{folder}', 'Library › library folder › subfolders'],
+    ['Library/{folder}', 'Library › subfolders'],
+    ['Library/{type}', 'Library › type (Videos, Images …)'],
+    ['Library/{root}/{type}', 'Library › library folder › type'],
+    ['Library', 'One folder “Library”'],
+    ['', 'No folder (project root)']
+  ];
+  const TYPE_NAMES = { video: 'Videos', image: 'Images', sequence: 'Sequences', audio: 'Audio', project: 'Projects', preset: 'Presets' };
+  function importSegs(a, pattern) {
+    const pat = String(pattern === undefined ? (L.settings.importPattern || '') : pattern).trim();
+    if (!pat) return [];
+    const r = L.roots.find(x => x.path === a.root);
+    const folder = a.folder || '';
+    const map = {
+      root: r ? r.name : '', folder, top: folder.split('/')[0] || '', type: TYPE_NAMES[a.type] || 'Other',
+      ext: String(a.type === 'sequence' ? a.seq.ext : a.ext).toUpperCase()
+    };
+    return pat.replace(/\{(\w+)\}/g, (m, k) => Object.prototype.hasOwnProperty.call(map, k) ? map[k] : m)
+      .split(/[\\/]+/).map(x => x.trim()).filter(Boolean);
+  }
+  function fmtBytes(n) { return n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? Math.round(n / 1e6) + ' MB' : Math.round(n / 1e3) + ' KB'; }
+
+  async function openSettings(tab) {
     const s = L.settings;
     const rootsBefore = s.roots.slice();
     const ffState = () => L.ff
-      ? '<span class="hint ok">✓ ffmpeg ' + esc(L.ff.version) + (L.vp9 ? '' : ' (no VP9 – previews as MP4)') + '</span><br><span class="hint mono">' + esc(L.ff.path) + '</span>'
-      : '<span class="hint bad">✗ ffmpeg not found. Without ffmpeg there are only previews for PNG/JPG/SVG and no hover videos.</span>';
-    const rootsHtml = () => s.roots.length
-      ? s.roots.map((r, i) => '<div class="rootrow"><span title="' + esc(r) + '">' + esc(r) + '</span><button class="btn x" data-rm="' + i + '" title="Remove from list">×</button></div>').join('')
-      : '<p class="hint">No folder yet.</p>';
-    const body =
-      '<h3>Look</h3>' +
-      '<div class="fr"><label>Theme</label><select id="sTheme">' + opt([['ae', 'After Effects (colors & font from AE)'], ['tfrog', 'tfrog (dark + lime)']], s.theme || 'ae') + '</select></div>' +
-      '<h3>Library folders</h3><div id="sRoots">' + rootsHtml() + '</div>' +
-      '<div class="row"><button class="btn sm" id="sAddRoot">+ Add folder</button></div>' +
-      '<h3>Thumbnails &amp; previews</h3>' +
-      '<div class="fr"><label>Thumbnail size</label><select id="sRes">' + opt([['small', 'Small – fastest (192 px)'], ['medium', 'Medium (320 px)'], ['large', 'Large (480 px)']], s.thumbRes || 'medium') + '</select></div>' +
-      '<div class="fr"><label>Hover</label><select id="sHover">' + opt([['scrub', 'Scrub through frames (fast)'], ['video', 'Play a preview video']], s.hoverMode || 'scrub') + '</select></div>' +
-      '<div class="fr"><label>Thumbnail folder</label><input id="sCachePath" type="text" placeholder="inside each library (hidden .tfrog_library)" value="' + esc(s.cachePath || '') + '"><button class="btn sm" id="sCachePick">…</button></div>' +
-      '<p class="hint">Thumbnails, frame strips, hover videos and the AI index go here. Empty = a hidden folder inside each library.</p>' +
-      '<div class="fr"><label>Parallel jobs</label><input id="sConc" type="number" min="1" max="8" value="' + (s.concurrency || 3) + '" style="flex:0 0 60px"></div>' +
-      '<h3>ffmpeg</h3>' +
-      '<div class="fr"><label>ffmpeg path</label><input id="sFf" type="text" placeholder="find automatically" value="' + esc(s.ffmpeg || '') + '"><button class="btn sm" id="sFfPick">…</button><button class="btn sm" id="sFfTest">Check</button></div>' +
-      '<div id="sFfState">' + ffState() + '</div>' +
-      (Core.IS_WIN ? '<div class="row"><button class="btn sm" id="sFfDl">Download ffmpeg …</button></div>' : '') +
-      '<label class="chk"><input type="checkbox" id="sBg"' + (s.bgPreviews ? ' checked' : '') + '> Build preview videos in the background (hover mode “video”)</label>' +
-      '<label class="chk"><input type="checkbox" id="sWatch"' + (s.watch ? ' checked' : '') + '> Watch folders (pick up new files automatically)</label>' +
-      '<label class="chk"><input type="checkbox" id="sAudio"' + (s.audioHover ? ' checked' : '') + '> Play audio on hover</label>' +
-      '<h3>Adding to After Effects</h3>' +
-      '<div class="fr"><label>Project folder</label><input id="sPf" type="text" value="' + esc(s.projectFolder || '') + '" placeholder="(empty = project root)"></div>' +
-      '<label class="chk"><input type="checkbox" id="sMirror"' + (s.mirrorFolders ? ' checked' : '') + '> Rebuild the library subfolders in the project</label>' +
-      '<label class="chk"><input type="checkbox" id="sAbove"' + (s.aboveSelection ? ' checked' : '') + '> Add above the selected layer</label>' +
-      '<label class="chk"><input type="checkbox" id="sPlay"' + (s.atPlayhead ? ' checked' : '') + '> Start at the playhead</label>' +
-      '<div class="fr"><label>Scale</label><select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select></div>' +
-      '<label class="chk"><input type="checkbox" id="sDrop"' + (s.dropCleanup ? ' checked' : '') + '> Tidy up imports (project folder, duplicates, blend/fit)</label>' +
-      '<h3>AI search (SigLIP 2)</h3>' +
-      '<div id="sAiState">' + aiStateHtml() + '</div>' +
-      '<label class="chk"><input type="checkbox" id="sAiAuto"' + (s.aiAutoIndex ? ' checked' : '') + '> Index new clips automatically (after their thumbnails)</label>' +
-      '<div class="fr"><label>Python</label><input id="sAiPy" type="text" placeholder="automatic (AMVerge Scene Scout)" value="' + esc(s.aiPython || '') + '"><button class="btn sm" id="sAiPyPick">…</button></div>' +
-      '<div class="fr"><label>Model cache</label><input id="sAiHf" type="text" placeholder="automatic (HF_HOME)" value="' + esc(s.aiHfHome || '') + '"></div>' +
-      '<div class="fr"><label>Unload after</label><input id="sAiIdle" type="number" min="0" max="600" value="' + (s.aiIdleMinutes == null ? 15 : s.aiIdleMinutes) + '" style="flex:0 0 60px"><span class="hint">min idle (0 = keep loaded)</span></div>' +
-      '<label class="chk"><input type="checkbox" id="sAiDl"' + (s.aiAllowDownload ? ' checked' : '') + '> Allow downloading the model if it\'s missing (≈ 4.5 GB)</label>' +
-      '<div class="row"><button class="btn sm" id="sAiLoad">Load model</button><button class="btn sm" id="sAiIndex">Build AI index</button><button class="btn sm" id="sAiStop">Unload</button></div>' +
-      '<h3>Updates</h3>' +
-      '<p class="hint">Installed: <b>v' + esc(L.version) + '</b> · from <span class="mono">github.com/' + esc(L.updateRepo) + '</span></p>' +
-      '<label class="chk"><input type="checkbox" id="sAutoUpd"' + (s.autoUpdate ? ' checked' : '') + '> Check for updates when the panel opens</label>' +
-      '<div class="row"><button class="btn sm" id="sUpd">Check for updates</button></div><div id="sUpdState"></div>' +
-      '<h3>Maintenance</h3>' +
-      '<div class="row"><button class="btn sm" id="sClear">Clear cache</button><button class="btn sm" id="sCache">Open cache folder</button><button class="btn sm" id="sReload">Reload panel</button><button class="btn sm" id="sCfg">Settings folder</button></div>' +
-      '<p class="hint">Thumbnails, frame strips and the AI index live ' + (s.cachePath ? 'in <span class="mono">' + esc(s.cachePath) + '</span>' : 'in a hidden <span class="mono">' + Core.CACHE_DIR + '</span> folder inside each library') + ' and are rebuilt automatically when missing.</p>';
+      ? '<span class="hint ok">✓ ffmpeg ' + esc(L.ff.version) + (L.vp9 ? '' : ' (no VP9 – preview videos as MP4)') +
+        (L.caps && L.caps.hwaccels && L.caps.hwaccels.length ? ' · GPU: ' + esc(L.caps.hwaccels.join(', ')) : ' · no GPU decoding') + '</span><br><span class="hint mono">' + esc(L.ff.path) + '</span>'
+      : '<span class="hint bad">✗ ffmpeg not found – without it there are only previews for PNG/JPG/SVG.</span>';
+    const rootsHtml = () => !s.roots.length ? '<p class="hint">No folder yet.</p>' : s.roots.map((rp, i) => {
+      const o = L.rootOpt(rp), r = L.roots.find(x => x.path === rp);
+      const n = r && !r.error ? (r.assets || []).length || r.tree.total || 0 : 0, miss = L.thumbsMissing(rp);
+      return '<div class="lroot" data-i="' + i + '">' +
+        '<div class="lr1"><b>' + esc(r ? r.name : rp) + '</b><span class="hint mono" title="' + esc(rp) + '">' + esc(rp) + '</span>' +
+        '<button class="btn sm" data-open="' + i + '" title="Open in Explorer">Open</button><button class="btn x" data-rm="' + i + '" title="Remove from the library (deletes its thumbnails, never your files)">×</button></div>' +
+        '<div class="lr2">' +
+        '<label class="schk"' + TIP('Off: only the files directly in this folder – its subfolders are ignored (no thumbnails, not in the list).') + '><input type="checkbox" data-scan="' + i + '"' + (o.scan ? ' checked' : '') + '><span>Include subfolders</span></label>' +
+        '<span' + TIP('Fast: all CPU cores now. Background: one file at a time with low priority – you can keep working. Later: only the thumbnails you scroll to.') + '>Thumbnails <select data-thumbs="' + i + '">' + opt(THUMB_MODES, o.thumbs) + '</select></span>' +
+        '<span class="hint">' + (r && r.error ? '<span class="bad">not reachable</span>' : plural(n, 'asset') + (miss ? ' · ' + miss + ' without thumbnail' : '')) + ' · <span data-size="' + i + '">…</span></span>' +
+        '</div></div>';
+    }).join('');
+    const updMode = s.autoUpdate === true ? 'auto' : s.autoUpdate === false ? 'off' : (s.autoUpdate || 'auto');
+    const kind = L.installKind();
+    const pat = s.importPattern == null ? 'Library/{root}/{folder}' : s.importPattern;
+    const presetVal = IMPORT_PRESETS.some(p => p[0] === pat) ? pat : '*';
+    const sample = L.assets.find(a => a.folder) || L.assets[0];
+
+    const tabs = [
+      ['general', 'General',
+        sgroup('Look',
+          srow('Theme', '<select id="sTheme">' + opt([['ae', 'After Effects (colors & font from AE)'], ['tfrog', 'tfrog (dark + lime)']], s.theme || 'ae') + '</select>', 'After Effects: the panel takes AE\'s own background, highlight color and font, so it blends in.') +
+          srow('Hover on videos', '<select id="sHover">' + opt([['scrub', 'Scrub through frames (fast)'], ['video', 'Play a preview video']], s.hoverMode || 'scrub') + '</select>', 'Scrub: moving the mouse over a clip shows 10 frames of it – instant, even with thousands of clips. Video: plays a small preview video (made on first hover, takes longer).') +
+          schk('sAudio', s.audioHover, 'Play audio on hover', 'Plays audio files (and the sound of preview videos) while the mouse is over them.')) +
+        sgroup('Library',
+          schk('sWatch', s.watch, 'Watch folders', 'New, changed or deleted files in your library folders are picked up automatically. Off: press F5 to rescan.'))],
+      ['folders', 'Folders',
+        sgroup('Library folders', '<div id="sRoots">' + rootsHtml() + '</div><div class="row"><button class="btn sm" id="sAddRoot">+ Add folder …</button></div>') +
+        sgroup('New folders',
+          srow('Thumbnails', '<select id="sNewThumbs">' + opt(THUMB_MODES, s.newFolderThumbs || 'fast') + '</select>', 'What happens when you add a folder (you\'re also asked each time).'))],
+      ['thumbs', 'Thumbnails',
+        sgroup('Thumbnails',
+          srow('Size', '<select id="sRes">' + opt([['small', 'Small – fastest (192 px)'], ['medium', 'Medium (320 px)'], ['large', 'Large (480 px)']], s.thumbRes || 'medium') + '</select>', 'Size of the thumbnail images. Small is fastest and needs the least disk space; Large looks sharper with few columns. Changing it rebuilds all thumbnails in the background.') +
+          srow('Parallel jobs', '<select id="sConc">' + opt([['0', 'Automatic (' + L.autoConcurrency() + ')']].concat([1, 2, 3, 4, 6, 8].map(n => [String(n), String(n)])), String(s.concurrency || 0)) + '</select>', 'How many files ffmpeg works on at the same time in “fast” mode. More = faster, but busier CPU. “Background” mode always uses one.') +
+          srow('GPU decoding', '<select id="sGpu">' + opt([['auto', 'Automatic (big & long clips)'], ['on', 'Always'], ['off', 'Off (CPU only)']], s.gpuDecode || 'auto') + '</select>', 'Decodes H.264/HEVC/AV1 on the graphics card (NVIDIA/AMD/Intel). Helps most with 4K and long clips; for short HD clips the CPU is faster because the GPU has to start up for every file. Falls back to the CPU automatically.') +
+          srow('Thumbnail folder', '<input id="sCachePath" type="text" placeholder="inside each library folder (hidden)" value="' + esc(s.cachePath || '') + '"><button class="btn sm" id="sCachePick">…</button>', 'Where thumbnails, frame strips, preview videos and the AI index are stored. Empty: a hidden “' + Core.CACHE_DIR + '” folder inside each library folder (moves with the library). Or one folder of your choice, e.g. on a fast SSD.') +
+          '<div class="row"><button class="btn sm" id="sThumbAll"' + TIP('Creates all missing thumbnails now (also for folders set to “later”).') + '>Create all missing now</button><button class="btn sm" id="sCache"' + TIP('Opens the thumbnail folder of the current library folder.') + '>Open thumbnail folder</button><button class="btn sm" id="sClear"' + TIP('Deletes all thumbnails, strips and preview videos and builds them again.') + '>Rebuild all</button></div>') +
+        sgroup('ffmpeg',
+          srow('ffmpeg path', '<input id="sFf" type="text" placeholder="find automatically" value="' + esc(s.ffmpeg || '') + '"><button class="btn sm" id="sFfPick">…</button><button class="btn sm" id="sFfTest">Check</button>', 'ffmpeg makes all thumbnails and previews. Empty = found automatically (PATH, WinGet, Scoop, the panel\'s own download).') +
+          '<div id="sFfState">' + ffState() + '</div>' +
+          (Core.IS_WIN ? '<div class="row"><button class="btn sm" id="sFfDl">Download ffmpeg …</button></div>' : '') +
+          schk('sBg', s.bgPreviews, 'Build preview videos in the background', 'Only for hover mode “Play a preview video”: makes the small videos for all clips in advance instead of on the first hover.'))],
+      ['ai', 'AI search',
+        sgroup('AI search (SigLIP 2)',
+          '<div id="sAiState">' + aiStateHtml() + '</div>' +
+          schk('sAiAuto', s.aiAutoIndex, 'Index new clips automatically', 'After the thumbnails are made, the AI looks at them once and remembers what is in each clip. Needed for AI search; runs on the GPU.') +
+          srow('Python', '<input id="sAiPy" type="text" placeholder="automatic (AMVerge Scene Scout)" value="' + esc(s.aiPython || '') + '"><button class="btn sm" id="sAiPyPick">…</button>', 'Empty: uses the Python + model of AMVerge\'s Scene Scout. Or any python.exe with torch, transformers, pillow and numpy.') +
+          srow('Model cache', '<input id="sAiHf" type="text" placeholder="automatic" value="' + esc(s.aiHfHome || '') + '">', 'Folder with the downloaded model (HF_HOME). Empty = AMVerge\'s or the default Hugging Face folder.') +
+          srow('Unload after', '<input id="sAiIdle" type="number" min="0" max="600" value="' + (s.aiIdleMinutes == null ? 15 : s.aiIdleMinutes) + '" style="width:60px"> <span class="hint">min</span>', 'Frees the graphics memory (≈ 2 GB) when the AI wasn\'t used for this long. 0 = keep it loaded.') +
+          schk('sAiDl', s.aiAllowDownload, 'Allow downloading the model if it\'s missing (≈ 4.5 GB)', 'Only needed without AMVerge: downloads google/siglip2-so400m from Hugging Face once.') +
+          '<div class="row"><button class="btn sm" id="sAiLoad">Load model</button><button class="btn sm" id="sAiIndex">Build AI index now</button><button class="btn sm" id="sAiStop">Unload</button></div>' +
+          '<p class="hint">Which folders AI search looks in: switch on ✦ AI in the search field, then click “in: …” above the results.</p>')],
+      ['ae', 'After Effects',
+        sgroup('Project folders',
+          srow('Structure', '<select id="sImpPreset">' + opt(IMPORT_PRESETS.concat([['*', 'Custom …']]), presetVal) + '</select>', 'Where imported files go in the After Effects project panel.') +
+          srow('Pattern', '<input id="sImpPat" type="text" value="' + esc(pat) + '" spellcheck="false">', 'Folders separated by /. Placeholders: {root} = library folder name · {folder} = its subfolders · {top} = first subfolder only · {type} = Videos / Images / Sequences / Audio · {ext} = file type (MOV, EXR …). Empty = project root.') +
+          '<p class="hint" id="sImpPrev"></p>' +
+          '<div class="row"><button class="btn sm" id="sOrganize"' + TIP('Moves everything that was already imported from your library into this structure (one undo step). Empty folders left behind are removed.') + '>Sort imported items now</button></div>') +
+        sgroup('Adding layers',
+          schk('sAbove', s.aboveSelection, 'Add above the selected layer', 'New layers go directly above the selected layer instead of on top of the comp.') +
+          schk('sPlay', s.atPlayhead, 'Start at the playhead', 'New layers start at the current time instead of at 0.') +
+          srow('Scale', '<select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select>', 'Scales new layers to the comp. Folder settings (right-click a folder) can override this per folder.') +
+          schk('sDrop', s.dropCleanup, 'Tidy up after drag & drop', 'After dropping into a comp: move the footage into the project structure above, merge duplicates and apply the folder\'s blend mode / scale.'))],
+      ['updates', 'Updates',
+        sgroup('Updates',
+          '<p class="hint">Installed: <b>v' + esc(L.version) + '</b> · from <span class="mono">github.com/' + esc(L.updateRepo) + '</span></p>' +
+          srow('New versions', '<select id="sUpdMode">' + opt([['auto', 'Install automatically'], ['notify', 'Only show a notice'], ['off', 'Don\'t check']], updMode) + '</select>', 'Install automatically: when the panel opens it checks GitHub (at most once an hour), installs a new version and reloads itself – no new installation, settings and library stay.') +
+          '<div class="row"><button class="btn sm" id="sUpd">Check now</button></div><div id="sUpdState"></div>' +
+          '<p class="hint">' + (kind === 'dev' ? 'This copy runs from a git checkout – update it with git pull.'
+            : kind === 'readonly' ? 'This copy is write-protected (ZXP Installer). The next update is installed into your user folder; from then on updates install themselves.'
+            : 'Panel folder: <span class="mono">' + esc(CEP.extPath || '') + '</span>') + '</p>') +
+        sgroup('Maintenance',
+          '<div class="row"><button class="btn sm" id="sReload"' + TIP('Reloads the panel (like closing and opening it).') + '>Reload panel</button><button class="btn sm" id="sCfg"' + TIP('Opens the folder with settings.json and the downloaded ffmpeg.') + '>Settings folder</button></div>')]
+    ];
+    const cur = (typeof tab === 'string' && tab) || S.settingsTab || 'general';
+    const body = '<div class="stabs">' + tabs.map(t => '<button data-tab="' + t[0] + '"' + (t[0] === cur ? ' class="on"' : '') + '>' + t[1] + '</button>').join('') + '</div>' +
+      '<div class="spanes">' + tabs.map(t => '<div class="spane' + (t[0] === cur ? ' on' : '') + '" data-pane="' + t[0] + '">' + t[2] + '</div>').join('') + '</div>';
 
     await openModal('Settings', body, [{ label: 'Done', pri: true, value: true }], md => {
+      md.querySelector('.dlg').classList.add('settings');
+      $('.stabs', md).addEventListener('click', e => {
+        const b = e.target.closest('[data-tab]');
+        if (!b) return;
+        S.settingsTab = b.dataset.tab;
+        $$('.stabs button', md).forEach(x => x.classList.toggle('on', x === b));
+        $$('.spane', md).forEach(p => p.classList.toggle('on', p.dataset.pane === b.dataset.tab));
+      });
       const bindChk = (id, key, after) => $(id, md).addEventListener('change', e => { s[key] = e.target.checked; L.saveSettings(); if (after) after(); });
+      const bindSel = (id, key, after) => $(id, md).addEventListener('change', e => { s[key] = e.target.value; L.saveSettings(); if (after) after(e.target.value); });
       bindChk('#sBg', 'bgPreviews', () => { if (s.bgPreviews) L.queueAll(); });
       bindChk('#sWatch', 'watch', () => L.setupWatchers());
       bindChk('#sAudio', 'audioHover');
-      bindChk('#sMirror', 'mirrorFolders');
       bindChk('#sAbove', 'aboveSelection');
       bindChk('#sPlay', 'atPlayhead');
       bindChk('#sDrop', 'dropCleanup');
-      bindChk('#sAutoUpd', 'autoUpdate');
-      $('#sConc', md).addEventListener('change', e => { s.concurrency = Math.max(1, Math.min(8, +e.target.value || 3)); L.saveSettings(); });
-      $('#sRes', md).addEventListener('change', e => { s.thumbRes = e.target.value; L.saveSettings(); L.queueAll(); toast('Thumbnails are rebuilt in the background'); });
-      $('#sHover', md).addEventListener('change', e => { s.hoverMode = e.target.value; L.saveSettings(); L.queueAll(); });
+      bindSel('#sTheme', 'theme', () => applyTheme());
+      bindSel('#sHover', 'hoverMode', () => L.queueAll());
+      bindSel('#sFit', 'fit');
+      bindSel('#sNewThumbs', 'newFolderThumbs');
+      bindSel('#sGpu', 'gpuDecode');
+      bindSel('#sUpdMode', 'autoUpdate');
+      $('#sConc', md).addEventListener('change', e => { s.concurrency = parseInt(e.target.value, 10) || 0; L.saveSettings(); L.queueAll(); });
+      bindSel('#sRes', 'thumbRes', () => { L.queueAll(); toast('Thumbnails are rebuilt in the background'); });
+
+      // library folders
+      const sizes = () => s.roots.forEach((rp, i) => setTimeout(() => {
+        const el = md.querySelector('[data-size="' + i + '"]');
+        if (el) el.textContent = fmtBytes(L.cacheSize(rp)) + ' thumbnails';
+      }, 50 + i * 30));
+      const refreshRoots = () => { $('#sRoots', md).innerHTML = rootsHtml(); sizes(); };
+      sizes();
+      $('#sRoots', md).addEventListener('click', async e => {
+        const rm = e.target.closest('[data-rm]'), op = e.target.closest('[data-open]');
+        const yes = e.target.closest('[data-rmyes]'), no = e.target.closest('[data-rmno]');
+        if (op) L.openFolder(s.roots[+op.dataset.open]);
+        if (rm) {
+          const i = +rm.dataset.rm;
+          md.querySelector('.lroot[data-i="' + i + '"] .lr2').innerHTML = '<span class="hint bad">Remove from the library? Its thumbnails are deleted – your files stay.</span>' +
+            '<button class="btn sm pri" data-rmyes="' + i + '">Remove</button><button class="btn sm" data-rmno="1">Cancel</button>';
+        }
+        if (no) refreshRoots();
+        if (yes) { await dropRoot(s.roots[+yes.dataset.rmyes]); refreshRoots(); }
+      });
+      $('#sRoots', md).addEventListener('change', async e => {
+        const sc = e.target.closest('[data-scan]'), th = e.target.closest('[data-thumbs]');
+        if (sc) { await L.setRootOpt(s.roots[+sc.dataset.scan], { scan: sc.checked }); refreshRoots(); }
+        if (th) { L.setRootOpt(s.roots[+th.dataset.thumbs], { thumbs: th.value }); status(); }
+      });
+      $('#sAddRoot', md).addEventListener('click', async () => {
+        const p = await pickFolderInline('Choose library folder');
+        if (!p) return;
+        if (!L.addRoot(p, { scan: true, thumbs: s.newFolderThumbs || 'fast' })) { toast('Already in the list.'); return; }
+        await L.scanAll();
+        refreshRoots();
+      });
+
+      // thumbnails
       const setCache = async p => {
         p = String(p || '').trim();
         if (p === (s.cachePath || '')) return;
         closeModal(true);
-        toast(p ? 'Thumbnails now go to ' + p : 'Thumbnails now go into each library');
+        toast(p ? 'Thumbnails now go to ' + p : 'Thumbnails now go into each library folder');
         await L.setCachePath(p);
       };
       $('#sCachePath', md).addEventListener('change', e => setCache(e.target.value));
       $('#sCachePick', md).addEventListener('click', async () => { const p = await pickFolderInline('Choose a thumbnail folder'); if (p) setCache(p); });
-      const aiRefresh = () => { const el = $('#sAiState', md); if (el) el.innerHTML = aiStateHtml(); };
-      const offAi = () => aiRefresh();
-      L.on('ai', offAi);
-      bindChk('#sAiAuto', 'aiAutoIndex', () => { if (s.aiAutoIndex && L.aiEnv()) L.aiIndex().catch(() => {}); });
-      bindChk('#sAiDl', 'aiAllowDownload');
-      $('#sAiPy', md).addEventListener('change', e => { s.aiPython = e.target.value.trim(); L.saveSettings(); L.aiStop(); aiRefresh(); });
-      $('#sAiPyPick', md).addEventListener('click', () => { const r = CEP.openDialog(false, false, 'Choose python.exe'); if (r && r[0]) { $('#sAiPy', md).value = r[0]; s.aiPython = r[0]; L.saveSettings(); L.aiStop(); aiRefresh(); } });
-      $('#sAiHf', md).addEventListener('change', e => { s.aiHfHome = e.target.value.trim(); L.saveSettings(); L.aiStop(); aiRefresh(); });
-      $('#sAiIdle', md).addEventListener('change', e => { s.aiIdleMinutes = Math.max(0, parseInt(e.target.value, 10) || 0); L.saveSettings(); });
-      $('#sAiLoad', md).addEventListener('click', () => L.aiStart().catch(() => {}).then(aiRefresh));
-      $('#sAiIndex', md).addEventListener('click', () => { L.aiIndex().catch(e => toast('AI index: ' + e.message, true)); setTimeout(aiRefresh, 300); });
-      $('#sAiStop', md).addEventListener('click', () => { L.aiStop(); aiRefresh(); });
-      md._cleanup = () => L.removeListener('ai', offAi);
-      $('#sPf', md).addEventListener('change', e => { s.projectFolder = e.target.value.trim(); L.saveSettings(); });
-      $('#sFit', md).addEventListener('change', e => { s.fit = e.target.value; L.saveSettings(); });
-      $('#sTheme', md).addEventListener('change', e => { s.theme = e.target.value; L.saveSettings(); applyTheme(); });
-      const refreshRoots = () => { $('#sRoots', md).innerHTML = rootsHtml(); };
-      $('#sRoots', md).addEventListener('click', e => {
-        const b = e.target.closest('[data-rm]');
-        if (!b) return;
-        L.removeRoot(s.roots[+b.dataset.rm]);
-        refreshRoots();
+      $('#sThumbAll', md).addEventListener('click', () => { L.startThumbs(null, 'fast'); toast('Creating ' + L.progress().thumbsLeft + ' thumbnails'); refreshRoots(); });
+      $('#sCache', md).addEventListener('click', () => {
+        const v = S.view;
+        const root = (v.kind === 'folder' && v.rootPath) || (L.roots.find(r => !r.error) || {}).path;
+        if (!root) { toast('Add a library folder first.', true); return; }
+        L.openFolder(L.cacheFor(root).dir);
       });
-      $('#sAddRoot', md).addEventListener('click', async () => {
-        const p = await pickFolderInline('Choose library folder');
-        if (p && L.addRoot(p)) refreshRoots();
-      });
+      $('#sClear', md).addEventListener('click', async () => { closeModal(true); toast('Rebuilding all thumbnails …'); await L.clearCache(); });
       const testFf = async () => {
         s.ffmpeg = $('#sFf', md).value.trim();
         L.saveSettings();
@@ -1266,6 +1529,45 @@
         const r = CEP.openDialog(false, false, 'Choose ffmpeg.exe');
         if (r && r[0]) { $('#sFf', md).value = r[0]; testFf(); }
       });
+      if ($('#sFfDl', md)) $('#sFfDl', md).addEventListener('click', () => { closeModal(true); ffmpegDialog(); });
+
+      // AI
+      const aiRefresh = () => { const el = $('#sAiState', md); if (el) el.innerHTML = aiStateHtml(); };
+      const offAi = () => aiRefresh();
+      L.on('ai', offAi);
+      md._cleanup = () => L.removeListener('ai', offAi);
+      bindChk('#sAiAuto', 'aiAutoIndex', () => { if (s.aiAutoIndex && L.aiEnv()) L.aiIndex({ auto: true }).catch(() => {}); });
+      bindChk('#sAiDl', 'aiAllowDownload');
+      $('#sAiPy', md).addEventListener('change', e => { s.aiPython = e.target.value.trim(); L.saveSettings(); L.aiStop(); aiRefresh(); });
+      $('#sAiPyPick', md).addEventListener('click', () => { const r = CEP.openDialog(false, false, 'Choose python.exe'); if (r && r[0]) { $('#sAiPy', md).value = r[0]; s.aiPython = r[0]; L.saveSettings(); L.aiStop(); aiRefresh(); } });
+      $('#sAiHf', md).addEventListener('change', e => { s.aiHfHome = e.target.value.trim(); L.saveSettings(); L.aiStop(); aiRefresh(); });
+      $('#sAiIdle', md).addEventListener('change', e => { s.aiIdleMinutes = Math.max(0, parseInt(e.target.value, 10) || 0); L.saveSettings(); });
+      $('#sAiLoad', md).addEventListener('click', () => L.aiStart().catch(() => {}).then(aiRefresh));
+      $('#sAiIndex', md).addEventListener('click', () => { L.aiIndex().catch(e => toast('AI index: ' + e.message, true)); setTimeout(aiRefresh, 300); });
+      $('#sAiStop', md).addEventListener('click', () => { L.aiStop(); aiRefresh(); });
+
+      // After Effects: project structure
+      const impPrev = () => {
+        const v = $('#sImpPat', md).value;
+        const segs = sample ? importSegs(sample, v) : String(v).split('/').filter(Boolean);
+        $('#sImpPrev', md).innerHTML = sample
+          ? 'Example: <span class="mono">' + esc(sample.file) + '</span> → <b>' + (segs.length ? esc(segs.join(' › ')) : 'project root') + '</b>'
+          : '';
+      };
+      impPrev();
+      $('#sImpPreset', md).addEventListener('change', e => {
+        if (e.target.value === '*') { $('#sImpPat', md).focus(); return; }
+        $('#sImpPat', md).value = e.target.value;
+        s.importPattern = e.target.value; L.saveSettings(); impPrev();
+      });
+      $('#sImpPat', md).addEventListener('input', () => {
+        const v = $('#sImpPat', md).value.trim();
+        s.importPattern = v; L.saveSettings(); impPrev();
+        $('#sImpPreset', md).value = IMPORT_PRESETS.some(p => p[0] === v) ? v : '*';
+      });
+      $('#sOrganize', md).addEventListener('click', organizeProject);
+
+      // updates
       $('#sUpd', md).addEventListener('click', async () => {
         const st = $('#sUpdState', md);
         st.innerHTML = '<span class="hint">Checking …</span>';
@@ -1276,23 +1578,60 @@
         } catch (e) { st.innerHTML = '<span class="hint bad">Couldn\'t check: ' + esc(e.message) + '</span>'; }
         status();
       });
-      if ($('#sFfDl', md)) $('#sFfDl', md).addEventListener('click', () => { closeModal(true); ffmpegDialog(); });
-      $('#sCache', md).addEventListener('click', () => {
-        const v = S.view;
-        const root = (v.kind === 'folder' && v.rootPath) || (L.roots.find(r => !r.error) || {}).path;
-        if (!root) { toast('Add a library folder first.', true); return; }
-        L.openFolder(L.cacheFor(root).dir);
-      });
-      $('#sClear', md).addEventListener('click', async () => { closeModal(true); toast('Rebuilding the cache …'); await L.clearCache(); });
       $('#sReload', md).addEventListener('click', reloadPanel);
       $('#sCfg', md).addEventListener('click', () => L.openFolder(L.dir));
     });
-
+    hideTip();
     if (JSON.stringify(rootsBefore) !== JSON.stringify(s.roots)) {
       if (S.view.kind === 'folder' && s.roots.indexOf(S.view.rootPath) < 0) S.view = { kind: 'all' };
-      await L.scanAll();
+      render();
     }
   }
+
+  // sort everything imported from the library into the project structure
+  async function organizeProject() {
+    if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
+    const r = await jsx('tfLib_footage');
+    if (!r || !r.ok) { toast('Error: ' + ((r && r.error) || 'unknown'), true); return; }
+    const items = [];
+    for (const it of r.items) {
+      const a = L.get(Core.normKey(it.path));
+      if (a) items.push({ id: it.id, segs: importSegs(a) });
+    }
+    if (!items.length) { toast('Nothing from the library is in this project yet.'); return; }
+    const res = await jsx('tfLib_organize', { items });
+    if (!res || !res.ok) { toast('Error: ' + ((res && res.error) || 'unknown'), true); return; }
+    toast(res.moved ? plural(res.moved, 'item') + ' sorted' + (res.removed ? ' · ' + plural(res.removed, 'empty folder') + ' removed' : '') : 'Everything is already in place');
+  }
+
+  /* ---- hover explanations ---- */
+  let tipT = null, tipEl = null;
+  function bindTips() {
+    document.addEventListener('mouseover', e => {
+      const t = e.target.closest && e.target.closest('[data-tip]');
+      if (t === tipEl) return;
+      hideTip();
+      if (!t) return;
+      tipEl = t;
+      tipT = setTimeout(() => showTip(t), t.querySelector && t.querySelector('.qm') && e.target.closest('.qm') ? 60 : 450);
+    });
+    document.addEventListener('mousedown', hideTip);
+  }
+  function showTip(t) {
+    const box = $('#tipbox');
+    box.textContent = t.dataset.tip;
+    box.classList.add('on');
+    const r = t.getBoundingClientRect();
+    const w = Math.min(320, window.innerWidth - 16);
+    box.style.maxWidth = w + 'px';
+    let x = r.left, y = r.bottom + 6;
+    if (x + box.offsetWidth > window.innerWidth - 8) x = window.innerWidth - box.offsetWidth - 8;
+    if (y + box.offsetHeight > window.innerHeight - 8) y = r.top - box.offsetHeight - 6;
+    box.style.left = Math.max(8, x) + 'px';
+    box.style.top = Math.max(8, y) + 'px';
+  }
+  function hideTip() { clearTimeout(tipT); tipEl = null; const b = $('#tipbox'); if (b) b.classList.remove('on'); }
+
   // folder picker from inside an open dialog (without closing it)
   function pickFolderInline(title) {
     const r = CEP.openDialog(false, true, title);
@@ -1316,6 +1655,7 @@
     if (on && !L.settings.aiEnabled) { L.settings.aiEnabled = true; L.saveSettings(); }
     if (on && !L.aiEnv()) { aiSetupDialog(); return; }
     S.aiMode = on;
+    closePop();
     const q = $('#q');
     q.placeholder = on ? 'Describe a scene … ↵' : 'Search …';
     document.body.classList.toggle('ai-mode', on);
@@ -1327,6 +1667,7 @@
       L.aiStart().catch(() => {}); // load the model while typing
     }
     renderAiButton();
+    renderCrumb();
     q.focus();
   }
   function clearAi() {
@@ -1340,7 +1681,7 @@
     renderAiButton();
     toast(L.aiState === 'ready' ? 'Searching …' : 'Loading the AI model … (first search takes a moment)');
     try {
-      const hits = await L.aiSearch(text, 600);
+      const hits = await L.aiSearch(text, 600, L.settings.aiScope);
       S.ai = { q: text, order: hits.map(h => h.a.key), score: new Map(hits.map(h => [h.a.key, h.score])) };
       $('#gridwrap').scrollTop = 0;
       renderGrid();
@@ -1358,7 +1699,7 @@
       '<p class="hint bad">No AI environment found.</p>' +
       '<p class="hint">Easiest: install the <b>Scene Scout</b> AI pack in AMVerge and use Scene Scout once (it downloads the model). The panel finds it automatically – nothing is downloaded twice.</p>' +
       '<p class="hint">Or point the panel to any Python with <span class="mono">torch</span> + <span class="mono">transformers</span> under ⚙ › AI search.</p>',
-      [{ label: 'Settings', value: 'set' }, { label: 'OK', pri: true, value: true }]).then(v => { if (v === 'set') openSettings(); });
+      [{ label: 'Settings', value: 'set' }, { label: 'OK', pri: true, value: true }]).then(v => { if (v === 'set') openSettings('ai'); });
   }
   function aiStateHtml() {
     const env = L.aiEnv();
@@ -1429,12 +1770,36 @@
   }
 
   /* ================= Updates ================= */
+  // on panel start: look for a new version on GitHub (at most once an hour) and – if wanted – install it right away
   function autoCheckUpdate() {
     const s = L.settings;
-    if (!s.autoUpdate || Date.now() - (s.lastUpdateCheck || 0) < 3 * 3600 * 1000) return;
+    const mode = s.autoUpdate === true ? 'auto' : s.autoUpdate === false ? 'off' : (s.autoUpdate || 'auto');
+    if (mode === 'off' || Date.now() - (s.lastUpdateCheck || 0) < 3600 * 1000) return;
     L.checkUpdate().then(r => {
-      if (r.newer) toast('Update ' + r.version + ' available – click the update badge at the bottom right.');
+      if (!r.newer) return;
+      if (mode === 'auto' && L.installKind() !== 'dev') installQuietly(r);
+      else toast('Update ' + r.version + ' available – click the update badge at the bottom right.');
     }).catch(() => { /* offline: try again next time */ });
+  }
+  async function installQuietly(upd) {
+    try {
+      const r = await L.installUpdate(upd);
+      if (r.restart) {
+        S.restartPending = r.version;
+        status();
+        toast('Library ' + r.version + ' is installed – restart After Effects to use it.');
+        return;
+      }
+      L.settings.justUpdated = r.version;
+      L.settings.justUpdatedNotes = upd.notes || '';
+      L.flushSettings();
+      // reload when nothing is going on (no dialog, no drag)
+      const go = () => { if (modalOpen() || S.pd || menuOpen()) { setTimeout(go, 2000); return; } reloadPanel(); };
+      setTimeout(go, 800);
+    } catch (e) {
+      toast('Automatic update failed: ' + e.message, true);
+      status();
+    }
   }
   function openUrl(url) {
     if (window.cep && window.cep.util && window.cep.util.openURLInDefaultBrowser) { try { window.cep.util.openURLInDefaultBrowser(url); return; } catch (e) { /* fall through */ } }
@@ -1443,18 +1808,11 @@
   function openUpdate(upd) {
     const kind = L.installKind();
     const dev = kind === 'dev';
-    if (kind === 'readonly') {
-      openModal('Update available',
-        '<p>Installed: <b>v' + esc(L.version) + '</b> → new: <b>v' + esc(upd.version) + '</b></p>' +
-        (upd.notes ? '<p class="hint">' + esc(upd.notes) + '</p>' : '') +
-        '<p class="hint">This panel was installed with the ZXP Installer into a protected folder, so it can\'t update itself. Download the new <span class="mono">tfrog-library.zxp</span> and drop it into the ZXP Installer – settings and library stay.</p>',
-        [{ label: 'Later', value: null }, { label: 'Download .zxp', pri: true, click: () => { openUrl(L.zxpUrl); closeModal(true); } }]);
-      return;
-    }
     const body =
       '<p>Installed: <b>v' + esc(L.version) + '</b> → new: <b>v' + esc(upd.version) + '</b></p>' +
       (upd.notes ? '<p class="hint">' + esc(upd.notes) + '</p>' : '') +
       (dev ? '<p class="hint bad">This panel runs from a git checkout / linked folder. Update it with <span class="mono">git pull</span>.</p>' : '') +
+      (kind === 'readonly' ? '<p class="hint">This copy was installed with the ZXP Installer into a write-protected folder. The update goes into your user folder instead – After Effects uses the newer one, and from then on updates install themselves. Restart After Effects afterwards.</p>' : '') +
       '<div id="uState" class="hint"></div>';
     openModal('Update available', body, [
       { label: 'Later', value: null },
@@ -1469,12 +1827,14 @@
             const r = await L.installUpdate(upd, (i, n) => { st.textContent = 'Downloading ' + i + ' / ' + n + ' …'; });
             md._busy = false;
             if (r.restart) {
+              S.restartPending = r.version;
               st.innerHTML = '<span class="ok">✓ v' + esc(r.version) + ' installed.</span> Restart After Effects to finish.';
               btn.textContent = 'OK';
               btn.disabled = false;
               md._done = true;
             } else {
               st.innerHTML = '<span class="ok">✓ v' + esc(r.version) + ' installed – reloading …</span>';
+              L.settings.justUpdated = r.version; L.flushSettings();
               setTimeout(reloadPanel, 700);
             }
           } catch (e) {

@@ -1,32 +1,26 @@
-# tfrog Library – asset browser for After Effects
+# Library – asset browser for After Effects
 
-A panel for After Effects that turns a folder structure into a browsable library: overlays, images, green screens, image sequences, audio, AEP projects and FFX presets – with thumbnails, hover video previews (alpha shown on a checkerboard), search and favorites. Double-click or drag an asset into After Effects to add it to the active comp.
+A panel for After Effects (by tfrog) that turns a folder structure into a browsable library: overlays, images, green screens, image sequences (also EXR), audio, AEP projects and FFX presets – with thumbnails, frame scrubbing on hover, AI search, favorites. Double-click or drag an asset into After Effects to add it to the active comp.
 
-## Install
+## Install (from GitHub)
 
-**With the ZXP Installer (Windows & macOS):** download [`tfrog-library.zxp`](https://github.com/TFrogVFX/tfrog-library/releases/latest/download/tfrog-library.zxp) and drop it into the free [aescripts ZXP/UXP Installer](https://aescripts.com/learn/zxp-installer/).
+**Easiest (Windows):** download [`Install-Library.bat`](https://github.com/TFrogVFX/tfrog-library/releases/latest/download/Install-Library.bat) and double-click it. It loads the newest version straight from this repository, checks every file (sha256) and installs it for your user.
 
-**One line (Windows):** press Start, type `PowerShell`, press Enter, paste this and press Enter:
+**Or as one line:** press Start, type `PowerShell`, press Enter, paste this and press Enter:
 
 ```powershell
 irm https://raw.githubusercontent.com/TFrogVFX/tfrog-library/main/install.ps1 | iex
 ```
 
-**Or by hand (Windows):** *Code → Download ZIP*, unpack it, double-click `install.bat`.
+Then start After Effects → **Window › Extensions › Library** → **Choose library folder**.
 
-Use only one of these – two installs of the same panel get in each other's way (`uninstall.bat` removes the hand/one-line install).
+**ZXP Installer (Windows & macOS)** still works: [`tfrog-library.zxp`](https://github.com/TFrogVFX/tfrog-library/releases/latest/download/tfrog-library.zxp) into the [aescripts ZXP/UXP Installer](https://aescripts.com/learn/zxp-installer/). If it put the panel into a write-protected folder, the first update moves it into your user folder – from then on it updates itself like the GitHub install.
 
-Then start After Effects → **Window › Extensions › tfrog Library** → **Choose library folder**.
+**ffmpeg** makes the thumbnails. The panel looks for it in the PATH, WinGet, Scoop, Chocolatey and `C:\ffmpeg\bin`; if there is none it offers to download it once (static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), ≈ 200 MB, checksum-verified).
 
-**ffmpeg** makes the thumbnails of MOV/MP4/EXR/TIF/PSD/audio and the hover previews. The panel looks for it in the PATH, WinGet, Scoop, Chocolatey and `C:\ffmpeg\bin`. If there is none, it offers to download it once (static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), ≈ 200 MB, checksum-verified) into `%APPDATA%\tfrog\library\ffmpeg` – or you pick your own `ffmpeg.exe` (⚙ › *ffmpeg path*).
+## Updates – inside After Effects
 
-## Updates
-
-The panel checks this repository when it opens (at most every 3 hours). A newer version shows up as **⬆ Update x.y.z** at the bottom right – click it, *Install update*, done. The panel reloads itself. Only if the manifest changed it asks you to restart After Effects. Manual check: ⚙ › *Check for updates*.
-
-Installed with the ZXP Installer into a protected folder, the panel can't replace its own files – the update button then downloads the new `.zxp` for the ZXP Installer. Every version gets its signed `.zxp` automatically (GitHub Actions, `.github/workflows/zxp.yml`, Adobe's ZXPSignCmd with a self-signed certificate) under [Releases](https://github.com/TFrogVFX/tfrog-library/releases).
-
-Library folders, favorites and settings are kept. Re-running the one-line installer or `install.bat` also updates.
+When the panel opens it checks this repository (at most once an hour). A new version is **downloaded, checked and installed right away, and the panel reloads itself** – no new installation, library folders, favorites and settings stay. Only when the manifest changed (e.g. the panel name) After Effects has to be restarted once; the status bar says so. ⚙ › *Updates*: install automatically / only notify / off, *Check now*.
 
 ## Building your library
 
@@ -66,8 +60,10 @@ Right-click a folder › **Folder settings**. They apply to the folder and all s
 | `color`     | e.g. `"#c4f240"` – colored dot in the folder bar                       |
 | `sequences` | `true` = always detect image sequences, `false` = never                |
 
-### Image sequences
-Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 8 frames, 3 digits from 24 frames. Numbered single textures like `Grunge_01.jpg` stay single. Force it per folder with `sequences`.
+### Image sequences (PNG, TIF, DPX, EXR …)
+Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 8 frames, 3 digits from 24 frames, unpadded numbers (`render.1.exr … render.240.exr`) from 8 EXR / 24 other frames. Numbered single textures like `Grunge_01.jpg` stay single. Force it per folder with `sequences`.
+
+**EXR** (also from Houdini/Karma, Nuke, Blender …) is shown converted from linear to sRGB. For a sequence only 11 frames are read (thumbnail + hover strip), so even long 4K EXR sequences are quick. Multi-layer EXRs: the RGBA/beauty layer is used.
 
 ### Own previews
 `<name>.preview.jpg|png|webp|gif` next to an asset replaces its thumbnail, `<name>.preview.webm|mp4` its hover preview. Inside a sequence folder `preview.png` / `_preview.png` works too.
@@ -79,7 +75,7 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 | **Double-click** / **Enter**             | Adds the asset to the active comp – at the playhead, above the selected layer, with the folder's blend/fit |
 | **Drag** a card out of the panel and let go over After Effects | Added to the active comp at the playhead (same as double-click) |
 | Right-click                              | Add with Screen/Add/Multiply/…, replace selected layers, import only, favorite, show in Explorer |
-| Hover                                    | Scrub through 10 frames of the clip with the mouse (or play a preview video – ⚙ › *Hover*) |
+| Hover                                    | Scrub through 10 frames of the clip with the mouse (or play a preview video – ⚙ › *General*) |
 | `Ctrl+F` or `/`                          | Search (names and folders)                                                              |
 | **✦ AI** in the search field             | AI search: describe a scene (“girl crying in the rain”) and press Enter                 |
 | `−` / `+` (Grid: N cols), `Ctrl` + mouse wheel | Number of columns (1–12)                                                       |
@@ -88,7 +84,22 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 | `F5`                                     | Rescan                                                                                  |
 | FFX preset: double-click or drag into AE | Applied to the selected layers                                                          |
 
-Imports go into the project folder **"tfrog Library"**, with the library's folder structure rebuilt inside. Files that are already in the project are reused, not imported again. All of this can be changed under ⚙ › *Adding to After Effects*.
+### Project structure in After Effects
+⚙ › *After Effects* › *Project folders*: where imported files go in the project panel. Presets (library folders rebuilt, by type, one folder, project root) or your own pattern, e.g. `Footage/{type}/{root}`:
+
+| Placeholder | Becomes |
+|---|---|
+| `{root}` | name of the library folder |
+| `{folder}` | its subfolders (as several folders) |
+| `{top}` | only the first subfolder |
+| `{type}` | Videos / Images / Sequences / Audio / Projects / Presets |
+| `{ext}` | file type (MOV, EXR …) |
+
+*Sort imported items now* moves everything already imported from the library into the current structure (one undo step). Files that are already in the project are reused, not imported again.
+
+### Subfolders
+- Right-click a library folder › **Include subfolders** (or in ⚙ › *Folders*): off = only the files directly in that folder.
+- The **Subfolders** switch above the grid (show the content of subfolders too) is remembered per folder; subfolders take over the setting of their parent unless you set them differently.
 
 > **How drag works:** After Effects doesn't accept drags from extension panels. So the panel doesn't use the browser's drag & drop (that would show a 🚫 cursor over AE): it keeps the mouse while you hold the button, shows a small preview of the card inside the panel and a copy cursor everywhere. Let go outside the panel = add to the active comp at the playhead. Let go on a folder in the left bar = move the files there. `Esc` cancels.
 
@@ -101,20 +112,31 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 - The index is built in the background after the thumbnails (status bar: *AI index · N*) and stored next to the thumbnails (`ai/`). Only new or changed files are indexed again.
 - The model is unloaded after 15 minutes without use (⚙ › *Unload after*), so the VRAM is free for After Effects.
 
-## Big libraries
+**Search in several folders:** with ✦ AI on, click **in: all folders ▾** above the results and tick the folders (or *Everything*).
 
-Folders with thousands of clips stay fast: only the visible cards exist in the panel (virtual grid), thumbnails are small JPGs made once by ffmpeg (⚙ › *Thumbnail size*: small 192 px / medium 320 px / large 480 px), and the hover preview is a single strip image of 10 frames instead of a video. ⚙ › *Parallel jobs* (up to 8) makes the first run faster.
+## Thumbnails & big libraries
+
+When you add a folder you choose:
+- **Create now** – all thumbnails right away, several files at once (⚙ › *Parallel jobs*, automatic = half your CPU cores)
+- **In the background** – one file at a time with low process priority, you can keep working in AE
+- **Later** – only the thumbnails you scroll to; start the rest any time (right-click the folder › *Thumbnails*)
+
+The status bar shows the progress (`Thumbnails 2.679 / 7.000 · 5 min`) with **❚❚ pause**, **Fast/Background** and **✕ stop**. ⚙ › *GPU decoding* lets ffmpeg decode H.264/HEVC/AV1 on the graphics card – automatically for 4K and long clips (for short HD clips the CPU is faster), with automatic fallback to the CPU.
+
+Folders with thousands of clips stay fast: only the visible cards exist in the panel (virtual grid), thumbnails are small JPGs (⚙ › *Size*: 192 / 320 / 480 px), and hovering shows a strip of 10 frames instead of a video. Long clips are not read completely – ffmpeg jumps to 10 points.
+
+**Removing a library folder** (right-click › *Remove from library*) deletes its thumbnails, strips, preview videos and AI index – never your files.
 
 ## Look
 
-⚙ › *Theme*: **After Effects** (default) takes AE's panel color, highlight color and UI font – including the brightness set in AE's Preferences › Appearance – and uses AE-like compact spacing. **tfrog** is the dark/lime look.
+⚙ › *General* › *Theme*: **After Effects** (default) takes AE's panel color, highlight color and UI font – including the brightness set in AE's Preferences › Appearance – and uses AE-like compact spacing. **tfrog** is the dark/lime look.
 
 ## Where things are
 
 - Panel: `%APPDATA%\Adobe\CEP\extensions\tfrog.library`
 - Settings & favorites: `%APPDATA%\tfrog\library\settings.json`
 - Downloaded ffmpeg: `%APPDATA%\tfrog\library\ffmpeg`
-- Thumbnail folder: by default a hidden `.tfrog_library` folder inside each library folder (`thumbs/`, `strips/`, `previews/`, `ai/`, `index.json`) – it travels with the library. ⚙ › *Thumbnail folder* puts all of it into one folder of your choice instead (e.g. on a fast SSD; one subfolder per library). It is rebuilt automatically when files change or go missing and can be deleted any time (⚙ › *Clear cache* / *Open cache folder*). If a library folder is read-only the cache goes to `%APPDATA%\tfrog\library\cache`.
+- Thumbnails: by default a hidden `.tfrog_library` folder inside each library folder (`thumbs/`, `strips/`, `previews/`, `ai/`, `index.json`) – it travels with the library. ⚙ › *Thumbnail folder* puts all of it into one folder of your choice instead (e.g. on a fast SSD; one subfolder per library). It is rebuilt automatically when files change or go missing and can be deleted any time (⚙ › *Thumbnails* › *Rebuild all* / *Open thumbnail folder*). If a library folder is read-only the cache goes to `%APPDATA%\tfrog\library\cache`.
 
 ## Troubleshooting
 
@@ -123,7 +145,7 @@ Folders with thousands of clips stay fast: only the visible cards exist in the p
 - **"Panel script isn't loaded":** ⚙ › *Reload panel*, or restart After Effects.
 - **Nothing happens when dropping:** After Effects needs an active comp (click into the timeline or comp viewer once).
 - **Debugging:** with the panel open, open `http://localhost:8099` in Chrome.
-- **Uninstall:** `uninstall.bat`.
+- **Uninstall:** `uninstall.bat` (or remove it in the ZXP Installer).
 
 ## Development
 
