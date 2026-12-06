@@ -51,6 +51,7 @@
     bindTips();
     bindProgress();
     bindPlayer();
+    bindTreeDrag();
     render();
     if (L.settings.justUpdated) {
       toast('Library updated to v' + L.settings.justUpdated + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : ''));
@@ -326,6 +327,10 @@
     h += '<div class="tn add" data-act="addLib" style="padding-left:8px"><span class="tw"></span><span class="ic">+</span><span class="nm">Add library folder</span></div>';
     T.innerHTML = h;
   }
+  function aeMark(root, rel) {
+    const p = aePlacement(root, rel);
+    return p ? '<span class="aem" data-tip="In After Effects: ' + esc(p) + '">AE</span>' : '';
+  }
   function nodeHtml(root, n, depth) {
     const open = isOpen(root, n.rel);
     const on = S.view.kind === 'folder' && S.view.rootPath === root && S.view.rel === n.rel;
@@ -336,7 +341,7 @@
     let h = '<div class="tn' + (n.rel === '' ? ' root' : '') + (on ? ' on' : '') + '" data-root="' + esc(root) + '" data-rel="' + esc(n.rel) + '" style="padding-left:' + (8 + depth * 12) + 'px"' + (tip.length ? ' title="' + esc(tip.join(' · ')) + '"' : '') + '>' +
       '<span class="tw' + (open ? ' open' : '') + '">' + (n.children.length ? '▶' : '') + '</span>' +
       '<span class="ic">' + (n.rel === '' ? '▣' : '▤') + '</span>' + col +
-      '<span class="nm">' + esc(n.name) + '</span><span class="ct">' + n.total + '</span></div>';
+      '<span class="nm">' + esc(n.name) + '</span>' + aeMark(root, n.rel) + '<span class="ct">' + n.total + '</span></div>';
     if (open) for (const c of n.children) h += nodeHtml(root, c, depth + 1);
     return h;
   }
@@ -1050,6 +1055,7 @@
       { label: 'Folder settings …', hint: 'blend / fit', act: () => folderSettings(root, rel) },
       { label: 'Name in After Effects …', hint: 'only in AE', act: () => renameInAe(root, rel) }
     ];
+    if (aePlacement(root, rel)) items.push({ label: 'Back to library structure in AE', act: () => resetAePlacement(root, rel) });
     if (rel === '') {
       const o = L.rootOpt(root), miss = L.thumbsMissing(root);
       items.push({ sep: true },
@@ -1500,7 +1506,8 @@
           srow('Hover on videos', '<select id="sHover">' + opt([['scrub', 'Scrub through frames (fast)'], ['video', 'Play a preview video']], s.hoverMode || 'scrub') + '</select>', 'Scrub: moving the mouse over a clip shows 10 frames of it – instant, even with thousands of clips. Video: plays a small preview video (made on first hover, takes longer).') +
           schk('sAudio', s.audioHover, 'Play audio on hover', 'Plays audio files (and the sound of preview videos) while the mouse is over them.')) +
         sgroup('Library',
-          schk('sWatch', s.watch, 'Watch folders', 'New, changed or deleted files in your library folders are picked up automatically. Off: press F5 to rescan.'))],
+          schk('sWatch', s.watch, 'Watch folders', 'New, changed or deleted files in your library folders are picked up automatically. Off: press F5 to rescan.') +
+          schk('sPair', s.pairThumbs !== false, 'Ignore images named like a clip (AMVerge thumbnails)', 'clip_0001.mp4 + clip_0001.jpg: the JPG/PNG is left out completely – no extra asset, no image sequence. Scene cutters like AMVerge save such a picture for every scene.'))],
       ['folders', 'Folders',
         sgroup('Library folders', '<div id="sRoots">' + rootsHtml() + '</div><div class="row"><button class="btn sm" id="sAddRoot">+ Add folder …</button></div>') +
         sgroup('New folders',
@@ -1509,7 +1516,8 @@
         sgroup('Thumbnails',
           srow('Size', '<select id="sRes">' + opt([['small', 'Small – fastest (192 px)'], ['medium', 'Medium (320 px)'], ['large', 'Large (480 px)']], s.thumbRes || 'medium') + '</select>', 'Size of the thumbnail images. Small is fastest and needs the least disk space; Large looks sharper with few columns. Changing it rebuilds all thumbnails in the background.') +
           srow('Parallel jobs', '<select id="sConc">' + opt([['0', 'Automatic (' + L.autoConcurrency() + ')']].concat([1, 2, 3, 4, 6, 8].map(n => [String(n), String(n)])), String(s.concurrency || 0)) + '</select>', 'How many files ffmpeg works on at the same time in “fast” mode. More = faster, but busier CPU. “Background” mode always uses one.') +
-          srow('GPU decoding', '<select id="sGpu">' + opt([['auto', 'Automatic (big & long clips)'], ['on', 'Always'], ['off', 'Off (CPU only)']], s.gpuDecode || 'auto') + '</select>', 'Decodes H.264/HEVC/AV1 on the graphics card (NVIDIA/AMD/Intel). Helps most with 4K and long clips; for short HD clips the CPU is faster because the GPU has to start up for every file. Falls back to the CPU automatically.') +
+          srow('GPU decoding', '<select id="sGpu">' + opt([['auto', 'Automatic (big & long clips)'], ['on', 'Always'], ['off', 'Off (CPU only)']], s.gpuDecode || 'auto') + '</select>', 'Decodes H.264/HEVC/AV1 on the graphics card (NVIDIA/AMD/Intel). Automatic: for 4K and long clips. Always: also for short clips – worth trying with many short scenes, because the GPU starts once per batch of 8 clips. Falls back to the CPU by itself if a file doesn\'t work on the GPU.') +
+          schk('sBatch', s.batchThumbs !== false, 'Several short clips per ffmpeg run (faster)', 'Up to 8 clips under a minute are done in one ffmpeg run instead of one run each – starting ffmpeg (and the GPU) once instead of 8 times. Broken files are retried one by one.') +
           srow('Stored', '<select id="sCacheMode">' + opt([['central', 'In one thumbnail folder (recommended)'], ['library', 'Inside each library folder (hidden)']], s.cacheMode === 'library' ? 'library' : 'central') + '</select>',
             'One thumbnail folder: everything in one place, with one subfolder per library folder (e.g. “030_Grunge-1a2b3c4d”) – your library folders stay clean. Inside each library folder: a hidden “' + Core.CACHE_DIR + '” folder that moves along with the library (e.g. on a shared drive). Switching moves the existing thumbnails, nothing is made twice.') +
           '<div id="sCacheBox"' + (s.cacheMode === 'library' ? ' style="display:none"' : '') + '>' +
@@ -1578,6 +1586,8 @@
       bindChk('#sBg', 'bgPreviews', () => { if (s.bgPreviews) L.queueAll(); });
       bindChk('#sWatch', 'watch', () => L.setupWatchers());
       bindChk('#sAudio', 'audioHover');
+      bindChk('#sPair', 'pairThumbs', () => L.scanAll());
+      bindChk('#sBatch', 'batchThumbs');
       bindChk('#sAbove', 'aboveSelection');
       bindChk('#sPlay', 'atPlayhead');
       bindChk('#sDrop', 'dropCleanup');
@@ -2016,8 +2026,120 @@
     if (CEP.available) organizeProject(true);
   }
 
+  /* ---- Drag a folder in the left bar onto another folder: rearranges the After Effects project only ---- */
+  const TD = { d: null };
+  function bindTreeDrag() {
+    const tree = $('#tree');
+    tree.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      const tn = e.target.closest('.tn[data-rel]');
+      if (!tn || tn.dataset.broken || e.target.closest('.tw')) return;
+      TD.d = { root: tn.dataset.root, rel: tn.dataset.rel, x: e.clientX, y: e.clientY, on: false, id: e.pointerId, el: tn };
+    });
+    document.addEventListener('pointermove', e => {
+      const d = TD.d;
+      if (!d) return;
+      if (!d.on) {
+        if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 6) return;
+        d.on = true;
+        try { tree.setPointerCapture(d.id); } catch (x) { /* ignore */ }
+        document.body.classList.add('treedrag');
+        const g = document.createElement('div');
+        g.id = 'tghost';
+        g.innerHTML = '▤ ' + esc(d.rel ? d.rel.split('/').pop() : d.el.querySelector('.nm').textContent) + ' <i>only in After Effects</i>';
+        document.body.appendChild(g);
+        d.g = g;
+      }
+      d.g.style.transform = 'translate(' + (e.clientX + 12) + 'px,' + (e.clientY + 10) + 'px)';
+      const t = treeTarget(e);
+      $$('#tree .tn.aedrop').forEach(x => x.classList.toggle('aedrop', x === t));
+      if (t && !t.classList.contains('aedrop')) t.classList.add('aedrop');
+      d.g.classList.toggle('no', !t);
+    });
+    const end = e => {
+      const d = TD.d;
+      if (!d) return;
+      const t = d.on && e && e.type === 'pointerup' ? treeTarget(e) : null;
+      TD.d = null;
+      if (!d.on) return;
+      S.swallowClick = true;
+      setTimeout(() => { S.swallowClick = false; }, 50);
+      document.body.classList.remove('treedrag');
+      if (d.g) d.g.remove();
+      $$('#tree .tn.aedrop').forEach(x => x.classList.remove('aedrop'));
+      if (t) aeMoveFolder(d.root, d.rel, t.dataset.root, t.dataset.rel);
+    };
+    document.addEventListener('pointerup', end);
+    document.addEventListener('pointercancel', end);
+    function treeTarget(e) {
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const t = el && el.closest ? el.closest('#tree .tn[data-rel]') : null;
+      if (!t || t.dataset.broken) return null;
+      const d = TD.d;
+      if (t.dataset.root === d.root && (t.dataset.rel === d.rel || (d.rel !== '' && t.dataset.rel.indexOf(d.rel + '/') === 0) || d.rel === '' && t.dataset.root === d.root)) return null;
+      return t;
+    }
+  }
+  // the AE folder of library folder (root, rel) goes inside the AE folder of (droot, drel)
+  async function aeMoveFolder(root, rel, droot, drel) {
+    let t = JSON.parse(JSON.stringify(L.settings.importMode === 'custom' ? aeTree() : treeFromPattern(L.settings.importPattern || '', null)));
+    t = syncTree(t);
+    const ix = treeIndex(t);
+    const sn = ix.bySrc.get(fkey(root, rel)), dn = ix.bySrc.get(fkey(droot, drel));
+    const nm = rel ? rel.split('/').pop() : (L.roots.find(r => r.path === root) || {}).name;
+    if (!sn || !dn) { toast('This folder has no folder of its own in the AE structure (Settings › After Effects).', true); return; }
+    if (sn === dn || sn.parent === dn.id) { toast('“' + nm + '” is already there in After Effects.'); return; }
+    for (let p = dn; p; p = p.parent ? ix.byId.get(p.parent) : null) if (p === sn) { toast('A folder can\'t go into its own subfolder.', true); return; }
+    // the other library folders that shared this AE folder stay where they were
+    if ((sn.srcs || []).length > 1) {
+      const k = fkey(root, rel);
+      sn.srcs = sn.srcs.filter(x => x !== k);
+      const nn = { id: 'u' + Date.now().toString(36), name: nm, parent: dn.id, srcs: [k] };
+      t.nodes.push(nn);
+    } else sn.parent = dn.id;
+    saveTree(t);
+    renderTree();
+    const target = nodeChain(t, treeIndex(t), dn).map(x => x.n).concat([sn.name || nm]).join(' › ');
+    toast('In After Effects: ' + target + ' – on disk nothing changes');
+    if (CEP.available) organizeProject(true);
+  }
+  // left bar: folders that look different in AE (moved / renamed) get a small "AE" mark
+  function aePlacement(root, rel) {
+    if (L.settings.importMode !== 'custom') return null;
+    const t = aeTree();
+    let ix = IXC.get(t);
+    if (!ix) { ix = treeIndex(t); IXC.set(t, ix); }
+    const n = ix.bySrc.get(fkey(root, rel));
+    if (!n) return null;
+    const name = rel ? rel.split('/').pop() : (L.roots.find(r => r.path === root) || {}).name;
+    let moved = false;
+    if (rel) {
+      const prel = rel.indexOf('/') >= 0 ? rel.slice(0, rel.lastIndexOf('/')) : '';
+      const pn = ix.bySrc.get(fkey(root, prel));
+      moved = !!pn && n.parent !== pn.id && n !== pn;
+    }
+    if (!moved && n.name === name) return null;
+    return nodeChain(t, ix, n).map(x => x.n).join(' › ');
+  }
+  function resetAePlacement(root, rel) {
+    const t = JSON.parse(JSON.stringify(aeTree()));
+    const ix = treeIndex(t);
+    const n = ix.bySrc.get(fkey(root, rel));
+    if (!n) return;
+    n.name = rel ? rel.split('/').pop() : (L.roots.find(r => r.path === root) || {}).name;
+    if (rel) {
+      const prel = rel.indexOf('/') >= 0 ? rel.slice(0, rel.lastIndexOf('/')) : '';
+      const pn = ix.bySrc.get(fkey(root, prel));
+      if (pn && pn !== n) n.parent = pn.id;
+    }
+    saveTree(t);
+    renderTree();
+    toast('Back to the library\'s structure in After Effects');
+    if (CEP.available) organizeProject(true);
+  }
+
   // sort everything imported from the library into the project structure
-  async function organizeProject() {
+  async function organizeProject(quiet) {
     if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
     const r = await jsx('tfLib_footage');
     if (!r || !r.ok) { toast('Error: ' + ((r && r.error) || 'unknown'), true); return; }
@@ -2026,10 +2148,10 @@
       const a = L.get(Core.normKey(it.path));
       if (a) items.push({ id: it.id, segs: segsFor(a) });
     }
-    if (!items.length) { toast('Nothing from the library is in this project yet.'); return; }
+    if (!items.length) { if (quiet !== true) toast('Nothing from the library is in this project yet.'); return; }
     const res = await jsx('tfLib_organize', { items, apply: L.settings.importMode === 'custom' });
     if (!res || !res.ok) { toast('Error: ' + ((res && res.error) || 'unknown'), true); return; }
-    toast(res.moved ? plural(res.moved, 'item') + ' sorted' + (res.removed ? ' · ' + plural(res.removed, 'empty folder') + ' removed' : '') : 'Everything is already in place');
+    if (quiet !== true) toast(res.moved ? plural(res.moved, 'item') + ' sorted' + (res.removed ? ' · ' + plural(res.removed, 'empty folder') + ' removed' : '') : 'Everything is already in place');
   }
 
   /* ---- hover explanations ---- */

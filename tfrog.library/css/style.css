@@ -354,3 +354,12 @@ body.player #player { display: flex; }
 .row .sp { flex: 1; }
 #stReset { width: auto; max-width: 220px; }
 body.player #toast { bottom: 62px; }
+
+/* folder drag in the left bar (AE structure only) */
+#tghost { position: fixed; left: 0; top: 0; z-index: 80; pointer-events: none; background: var(--menu); border: 1px solid var(--acc); border-radius: var(--r2); padding: 3px 8px; white-space: nowrap; box-shadow: 0 6px 18px rgba(0,0,0,.45); }
+#tghost i { font-style: normal; color: var(--acc); margin-left: 6px; font-size: 10px; }
+#tghost.no { border-color: var(--line2); opacity: .8; }
+#tghost.no i { color: var(--mut); }
+body.treedrag, body.treedrag * { cursor: grabbing !important; }
+.tn.aedrop { box-shadow: inset 0 0 0 1px var(--acc); background: var(--acc2); }
+.tn .aem { flex: 0 0 auto; font-size: 8.5px; line-height: 12px; padding: 0 3px; margin-left: 4px; border-radius: 2px; border: 1px solid var(--acc); color: var(--acc); opacity: .8; }
