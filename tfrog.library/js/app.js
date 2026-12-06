@@ -186,6 +186,7 @@
     wrap.addEventListener('click', e => { if (e.target === wrap || e.target === grid || e.target.id === 'crumb') { S.sel.clear(); paintSel(); status(); } });
     $('#crumb').addEventListener('click', e => {
       if (e.target.closest('[data-act="clearAi"]')) { clearAi(); return; }
+      if (e.target.closest('[data-act="aiBack"]')) { backToAi(); return; }
       const sc = e.target.closest('[data-act="aiScope"]');
       if (sc) { if ($('#pop').classList.contains('on')) closePop(); else openAiScope(sc); return; }
       const sp = e.target.closest('span[data-rel]');
@@ -275,6 +276,55 @@
   }
 
   function render(keepScroll) { renderTree(); renderGrid(keepScroll); status(); }
+
+  /* ---- "Show in its folder": from AI/search results, favorites … jump to the asset in its folder, so the
+     scenes around it (e.g. the rest of the episode) are visible. "← AI results" in the breadcrumb goes back. ---- */
+  function revealAsset(a) {
+    if (!a) return;
+    const wrap = $('#gridwrap');
+    if (S.ai) S.aiBack = { ai: S.ai, q: $('#q').value, view: S.view, type: S.type, top: wrap.scrollTop, key: a.key };
+    S.ai = null;
+    if (S.aiMode) { S.aiMode = false; document.body.classList.remove('ai-mode'); $('#q').placeholder = 'Search …'; renderAiButton(); }
+    $('#q').value = ''; S.q = ''; $('.search').classList.remove('has');
+    S.fsel = new Set();
+    setView({ kind: 'folder', rootPath: a.root, rel: a.folder || '' });
+    let i = S.list.findIndex(x => x.key === a.key);
+    if (i < 0 && S.type !== 'all') {
+      S.type = 'all';
+      $$('#chips button').forEach(x => x.classList.toggle('on', x.dataset.t === 'all'));
+      renderGrid();
+      i = S.list.findIndex(x => x.key === a.key);
+    }
+    if (i < 0) { toast('Not in this folder view (Subfolders switch?)', true); return; }
+    S.sel.clear(); S.sel.add(a.key); S.anchor = a.key;
+    // the scene in the middle of the panel, its neighbours around it
+    wrap.scrollTop = Math.max(0, $('#grid').offsetTop + Math.floor(i / G.cols) * G.rowH - (wrap.clientHeight - G.cardH) / 2);
+    renderRange(true);
+    paintSel();
+    status();
+    const c = S.cards.get(a.key);
+    if (c) { c.classList.add('flash'); setTimeout(() => c.classList.remove('flash'), 1400); }
+  }
+  function backToAi() {
+    const b = S.aiBack;
+    if (!b) return;
+    S.aiBack = null;
+    S.view = b.view;
+    S.type = b.type;
+    $$('#chips button').forEach(x => x.classList.toggle('on', x.dataset.t === b.type));
+    S.ai = b.ai;
+    S.aiMode = true;
+    document.body.classList.add('ai-mode');
+    $('#q').placeholder = 'Describe a scene … ↵';
+    $('#q').value = b.q;
+    $('.search').classList.toggle('has', !!b.q);
+    renderAiButton();
+    renderTree();
+    renderGrid();
+    $('#gridwrap').scrollTop = b.top;
+    renderRange(true);
+    S.sel.clear(); S.sel.add(b.key); S.anchor = b.key; paintSel(); status();
+  }
 
   function setView(v) {
     S.view = v;
@@ -579,6 +629,7 @@
       if (i) h += ' › ';
       h += i === segs.length - 1 ? '<b>' + esc(s.name) + '</b>' : '<span data-root="' + esc(v.rootPath) + '" data-rel="' + esc(s.rel) + '">' + esc(s.name) + '</span>';
     });
+    if (S.aiBack) h = '<span class="back" data-act="aiBack"' + TIP('Back to the AI search “' + S.aiBack.q + '”') + '>← AI results</span> ' + h;
     el.innerHTML = h;
   }
 
@@ -1154,6 +1205,8 @@
       items.push({ label: 'Import to project only', act: () => insert(list, 'import') });
     }
     const allFav = list.every(x => L.isFav(x));
+    const inFolder = !S.ai && S.view.kind === 'folder' && S.view.rootPath === a.root && S.view.rel === (a.folder || '');
+    if (!inFolder) items.push({ sep: true }, { label: 'Show in its folder', hint: 'scenes around it', act: () => revealAsset(a), dis: n !== 1 });
     items.push({ sep: true });
     items.push({ label: allFav ? 'Remove from favorites' : 'Add to favorites', hint: 'F', act: () => toggleFav(list) });
     items.push({ label: 'Show in Explorer', act: () => L.reveal(a.path), dis: n !== 1 });
@@ -2409,6 +2462,7 @@
     try {
       const hits = await L.aiSearch(text, 600, L.settings.aiScope);
       S.ai = { q: text, order: hits.map(h => h.a.key), score: new Map(hits.map(h => [h.a.key, h.score])) };
+      S.aiBack = null;
       $('#gridwrap').scrollTop = 0;
       renderGrid();
       if (!hits.length) toast('No AI index yet – it is built in the background after the thumbnails (see status bar).', true);
