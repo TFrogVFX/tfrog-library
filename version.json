@@ -1,6 +1,6 @@
 {
-  "version": "1.4.0",
-  "notes": "Name 'Library', thumbnails with progress/pause/stop + background mode + GPU decoding, EXR sequences, settings in tabs with explanations, per-folder subfolders, removing a folder deletes its thumbnails, own AE project structure, AI search in several folders, install from GitHub with automatic updates in AE",
+  "version": "1.5.0",
+  "notes": "One central thumbnail folder, own AE project structure (create/rename/move folders, only in AE), sound player for audio files and videos",
   "files": [
     {
       "path": ".debug",
@@ -9,12 +9,12 @@
     },
     {
       "path": "index.html",
-      "sha256": "586fcdf2a78b7b01654df603d64844513953f835fe300cf959fe03b281c9448f",
-      "size": 3366
+      "sha256": "14d79658c21f0d884ae085824d094f2de2060559b6b062f3f4a8b84dd51cb48c",
+      "size": 3792
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "f5c368cb250579989326f2cbcd2d7222ad1791ceda6b52179e489499e180b7df",
+      "sha256": "d87d862711cf3fe8bd8c456baaf5b273010e1340fbc47470e3ef390e84fdc3e4",
       "size": 1849
     },
     {
@@ -24,8 +24,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "c0848438e7bec006291fcf214d0dd8006d4d5cc6276886c345ea0d042c29bcd4",
-      "size": 22657
+      "sha256": "a4c129e35bb2c2ce4f955b182f35fb5fb98f87ebdaffd1024b89dddb952c7809",
+      "size": 26078
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -59,8 +59,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "a8a7e36505d2e83920643fdab794b98a358c2e64b98bd0020aea5dfb716be805",
-      "size": 102895
+      "sha256": "f54acd9aff758199835aec419d7ddcca87ce462be247b2482c7f5e2e0ab9c89f",
+      "size": 126695
     },
     {
       "path": "js/cep.js",
@@ -69,13 +69,13 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "de742bdb1219f42cfc67ba2731d0add40fc3adc691f2a6fd6c5172a12047a708",
-      "size": 84032
+      "sha256": "14e14e118b6f73b853ab04d43c0dd36ba83c551a2d07b9217bb218ea5641225b",
+      "size": 90939
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "237378bbd2e1f5481b715bc77f8d39e5bb81b396c10ea49b0217a594d6447b3c",
-      "size": 15558
+      "sha256": "2ab9c3bef1c49176841b8f80c02ff257bd062cccae273fb2e9a27faded3bb61c",
+      "size": 18642
     }
   ]
 }

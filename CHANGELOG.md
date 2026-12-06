@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0
+- **One thumbnail folder** (`%LOCALAPPDATA%\tfrog\Library\Thumbnails`, one subfolder per library folder) instead of hidden folders inside the libraries. Existing thumbnails move in automatically; changing the location moves them along; *Clean up* deletes leftovers of removed folders.
+- **Own project structure in AE:** structure editor – create, rename (only in AE), move and delete folders; right-click a library folder › *Name in After Effects …*. Folders made by the panel are tagged, so renaming/moving them in AE itself is kept for later imports; names changed in AE show up in the editor.
+- **Sound player:** ▶ on audio cards and videos with sound, Space to play/pause, player bar with seek, loop, volume; click into the waveform to jump. AIFF/M4A/video sound are converted once to a small OGG.
+
 ## 1.4.0
 - **Name:** the panel is now just **Library** (Window › Extensions › Library; restart AE once after the update).
 - **Thumbnails when adding a folder:** choose *Create now* (fast, all cores), *In the background* (one file, low priority) or *Later*. Progress in the status bar (done / total, time left) with pause, fast/background and stop; continue per folder via right-click › Thumbnails.

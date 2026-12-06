@@ -65,7 +65,8 @@
     gridCols: 4,
     thumbRes: 'medium',      // small | medium | large
     hoverMode: 'scrub',      // scrub (frame strip) | video (webm)
-    cachePath: '',           // '' = hidden .tfrog_library inside each library, else own thumbnail folder
+    cacheMode: 'central',    // central = one thumbnail folder with a subfolder per library folder | library = hidden folder inside each library folder
+    cachePath: '',           // central thumbnail folder, '' = default (%LOCALAPPDATA%\tfrog\Library\Thumbnails)
     rootOpts: {},            // per library folder (normKey): { scan: include subfolders, thumbs: 'fast' | 'slow' | 'later' }
     subView: {},             // "show subfolder contents" per folder ('<rootKey>|<rel>'), inherited by subfolders
     newFolderThumbs: 'fast', // thumbnails for newly added folders: fast | slow | later
@@ -242,7 +243,7 @@
 
   const scaleF = n => `scale='min(${n},iw)':'min(${n},ih)':force_original_aspect_ratio=decrease`;
   // what the ffmpeg build can do (filled by Library.detectFfmpeg)
-  const CAPS = { trc: true, zscale: false, hwaccels: [] };
+  const CAPS = { trc: true, zscale: false, hwaccels: [], opus: true, vorbis: true };
   // EXR is linear light: ffmpeg <= 8 converts with -apply_trc, newer builds need zscale
   const trc = ext => (ext === 'exr' && CAPS.trc) ? ['-apply_trc', 'iec61966_2_1'] : [];
   const lin = ext => (ext === 'exr' && !CAPS.trc && CAPS.zscale) ? 'zscale=tin=linear:t=iec61966-2-1:pin=bt709:p=bt709,' : '';
@@ -393,6 +394,19 @@
          '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', '-auto-alt-ref', '0']
       : ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '30', '-movflags', '+faststart'];
     const r = await run(ff, PRE.concat(inp, ['-an', '-vf', vf.join(',')], enc, [out]), 600000, prio);
+    if (exists(out) && fs.statSync(out).size > 0) return rel;
+    throw new Error(lastLine(r.err));
+  }
+
+  // sound preview for the player: Opus/Vorbis in OGG (plays in the panel), else plain WAV; at most 15 min
+  async function genAudio(ff, a, dir, ck) {
+    await fsp.mkdir(path.join(dir, 'audio'), { recursive: true });
+    const ogg = CAPS.opus || CAPS.vorbis;
+    const rel = 'audio/' + ck + (ogg ? '.ogg' : '.wav');
+    const out = path.join(dir, rel);
+    try { fs.unlinkSync(out); } catch (e) { /* ignore */ }
+    const enc = CAPS.opus ? ['-c:a', 'libopus', '-b:a', '128k'] : CAPS.vorbis ? ['-c:a', 'libvorbis', '-q:a', '5'] : ['-c:a', 'pcm_s16le'];
+    const r = await run(ff, PRE.concat(['-i', a.path, '-vn', '-map', '0:a:0', '-ac', '2', '-ar', '48000', '-t', '900'], enc, [out]), 300000);
     if (exists(out) && fs.statSync(out).size > 0) return rel;
     throw new Error(lastLine(r.err));
   }
@@ -554,12 +568,21 @@
   }
 
   /* ---------- Cache ---------- */
+  // one subfolder per library folder: "<folder name>-<8 hex>" (the hex part tells folders with the same name apart)
+  const cacheDirName = rootPath => (safeName(path.basename(String(rootPath).replace(/[\\/]+$/, ''))) || 'library') + '-' + sha(normKey(rootPath)).slice(0, 8);
+  function defaultThumbDir() {
+    if (IS_WIN) return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'tfrog', 'Library', 'Thumbnails');
+    if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', 'tfrog Library', 'Thumbnails');
+    return path.join(os.homedir(), '.cache', 'tfrog-library', 'thumbnails');
+  }
+  function setHidden(p, on) {
+    if (!IS_WIN) return;
+    try { cp.spawn('attrib', [on ? '+h' : '-h', p], { windowsHide: true }).on('error', () => {}); } catch (e) { /* ignore */ }
+  }
   class Cache {
     constructor(rootPath, fallbackBase, customBase) {
       this.root = rootPath;
-      const primary = customBase
-        ? path.join(customBase, (safeName(path.basename(String(rootPath).replace(/[\\/]+$/, ''))) || 'library') + '-' + sha(normKey(rootPath)).slice(0, 8))
-        : path.join(rootPath, CACHE_DIR);
+      const primary = customBase ? path.join(customBase, cacheDirName(rootPath)) : path.join(rootPath, CACHE_DIR);
       try {
         const isNew = !exists(primary);
         fs.mkdirSync(primary, { recursive: true });
@@ -596,7 +619,7 @@
     }
     abs(rel) { return rel ? path.join(this.dir, rel) : null; }
     _unlinkFiles(e, keep) {
-      ['thumb', 'preview', 'strip'].forEach(k => {
+      ['thumb', 'preview', 'strip', 'audio'].forEach(k => {
         if (e[k] && (!keep || keep[k] !== e[k])) { try { fs.unlinkSync(path.join(this.dir, e[k])); } catch (x) { /* ignore */ } }
       });
     }
@@ -613,6 +636,7 @@
       try { rmrf(path.join(this.dir, 'thumbs')); } catch (e) { /* ignore */ }
       try { rmrf(path.join(this.dir, 'previews')); } catch (e) { /* ignore */ }
       try { rmrf(path.join(this.dir, 'strips')); } catch (e) { /* ignore */ }
+      try { rmrf(path.join(this.dir, 'audio')); } catch (e) { /* ignore */ }
       this.items = {};
       this.flush();
     }
@@ -885,6 +909,7 @@
         this.settings.importPattern = !pf ? '' : (s.mirrorFolders === false ? pf : pf + '/{root}/{folder}');
       }
       if (s.recursive === false && !Object.keys(this.settings.subView).length) this.settings.roots.forEach(r => { this.settings.subView[normKey(r) + '|'] = false; });
+      if (s.cacheMode === undefined) this.settings.cacheMode = 'central'; // 1.5: one central thumbnail folder (old caches move in)
       if (this.settings.autoUpdate === true) this.settings.autoUpdate = 'auto';
       else if (this.settings.autoUpdate === false) this.settings.autoUpdate = 'off';
       ['projectFolder', 'mirrorFolders', 'recursive'].forEach(k => { delete this.settings[k]; });
@@ -914,6 +939,8 @@
           run(this.ff.path, ['-hide_banner', '-hwaccels'], 15000)
         ]);
         this.vp9 = (enc.out + enc.err).indexOf('libvpx-vp9') >= 0;
+        CAPS.opus = (enc.out + enc.err).indexOf('libopus') >= 0;
+        CAPS.vorbis = (enc.out + enc.err).indexOf('libvorbis') >= 0;
         CAPS.zscale = / zscale /.test(flt.out + flt.err);
         CAPS.trc = (dec.out + dec.err).indexOf('apply_trc') >= 0;
         CAPS.hwaccels = (hw.out + hw.err).split(/\r?\n/).map(x => x.trim()).filter(x => /^(cuda|d3d11va|dxva2|qsv|videotoolbox|vaapi|vulkan|d3d12va)$/.test(x));
@@ -923,10 +950,37 @@
       return this.ff;
     }
 
+    // where thumbnails live: one central folder (default) or a hidden folder inside each library folder
+    cacheBase() { return this.settings.cacheMode === 'library' ? '' : (String(this.settings.cachePath || '').trim() || defaultThumbDir()); }
+    defaultThumbDir() { return defaultThumbDir(); }
+    cacheDirFor(rp, base) { return base ? path.join(base, cacheDirName(rp)) : path.join(rp, CACHE_DIR); }
     cacheFor(rootPath) {
       let c = this.caches.get(rootPath);
-      if (!c) { c = new Cache(rootPath, this.dir, String(this.settings.cachePath || '').trim()); this.caches.set(rootPath, c); }
+      if (!c) {
+        this._adoptLegacy(rootPath);
+        c = new Cache(rootPath, this.dir, this.cacheBase());
+        this.caches.set(rootPath, c);
+      }
       return c;
+    }
+    // thumbnails from older versions (hidden .tfrog_library inside the library folder) move into the central folder
+    _adoptLegacy(rp) {
+      const base = this.cacheBase();
+      if (!base) return;
+      const from = path.join(rp, CACHE_DIR), to = this.cacheDirFor(rp, base);
+      if (exists(to) || !exists(path.join(from, 'index.json'))) return;
+      try {
+        fs.mkdirSync(base, { recursive: true });
+        fs.renameSync(from, to);
+        setHidden(to, false);
+      } catch (e) { /* other drive: scanAll copies it before the cache is opened */ }
+    }
+    async _moveCacheDir(from, to, hidden) {
+      if (!exists(from) || exists(to) || path.resolve(from) === path.resolve(to)) return false;
+      await fsp.mkdir(path.dirname(to), { recursive: true });
+      await movePath(from, to);
+      setHidden(to, !!hidden);
+      return true;
     }
     entry(a) { const c = this.caches.get(a.root); return c ? c.get(a) : null; }
     meta(a) { const e = this.entry(a); return e && e.meta ? e.meta : null; }
@@ -937,16 +991,50 @@
       const e = this.entry(a);
       return e && e.strip ? { path: this.cacheFor(a.root).abs(e.strip), v: e.tv || 0, n: e.sn || STRIP_N } : null;
     }
-    // thumbnail folder changed: forget the open caches, scan again (thumbnails are rebuilt in the new place)
-    async setCachePath(p) {
+    // thumbnail folder changed: existing thumbnails move along (nothing is made twice), then scan again
+    async setCacheLocation(mode, p, onProgress) {
+      const oldBase = this.cacheBase();
       this.caches.forEach(c => c.flush());
       this.caches.clear();
       this.jobs.clear(); this.hi = []; this.lo = [];
       this.batch = { total: 0, done: 0, t0: Date.now() };
-      this.settings.cachePath = p || '';
-      this.saveSettings();
       if (this.ai) this.aiStop();
+      this.settings.cacheMode = mode === 'library' ? 'library' : 'central';
+      this.settings.cachePath = String(p || '').trim();
+      this.saveSettings();
+      const newBase = this.cacheBase();
+      let moved = 0;
+      if (oldBase !== newBase) {
+        for (const rp of this.settings.roots) {
+          if (onProgress) onProgress(rp);
+          try { if (await this._moveCacheDir(this.cacheDirFor(rp, oldBase), this.cacheDirFor(rp, newBase), !newBase)) moved++; }
+          catch (e) { this.emit('error', e); }
+        }
+      }
       await this.scanAll();
+      return { moved, base: newBase };
+    }
+    setCachePath(p) { return this.setCacheLocation('central', p); }
+    openThumbFolder() {
+      const b = this.cacheBase();
+      if (!b) return;
+      try { fs.mkdirSync(b, { recursive: true }); } catch (e) { /* ignore */ }
+      this.openFolder(b);
+    }
+    // central folder: subfolders of library folders that are no longer in the list
+    cleanThumbFolder() {
+      const base = this.cacheBase();
+      if (!base) return { n: 0, bytes: 0 };
+      const keep = new Set(this.settings.roots.map(cacheDirName).map(x => x.toLowerCase()));
+      let n = 0, bytes = 0, names = [];
+      try { names = fs.readdirSync(base); } catch (e) { return { n, bytes }; }
+      for (const d of names) {
+        const dir = path.join(base, d);
+        if (keep.has(d.toLowerCase()) || !/-[0-9a-f]{8}$/.test(d) || !exists(path.join(dir, 'index.json'))) continue;
+        for (const f of listFiles(dir)) { try { bytes += fs.statSync(f).size; } catch (e) { /* ignore */ } }
+        try { rmrf(dir); n++; } catch (e) { /* ignore */ }
+      }
+      return { n, bytes };
     }
     cacheDirs() { return this.roots.filter(r => !r.error).map(r => ({ root: r.name, dir: this.cacheFor(r.path).dir })); }
 
@@ -991,6 +1079,34 @@
       if ((a.type === 'video' || a.type === 'sequence') && e.strip === undefined) return true; // no hover strip yet
       return false;
     }
+    /* --- Sound preview (player) --- */
+    hasSound(a) {
+      if (a.type === 'audio') return true;
+      if (a.type !== 'video') return false;
+      const m = this.meta(a);
+      return !!(m && m.audio);
+    }
+    // WAV/MP3 play directly; everything else (AIFF, M4A, sound of videos) gets a small OGG made by ffmpeg once
+    audioFor(a) {
+      if (a.type === 'audio' && (a.ext === 'wav' || a.ext === 'mp3') && !(this._noDirect && this._noDirect.has(a.key))) return { path: a.path, direct: true };
+      const e = this.entry(a);
+      return e && e.audio ? { path: this.cacheFor(a.root).abs(e.audio), direct: false } : null;
+    }
+    directFailed(a) { (this._noDirect || (this._noDirect = new Set())).add(a.key); }
+    requestAudio(a) {
+      const cur = this.audioFor(a);
+      if (cur) return Promise.resolve(cur);
+      if (!this.ff) return Promise.reject(new Error('ffmpeg is needed to play this file'));
+      this._aud = this._aud || new Map();
+      if (this._aud.has(a.key)) return this._aud.get(a.key);
+      const c = this.cacheFor(a.root);
+      const p = genAudio(this.ff.path, a, c.dir, a.ck)
+        .then(rel => { c.patch(a, { audio: rel }); return { path: c.abs(rel), direct: false }; })
+        .finally(() => this._aud.delete(a.key));
+      this._aud.set(a.key, p);
+      return p;
+    }
+
     _needsPreview(a) {
       if (a.type !== 'video' && a.type !== 'sequence') return false;
       if (a.side && a.side.video) return false;
@@ -1210,6 +1326,17 @@
       if (this.scanning) { this._again = true; return; }
       this.scanning = true;
       this.emit('scan-start');
+      // thumbnails of older versions (inside the library folders) move into the central thumbnail folder
+      const base = this.cacheBase();
+      if (base) {
+        for (const rp of this.settings.roots) {
+          if (this.caches.has(rp)) continue;
+          const from = path.join(rp, CACHE_DIR), to = this.cacheDirFor(rp, base);
+          if (exists(to) || !exists(path.join(from, 'index.json'))) continue;
+          this.emit('scan-start', 'Moving thumbnails of ' + path.basename(rp) + ' …');
+          try { await this._moveCacheDir(from, to, false); } catch (e) { this.emit('error', e); }
+        }
+      }
       const roots = [];
       for (const rp of this.settings.roots) {
         const r = { path: rp, name: path.basename(String(rp).replace(/[\\/]+$/, '')) || rp, tree: null, assets: [], error: null };

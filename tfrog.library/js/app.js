@@ -50,6 +50,7 @@
     loadHost();
     bindTips();
     bindProgress();
+    bindPlayer();
     render();
     if (L.settings.justUpdated) {
       toast('Library updated to v' + L.settings.justUpdated + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : ''));
@@ -89,7 +90,7 @@
   }
   function hostAsset(a, blend) {
     return {
-      path: a.path, type: a.type, name: a.name, folder: a.folder, segs: importSegs(a),
+      path: a.path, type: a.type, name: a.name, folder: a.folder, segs: segsFor(a),
       blend: blend || a.cfg.blendMode || '', fit: a.cfg.fit || L.settings.fit || 'none'
     };
   }
@@ -427,6 +428,7 @@
       paintCard(c, a);
       if (L.thumbState(a) === 'pending') L.prioritize(a);
     }
+    if (P.a && fresh.some(x => x[1].key === P.a.key)) paintPlayer();
     // the real card height may differ a bit from the estimate (font): measure once, then lay out again
     const c0 = inn.firstElementChild;
     if (c0 && Math.abs(c0.offsetHeight - G.cardH) > 0.5) {
@@ -469,7 +471,8 @@
     c.draggable = false;
     c.innerHTML = '<div class="th"><div class="ph">' + esc(phLabel(a)) + '</div><img alt="" draggable="false">' +
       '<span class="b b-type">' + esc(typeLabel(a)) + '</span><span class="b b-dur"></span>' +
-      '<span class="b b-alpha">α</span><span class="b b-fav">★</span></div>' +
+      '<span class="b b-alpha">α</span><span class="b b-fav">★</span>' +
+      '<button class="pbtn" tabindex="-1">▶</button><div class="aprog"><i></i></div></div>' +
       '<div class="nm">' + esc(a.name) + '</div>';
     c._img = c.querySelector('img');
     c._img.onerror = () => { c.classList.remove('has'); c.classList.add('noth'); };
@@ -493,6 +496,8 @@
     c.querySelector('.b-dur').textContent = d;
     c.classList.toggle('alpha', !!m.alpha);
     c.classList.toggle('fav', L.isFav(a));
+    c.classList.toggle('snd', canSound(a));
+    c.classList.toggle('aplay', !!(P.a && P.a.key === a.key));
   }
   function refreshCard(key) {
     const c = S.cards.get(key), a = L.get(key);
@@ -616,6 +621,12 @@
     const c = cardOf(e);
     if (!c) return;
     const k = c.dataset.k;
+    if (e.target.closest('.pbtn')) { e.stopPropagation(); playSound(L.get(k)); return; }
+    // click into the waveform of the sound that is playing: jump there
+    if (P.a && P.a.key === k && P.a.type === 'audio' && e.target.closest('.th') && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      const r = c.querySelector('.th').getBoundingClientRect();
+      seekSound((e.clientX - r.left) / (r.width || 1));
+    }
     if (e.shiftKey && S.anchor) {
       const i0 = S.list.findIndex(a => a.key === S.anchor), i1 = S.list.findIndex(a => a.key === k);
       if (!(e.ctrlKey || e.metaKey)) S.sel.clear();
@@ -630,6 +641,7 @@
     status();
   }
   function onGridDbl(e) {
+    if (e.target.closest && e.target.closest('.pbtn')) return;
     const c = cardOf(e);
     if (!c) return;
     const a = L.get(c.dataset.k);
@@ -725,6 +737,106 @@
     if (pr && pr.catch) pr.catch(() => {});
     c._media = v;
   }
+  /* ================= Sound player: listen to audio files and the sound of videos =================
+     ▶ on a card (or Space) plays it in the bar at the bottom: pause, seek, loop, volume.
+     WAV/MP3 play directly, AIFF/M4A and video sound are converted once by ffmpeg (small OGG in the thumbnail folder). */
+  const P = { a: null, el: null, raf: 0 };
+  function fmtT(s) { s = Math.max(0, s || 0); const m = Math.floor(s / 60), r = Math.floor(s % 60); return m + ':' + (r < 10 ? '0' : '') + r; }
+  function canSound(a) { return !!a && L.hasSound(a); }
+  function playSound(a, frac) {
+    if (!canSound(a)) return;
+    if (P.a && P.a.key === a.key && P.el) {
+      if (frac !== undefined) seekSound(frac);
+      else if (P.el.paused) P.el.play().catch(() => {}); else P.el.pause();
+      return;
+    }
+    stopSound(true);
+    S.cards.forEach(c => { if (c._media && c._media instanceof Audio) detachMedia(c); });
+    P.a = a;
+    showPlayer(a, 'loading');
+    const go = src => {
+      if (P.a !== a) return;
+      const el = new Audio(Core.fileUrl(src.path));
+      el.volume = L.settings.playerVolume == null ? 0.8 : L.settings.playerVolume;
+      el.loop = !!L.settings.playerLoop;
+      el.preload = 'auto';
+      P.el = el;
+      el.addEventListener('play', paintPlayer);
+      el.addEventListener('pause', paintPlayer);
+      el.addEventListener('loadedmetadata', () => { if (frac !== undefined && el.duration) el.currentTime = frac * el.duration; paintPlayer(); });
+      el.addEventListener('ended', () => { el.currentTime = 0; paintPlayer(); });
+      el.addEventListener('error', () => {
+        if (P.el !== el) return;
+        if (src.direct) { L.directFailed(a); P.el = null; L.requestAudio(a).then(go).catch(fail); }
+        else fail(new Error('the file can\'t be played'));
+      });
+      el.play().catch(() => { /* error event handles it */ });
+      tick();
+    };
+    const fail = e => { if (P.a === a) { toast('Can\'t play “' + a.name + '”: ' + (e && e.message || e), true); stopSound(); } };
+    const src = L.audioFor(a);
+    if (src) go(src);
+    else L.requestAudio(a).then(go).catch(fail);
+  }
+  function seekSound(frac) {
+    if (!P.el || !P.el.duration) return;
+    P.el.currentTime = Math.max(0, Math.min(1, frac)) * P.el.duration;
+    if (P.el.paused) P.el.play().catch(() => {});
+    paintPlayer();
+  }
+  function stopSound(keepBar) {
+    cancelAnimationFrame(P.raf);
+    if (P.el) { try { P.el.pause(); P.el.removeAttribute('src'); P.el.load(); } catch (e) { /* ignore */ } }
+    const old = P.a;
+    P.el = null; P.a = null;
+    if (old) { const c = S.cards.get(old.key); if (c) c.classList.remove('aplay', 'apaused'); }
+    if (!keepBar) document.body.classList.remove('player');
+  }
+  function showPlayer(a, state) {
+    document.body.classList.add('player');
+    $('#plName').textContent = a.name + (a.type === 'video' ? ' (sound)' : '');
+    $('#plName').dataset.tip = a.path;
+    $('#plTime').textContent = state === 'loading' ? 'loading …' : '';
+    $('#plSeek').value = 0;
+    paintPlayer();
+  }
+  function paintPlayer() {
+    const el = P.el, a = P.a;
+    const playing = !!(el && !el.paused);
+    $('#plPlay').textContent = playing ? '❚❚' : '▶';
+    if (el && el.duration) {
+      $('#plTime').textContent = fmtT(el.currentTime) + ' / ' + fmtT(el.duration);
+      if (!P.seeking) $('#plSeek').value = Math.round(el.currentTime / el.duration * 1000);
+    }
+    $('#plLoop').classList.toggle('on', !!L.settings.playerLoop);
+    if (a) {
+      const c = S.cards.get(a.key);
+      if (c) {
+        c.classList.add('aplay');
+        c.classList.toggle('apaused', !playing);
+        const bar = c.querySelector('.aprog i');
+        if (bar && el && el.duration) bar.style.left = (el.currentTime / el.duration * 100).toFixed(2) + '%';
+      }
+    }
+  }
+  function tick() {
+    cancelAnimationFrame(P.raf);
+    const f = () => { paintPlayer(); if (P.el && !P.el.paused) P.raf = requestAnimationFrame(f); };
+    P.raf = requestAnimationFrame(f);
+  }
+  function bindPlayer() {
+    $('#plPlay').addEventListener('click', () => { if (P.el) { if (P.el.paused) { P.el.play().catch(() => {}); tick(); } else P.el.pause(); } else if (P.a) playSound(P.a); });
+    $('#plClose').addEventListener('click', () => stopSound());
+    $('#plLoop').addEventListener('click', () => { L.settings.playerLoop = !L.settings.playerLoop; L.saveSettings(); if (P.el) P.el.loop = L.settings.playerLoop; paintPlayer(); });
+    const sk = $('#plSeek');
+    sk.addEventListener('input', () => { P.seeking = true; if (P.el && P.el.duration) $('#plTime').textContent = fmtT(sk.value / 1000 * P.el.duration) + ' / ' + fmtT(P.el.duration); });
+    sk.addEventListener('change', () => { P.seeking = false; seekSound(sk.value / 1000); tick(); });
+    const vol = $('#plVol');
+    vol.value = Math.round((L.settings.playerVolume == null ? 0.8 : L.settings.playerVolume) * 100);
+    vol.addEventListener('input', () => { const v = vol.value / 100; if (P.el) P.el.volume = v; L.settings.playerVolume = v; L.saveSettings(); });
+    $('#plName').addEventListener('click', () => { if (P.a) { const i = S.list.findIndex(x => x.key === P.a.key); if (i >= 0) { S.sel.clear(); S.sel.add(P.a.key); S.anchor = P.a.key; paintSel(); ensureVisible(i); } } });
+  }
+
   function playAudio(c, a) {
     detachMedia(c);
     const au = new Audio(Core.fileUrl(a.path));
@@ -751,6 +863,7 @@
      (like a double-click). Let go on a folder on the left = move the files there. Esc cancels. */
   function onPointerDown(e) {
     if (e.button !== 0) return;
+    if (e.target.closest && e.target.closest('.pbtn')) return;
     const c = cardOf(e);
     if (!c) return;
     S.pd = { x: e.clientX, y: e.clientY, id: e.pointerId, card: c, active: false };
@@ -934,7 +1047,8 @@
       { label: 'New subfolder …', act: () => newFolder(dir) },
       { label: 'Add files …', act: () => addFiles(dir) },
       { sep: true },
-      { label: 'Folder settings …', hint: 'blend / fit', act: () => folderSettings(root, rel) }
+      { label: 'Folder settings …', hint: 'blend / fit', act: () => folderSettings(root, rel) },
+      { label: 'Name in After Effects …', hint: 'only in AE', act: () => renameInAe(root, rel) }
     ];
     if (rel === '') {
       const o = L.rootOpt(root), miss = L.thumbsMissing(root);
@@ -1396,8 +1510,14 @@
           srow('Size', '<select id="sRes">' + opt([['small', 'Small – fastest (192 px)'], ['medium', 'Medium (320 px)'], ['large', 'Large (480 px)']], s.thumbRes || 'medium') + '</select>', 'Size of the thumbnail images. Small is fastest and needs the least disk space; Large looks sharper with few columns. Changing it rebuilds all thumbnails in the background.') +
           srow('Parallel jobs', '<select id="sConc">' + opt([['0', 'Automatic (' + L.autoConcurrency() + ')']].concat([1, 2, 3, 4, 6, 8].map(n => [String(n), String(n)])), String(s.concurrency || 0)) + '</select>', 'How many files ffmpeg works on at the same time in “fast” mode. More = faster, but busier CPU. “Background” mode always uses one.') +
           srow('GPU decoding', '<select id="sGpu">' + opt([['auto', 'Automatic (big & long clips)'], ['on', 'Always'], ['off', 'Off (CPU only)']], s.gpuDecode || 'auto') + '</select>', 'Decodes H.264/HEVC/AV1 on the graphics card (NVIDIA/AMD/Intel). Helps most with 4K and long clips; for short HD clips the CPU is faster because the GPU has to start up for every file. Falls back to the CPU automatically.') +
-          srow('Thumbnail folder', '<input id="sCachePath" type="text" placeholder="inside each library folder (hidden)" value="' + esc(s.cachePath || '') + '"><button class="btn sm" id="sCachePick">…</button>', 'Where thumbnails, frame strips, preview videos and the AI index are stored. Empty: a hidden “' + Core.CACHE_DIR + '” folder inside each library folder (moves with the library). Or one folder of your choice, e.g. on a fast SSD.') +
-          '<div class="row"><button class="btn sm" id="sThumbAll"' + TIP('Creates all missing thumbnails now (also for folders set to “later”).') + '>Create all missing now</button><button class="btn sm" id="sCache"' + TIP('Opens the thumbnail folder of the current library folder.') + '>Open thumbnail folder</button><button class="btn sm" id="sClear"' + TIP('Deletes all thumbnails, strips and preview videos and builds them again.') + '>Rebuild all</button></div>') +
+          srow('Stored', '<select id="sCacheMode">' + opt([['central', 'In one thumbnail folder (recommended)'], ['library', 'Inside each library folder (hidden)']], s.cacheMode === 'library' ? 'library' : 'central') + '</select>',
+            'One thumbnail folder: everything in one place, with one subfolder per library folder (e.g. “030_Grunge-1a2b3c4d”) – your library folders stay clean. Inside each library folder: a hidden “' + Core.CACHE_DIR + '” folder that moves along with the library (e.g. on a shared drive). Switching moves the existing thumbnails, nothing is made twice.') +
+          '<div id="sCacheBox"' + (s.cacheMode === 'library' ? ' style="display:none"' : '') + '>' +
+          srow('Thumbnail folder', '<input id="sCachePath" type="text" placeholder="' + esc(L.defaultThumbDir()) + '" value="' + esc(s.cachePath || '') + '"><button class="btn sm" id="sCachePick">…</button><button class="btn sm" id="sCacheOpen">Open</button>',
+            'Empty = the default folder shown in grey (on your system drive, not synced). Pick e.g. a fast SSD – existing thumbnails move along.') + '</div>' +
+          '<div class="row"><button class="btn sm" id="sThumbAll"' + TIP('Creates all missing thumbnails now (also for folders set to “later”).') + '>Create all missing now</button>' +
+          '<button class="btn sm" id="sCacheClean"' + TIP('Deletes thumbnails of folders that are no longer in the library.') + '>Clean up</button>' +
+          '<button class="btn sm" id="sClear"' + TIP('Deletes all thumbnails, strips and preview videos and builds them again.') + '>Rebuild all</button></div>') +
         sgroup('ffmpeg',
           srow('ffmpeg path', '<input id="sFf" type="text" placeholder="find automatically" value="' + esc(s.ffmpeg || '') + '"><button class="btn sm" id="sFfPick">…</button><button class="btn sm" id="sFfTest">Check</button>', 'ffmpeg makes all thumbnails and previews. Empty = found automatically (PATH, WinGet, Scoop, the panel\'s own download).') +
           '<div id="sFfState">' + ffState() + '</div>' +
@@ -1415,10 +1535,15 @@
           '<p class="hint">Which folders AI search looks in: switch on ✦ AI in the search field, then click “in: …” above the results.</p>')],
       ['ae', 'After Effects',
         sgroup('Project folders',
-          srow('Structure', '<select id="sImpPreset">' + opt(IMPORT_PRESETS.concat([['*', 'Custom …']]), presetVal) + '</select>', 'Where imported files go in the After Effects project panel.') +
-          srow('Pattern', '<input id="sImpPat" type="text" value="' + esc(pat) + '" spellcheck="false">', 'Folders separated by /. Placeholders: {root} = library folder name · {folder} = its subfolders · {top} = first subfolder only · {type} = Videos / Images / Sequences / Audio · {ext} = file type (MOV, EXR …). Empty = project root.') +
+          srow('Folders in AE', '<select id="sImpMode">' + opt([['pattern', 'Automatic (by pattern)'], ['custom', 'Own structure (edit yourself)']], s.importMode === 'custom' ? 'custom' : 'pattern') + '</select>',
+            'Automatic: the folders in the project panel follow a rule (pattern) and change by themselves when your library changes. Own structure: you build the folder tree yourself – new folders, other names (only in AE, not on disk), different order.') +
+          '<div id="sImpPatBox"' + (s.importMode === 'custom' ? ' style="display:none"' : '') + '>' +
+          srow('Preset', '<select id="sImpPreset">' + opt(IMPORT_PRESETS.concat([['*', 'Custom pattern …']]), presetVal) + '</select>', 'Ready-made patterns – the field below shows the pattern it uses.') +
+          srow('Pattern', '<input id="sImpPat" type="text" value="' + esc(pat) + '" spellcheck="false">', 'Folders separated by /. Placeholders: {root} = name of the library folder · {folder} = its subfolders (several levels) · {top} = only the first subfolder · {type} = Videos / Images / Sequences / Audio · {ext} = file type (MOV, EXR …). Text without { } is a fixed folder name. Empty = project root.') +
+          '</div>' +
           '<p class="hint" id="sImpPrev"></p>' +
-          '<div class="row"><button class="btn sm" id="sOrganize"' + TIP('Moves everything that was already imported from your library into this structure (one undo step). Empty folders left behind are removed.') + '>Sort imported items now</button></div>') +
+          '<div class="row"><button class="btn sm" id="sStruct"' + TIP('Shows the folder tree for the project panel: create folders, rename them (only in AE), drag them to rearrange. Saving switches to “own structure”.') + '>Edit structure …</button>' +
+          '<button class="btn sm" id="sOrganize"' + TIP('Moves everything that was already imported from your library into the current structure (one undo step). Empty folders left behind are removed.') + '>Sort imported items now</button></div>') +
         sgroup('Adding layers',
           schk('sAbove', s.aboveSelection, 'Add above the selected layer', 'New layers go directly above the selected layer instead of on top of the comp.') +
           schk('sPlay', s.atPlayhead, 'Start at the playhead', 'New layers start at the current time instead of at 0.') +
@@ -1498,22 +1623,20 @@
       });
 
       // thumbnails
-      const setCache = async p => {
+      const setCache = async (mode, p) => {
         p = String(p || '').trim();
-        if (p === (s.cachePath || '')) return;
+        if (mode === (s.cacheMode === 'library' ? 'library' : 'central') && p === (s.cachePath || '')) return;
         closeModal(true);
-        toast(p ? 'Thumbnails now go to ' + p : 'Thumbnails now go into each library folder');
-        await L.setCachePath(p);
+        toast('Moving thumbnails …');
+        const r = await L.setCacheLocation(mode, p);
+        toast(mode === 'library' ? 'Thumbnails are now inside each library folder' : 'Thumbnails are now in ' + r.base + (r.moved ? ' (' + plural(r.moved, 'folder') + ' moved)' : ''));
       };
-      $('#sCachePath', md).addEventListener('change', e => setCache(e.target.value));
-      $('#sCachePick', md).addEventListener('click', async () => { const p = await pickFolderInline('Choose a thumbnail folder'); if (p) setCache(p); });
+      $('#sCacheMode', md).addEventListener('change', e => setCache(e.target.value, s.cachePath));
+      $('#sCachePath', md).addEventListener('change', e => setCache('central', e.target.value));
+      $('#sCachePick', md).addEventListener('click', async () => { const p = await pickFolderInline('Choose a thumbnail folder'); if (p) setCache('central', p); });
+      $('#sCacheOpen', md).addEventListener('click', () => L.openThumbFolder());
+      $('#sCacheClean', md).addEventListener('click', () => { const r = L.cleanThumbFolder(); toast(r.n ? plural(r.n, 'old thumbnail folder') + ' deleted (' + fmtBytes(r.bytes) + ')' : 'Nothing to clean up'); });
       $('#sThumbAll', md).addEventListener('click', () => { L.startThumbs(null, 'fast'); toast('Creating ' + L.progress().thumbsLeft + ' thumbnails'); refreshRoots(); });
-      $('#sCache', md).addEventListener('click', () => {
-        const v = S.view;
-        const root = (v.kind === 'folder' && v.rootPath) || (L.roots.find(r => !r.error) || {}).path;
-        if (!root) { toast('Add a library folder first.', true); return; }
-        L.openFolder(L.cacheFor(root).dir);
-      });
       $('#sClear', md).addEventListener('click', async () => { closeModal(true); toast('Rebuilding all thumbnails …'); await L.clearCache(); });
       const testFf = async () => {
         s.ffmpeg = $('#sFf', md).value.trim();
@@ -1548,12 +1671,18 @@
 
       // After Effects: project structure
       const impPrev = () => {
-        const v = $('#sImpPat', md).value;
-        const segs = sample ? importSegs(sample, v) : String(v).split('/').filter(Boolean);
+        const segs = sample ? segsFor(sample).map(x => x.n) : [];
         $('#sImpPrev', md).innerHTML = sample
           ? 'Example: <span class="mono">' + esc(sample.file) + '</span> → <b>' + (segs.length ? esc(segs.join(' › ')) : 'project root') + '</b>'
           : '';
       };
+      $('#sImpMode', md).addEventListener('change', e => {
+        if (e.target.value === 'custom' && !(s.aeTree && s.aeTree.nodes && s.aeTree.nodes.length)) { closeModal(true); openStructure(); return; }
+        s.importMode = e.target.value; L.saveSettings();
+        $('#sImpPatBox', md).style.display = e.target.value === 'custom' ? 'none' : '';
+        impPrev();
+      });
+      $('#sStruct', md).addEventListener('click', () => { closeModal(true); openStructure(); });
       impPrev();
       $('#sImpPreset', md).addEventListener('change', e => {
         if (e.target.value === '*') { $('#sImpPat', md).focus(); return; }
@@ -1588,6 +1717,305 @@
     }
   }
 
+  /* ================= Project structure in After Effects =================
+     Automatic: a pattern ({root}/{folder} …). Own structure: a tree of AE folders the user arranges –
+     folders can be created, renamed (only in AE, never on disk), moved and deleted. Every folder the panel
+     makes in AE is tagged with an id in its comment, so renaming/moving it in AE itself is kept too. */
+  function hid(str) {
+    let h = 5381;
+    for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+    return h.toString(36);
+  }
+  const fkey = (root, rel) => Core.normKey(root) + '|' + (rel || '');
+  const patId = names => 'p' + hid(names.join('/').toLowerCase());
+  function patternNames(a, pattern, noType) {
+    let pat = String(pattern === undefined ? (L.settings.importPattern || '') : pattern).trim();
+    if (noType) pat = pat.replace(/\{(type|ext)\}/g, '');
+    return importSegs(a, pat);
+  }
+  const IXC = new WeakMap();
+  function aeTree() {
+    const t = L.settings.aeTree;
+    return t && Array.isArray(t.nodes) ? t : { nodes: [], n: 0 };
+  }
+  function treeIndex(t) {
+    const byId = new Map(), bySrc = new Map();
+    t.nodes.forEach(n => { byId.set(n.id, n); (n.srcs || []).forEach(k => bySrc.set(k, n)); });
+    return { byId, bySrc };
+  }
+  function nodeChain(t, ix, n) {
+    const out = [];
+    const seen = new Set();
+    while (n && !seen.has(n.id)) { seen.add(n.id); out.unshift({ n: n.name, id: n.id }); n = n.parent ? ix.byId.get(n.parent) : null; }
+    return out;
+  }
+  // AE folders for an asset: [{ n: name, id: tag }]
+  function segsFor(a) {
+    if (L.settings.importMode === 'custom') {
+      const t = aeTree();
+      let ix = IXC.get(t);
+      if (!ix) { ix = treeIndex(t); IXC.set(t, ix); }
+      let rel = a.folder || '';
+      const rest = [];
+      for (;;) {
+        const nd = ix.bySrc.get(fkey(a.root, rel));
+        if (nd) {
+          const segs = nodeChain(t, ix, nd);
+          if (!nd.flat) { let acc = nd.id; rest.reverse().forEach(nm => { acc += '/' + nm.toLowerCase(); segs.push({ n: nm, id: 'a' + hid(acc) }); }); }
+          return segs;
+        }
+        if (!rel) break;
+        const i = rel.lastIndexOf('/');
+        rest.push(rel.slice(i + 1));
+        rel = i >= 0 ? rel.slice(0, i) : '';
+      }
+    }
+    const names = patternNames(a);
+    return names.map((n, i) => ({ n, id: patId(names.slice(0, i + 1)) }));
+  }
+  function eachFolder(fn) {
+    L.roots.forEach(r => {
+      if (!r.tree) return;
+      (function walk(n, parentRel) { fn(r, n, parentRel); n.children.forEach(c => walk(c, n.rel)); })(r.tree, null);
+    });
+  }
+  // the pattern turned into an editable tree (ids = the pattern's ids, so folders already in AE are found again)
+  function treeFromPattern(pattern, base) {
+    const t = base ? JSON.parse(JSON.stringify(base)) : { nodes: [], n: 0 };
+    const ix = treeIndex(t);
+    const nodeFor = names => {
+      let parent = '', node = null;
+      for (let i = 0; i < names.length; i++) {
+        const id = patId(names.slice(0, i + 1));
+        node = ix.byId.get(id);
+        if (!node) { node = { id, name: names[i], parent, srcs: [] }; t.nodes.push(node); ix.byId.set(id, node); }
+        parent = id;
+      }
+      return node;
+    };
+    eachFolder((r, n, parentRel) => {
+      const k = fkey(r.path, n.rel);
+      if (ix.bySrc.has(k)) return;
+      const names = patternNames({ root: r.path, folder: n.rel, type: 'video', ext: 'mov' }, pattern, true);
+      const pnames = parentRel === null ? null : patternNames({ root: r.path, folder: parentRel, type: 'video', ext: 'mov' }, pattern, true);
+      if (!names.length) return;
+      if (pnames && pnames.join('/') === names.join('/')) {
+        const pn = ix.bySrc.get(fkey(r.path, parentRel));
+        if (pn) pn.flat = true;
+        return;
+      }
+      const nd = nodeFor(names);
+      nd.srcs = (nd.srcs || []).concat([k]);
+      ix.bySrc.set(k, nd);
+    });
+    return t;
+  }
+  // library folders that came later: add them where segsFor would put them
+  function syncTree(t) {
+    if (!t.nodes.length) return treeFromPattern(L.settings.importPattern || '', null);
+    const ix = treeIndex(t);
+    eachFolder((r, n, parentRel) => {
+      const k = fkey(r.path, n.rel);
+      if (ix.bySrc.has(k)) return;
+      if (parentRel === null) { // a whole new library folder: from the pattern
+        const add = treeFromPattern(L.settings.importPattern || '', t);
+        t.nodes = add.nodes;
+        Object.assign(ix, treeIndex(t));
+        return;
+      }
+      const pn = ix.bySrc.get(fkey(r.path, parentRel));
+      if (!pn || pn.flat) return;
+      const id = 'a' + hid(pn.id + '/' + n.name.toLowerCase());
+      let nd = ix.byId.get(id);
+      if (!nd) { nd = { id, name: n.name, parent: pn.id, srcs: [] }; t.nodes.push(nd); ix.byId.set(id, nd); }
+      nd.srcs.push(k);
+      ix.bySrc.set(k, nd);
+    });
+    return t;
+  }
+  function saveTree(t) {
+    const clean = { n: t.n || 0, nodes: t.nodes.map(n => { const o = { id: n.id, name: n.name, parent: n.parent || '' }; if (n.srcs && n.srcs.length) o.srcs = n.srcs; if (n.flat) o.flat = true; return o; }) };
+    L.settings.aeTree = clean;
+    L.settings.importMode = 'custom';
+    L.saveSettings();
+  }
+  async function aeNames(t) {
+    // names changed in After Effects itself win (only in AE)
+    if (!CEP.available) return 0;
+    const r = await jsx('tfLib_tagged');
+    if (!r || !r.ok) return 0;
+    const m = new Map((r.items || []).map(x => [x.id, x.name]));
+    let n = 0;
+    t.nodes.forEach(nd => { const nm = m.get(nd.id); if (nm && nm !== nd.name) { nd.name = nm; n++; } });
+    return n;
+  }
+  const srcLabel = k => {
+    const i = k.indexOf('|'), rk = k.slice(0, i), rel = k.slice(i + 1);
+    const r = L.roots.find(x => Core.normKey(x.path) === rk);
+    return (r ? r.name : '?') + (rel ? '/' + rel : '');
+  };
+
+  // right-click a library folder › "Name in After Effects …"
+  async function renameInAe(root, rel) {
+    let t = JSON.parse(JSON.stringify(L.settings.importMode === 'custom' ? aeTree() : treeFromPattern(L.settings.importPattern || '', null)));
+    t = syncTree(t);
+    await aeNames(t);
+    const ix = treeIndex(t);
+    const nd = ix.bySrc.get(fkey(root, rel));
+    if (!nd) { toast('This folder has no own folder in the project structure (Settings › After Effects).', true); return; }
+    const nm = await askText('Name in After Effects', 'Folder “' + srcLabel(fkey(root, rel)) + '” is called in the project panel', nd.name);
+    if (!nm || nm === nd.name) return;
+    nd.name = nm;
+    const wasPattern = L.settings.importMode !== 'custom';
+    saveTree(t);
+    if (CEP.available) {
+      const r = await jsx('tfLib_organize', { items: [], apply: true, rename: [{ id: nd.id, name: nm }] });
+      if (r && r.ok && r.renamed) { toast('Renamed in After Effects – the folder on disk keeps its name'); return; }
+    }
+    toast('Saved – new imports go into “' + nm + '”' + (wasPattern ? ' (project structure is now “own structure”)' : ''));
+  }
+
+  async function openStructure() {
+    const fromPattern = L.settings.importMode !== 'custom';
+    let t = JSON.parse(JSON.stringify(fromPattern ? treeFromPattern(L.settings.importPattern || '', null) : aeTree()));
+    t = syncTree(t);
+    const synced = await aeNames(t);
+    let sel = null, edit = null;
+    const kids = pid => t.nodes.filter(n => (n.parent || '') === pid).sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true }));
+    const collapsed = new Set();
+    const rowsHtml = () => {
+      let h = '';
+      const walk = (pid, d) => kids(pid).forEach(n => {
+        const ch = kids(n.id).length;
+        const src = (n.srcs || []).map(srcLabel);
+        h += '<div class="sn' + (n.id === sel ? ' on' : '') + '" data-id="' + esc(n.id) + '" style="padding-left:' + (6 + d * 16) + 'px">' +
+          '<span class="tw' + (ch && !collapsed.has(n.id) ? ' open' : '') + '">' + (ch ? '▶' : '') + '</span>' +
+          '<span class="fi">▤</span>' +
+          (edit === n.id ? '<input class="snIn" value="' + esc(n.name) + '">' : '<span class="snm">' + esc(n.name) + '</span>') +
+          (src.length ? '<span class="src" title="' + esc(src.join('\n')) + '">← ' + esc(src[0]) + (src.length > 1 ? ' +' + (src.length - 1) : '') + '</span>' : '<span class="src own">own folder</span>') +
+          (n.flat ? '<span class="src">· subfolders flat</span>' : '') + '</div>';
+        if (!collapsed.has(n.id)) walk(n.id, d + 1);
+      });
+      walk('', 0);
+      return h || '<p class="hint">No folders – everything goes into the project root.</p>';
+    };
+    const selNode = () => t.nodes.find(n => n.id === sel);
+    const optsHtml = () => {
+      const n = selNode();
+      if (!n) return '<span class="hint">Select a folder.</span>';
+      return '<label class="schk"' + TIP('On: files from subfolders of its library folder go directly into this folder. Off: their subfolders are made below it.') + '><input type="checkbox" id="stFlat"' + (n.flat ? ' checked' : '') + '><span>Files of subfolders directly in here</span></label>';
+    };
+    const body =
+      '<p class="hint">How your library looks in the After Effects project panel. Names here are <b>only for After Effects</b> – the folders on disk stay as they are. Drag folders to move them, double-click to rename.' +
+      (fromPattern ? ' Starting from your current pattern.' : '') + (synced ? ' ' + plural(synced, 'name') + ' taken over from After Effects.' : '') + '</p>' +
+      '<div class="row"><button class="btn sm" id="stNew">+ New folder</button><button class="btn sm" id="stRen">Rename</button><button class="btn sm" id="stDel">Delete</button>' +
+      '<span class="sp"></span><select id="stReset" title="Start again from a preset">' + opt([['', 'Start again from …']].concat(IMPORT_PRESETS.filter(p => p[0] && !/\{type\}/.test(p[0])))) + '</select></div>' +
+      '<div class="ste" id="stTree">' + rowsHtml() + '</div>' +
+      '<div id="stOpts" class="row">' + optsHtml() + '</div>';
+    const ok = await openModal('Project structure in After Effects', body, [
+      { label: 'Cancel', value: false },
+      { label: 'Save', pri: true, value: true }
+    ], md => {
+      md.querySelector('.dlg').classList.add('wide');
+      const tree = $('#stTree', md);
+      const redraw = () => { tree.innerHTML = rowsHtml(); $('#stOpts', md).innerHTML = optsHtml(); const i = $('.snIn', md); if (i) { i.focus(); i.select(); } };
+      const commitEdit = () => {
+        const i = $('.snIn', md);
+        if (!i) return;
+        const v = i.value.trim().replace(/[\\/]/g, '-');
+        const n = t.nodes.find(x => x.id === edit);
+        if (n && v) n.name = v;
+        edit = null;
+        redraw();
+      };
+      tree.addEventListener('click', e => {
+        if (e.target.closest('.snIn')) return;
+        const r = e.target.closest('.sn');
+        if (edit) commitEdit();
+        const mark = () => { $$('.sn', tree).forEach(x => x.classList.toggle('on', x.dataset.id === sel)); $('#stOpts', md).innerHTML = optsHtml(); };
+        if (!r) { sel = null; mark(); return; }
+        sel = r.dataset.id;
+        if (e.target.closest('.tw') && e.target.textContent) { const id = r.dataset.id; if (collapsed.has(id)) collapsed.delete(id); else collapsed.add(id); redraw(); return; }
+        mark(); // no redraw here, or the double-click would land on a replaced row
+      });
+      tree.addEventListener('dblclick', e => { const r = e.target.closest('.sn'); if (r && !e.target.closest('.tw')) { sel = edit = r.dataset.id; redraw(); } });
+      tree.addEventListener('keydown', e => {
+        if (!e.target.classList.contains('snIn')) return;
+        if (e.key === 'Enter') { e.preventDefault(); commitEdit(); }
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); edit = null; redraw(); }
+      });
+      tree.addEventListener('focusout', e => { if (e.target.classList.contains('snIn')) setTimeout(commitEdit, 0); });
+      $('#stNew', md).addEventListener('click', () => {
+        t.n = (t.n || 0) + 1;
+        const id = 'u' + Date.now().toString(36) + t.n;
+        t.nodes.push({ id, name: 'New folder', parent: sel || '', srcs: [] });
+        if (sel) collapsed.delete(sel);
+        sel = edit = id;
+        redraw();
+      });
+      $('#stRen', md).addEventListener('click', () => { if (sel) { edit = sel; redraw(); } });
+      $('#stDel', md).addEventListener('click', () => {
+        const n = selNode();
+        if (!n) return;
+        // children move up, library folders of this one go where their parent folder goes
+        t.nodes.forEach(x => { if (x.parent === n.id) x.parent = n.parent || ''; });
+        t.nodes = t.nodes.filter(x => x !== n);
+        sel = null;
+        redraw();
+      });
+      $('#stReset', md).addEventListener('change', e => {
+        if (!e.target.value) return;
+        t = treeFromPattern(e.target.value, null);
+        e.target.value = '';
+        sel = null;
+        redraw();
+      });
+      $('#stOpts', md).addEventListener('change', e => { if (e.target.id === 'stFlat') { const n = selNode(); if (n) n.flat = e.target.checked; redraw(); } });
+      // drag a folder onto another one (or onto the empty area = project root)
+      let dr = null;
+      tree.addEventListener('mousedown', e => {
+        const r = e.target.closest('.sn');
+        if (!r || e.button !== 0 || e.target.closest('.snIn') || e.target.closest('.tw')) return;
+        dr = { id: r.dataset.id, x: e.clientX, y: e.clientY, on: false };
+      });
+      const over = e => {
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        return el && el.closest ? el.closest('#stTree .sn') : null;
+      };
+      md.addEventListener('mousemove', e => {
+        if (!dr) return;
+        if (!dr.on && Math.abs(e.clientX - dr.x) + Math.abs(e.clientY - dr.y) < 5) return;
+        dr.on = true;
+        tree.classList.add('dragging');
+        $$('.sn.drop', tree).forEach(x => x.classList.remove('drop'));
+        const r = over(e);
+        if (r && r.dataset.id !== dr.id) r.classList.add('drop');
+        tree.classList.toggle('droproot', !r && !!e.target.closest('#stTree'));
+      });
+      md.addEventListener('mouseup', e => {
+        if (!dr) return;
+        const d = dr; dr = null;
+        tree.classList.remove('dragging', 'droproot');
+        if (!d.on) return;
+        const r = over(e);
+        const target = r ? r.dataset.id : (e.target.closest('#stTree') ? '' : null);
+        if (target === null || target === d.id) { redraw(); return; }
+        // no folder into its own subfolder
+        for (let p = target; p; p = (t.nodes.find(x => x.id === p) || {}).parent) if (p === d.id) { redraw(); return; }
+        const n = t.nodes.find(x => x.id === d.id);
+        n.parent = target;
+        collapsed.delete(target);
+        sel = n.id;
+        redraw();
+      });
+    });
+    hideTip();
+    if (!ok) return;
+    saveTree(t);
+    toast('Project structure saved');
+    if (CEP.available) organizeProject(true);
+  }
+
   // sort everything imported from the library into the project structure
   async function organizeProject() {
     if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
@@ -1596,10 +2024,10 @@
     const items = [];
     for (const it of r.items) {
       const a = L.get(Core.normKey(it.path));
-      if (a) items.push({ id: it.id, segs: importSegs(a) });
+      if (a) items.push({ id: it.id, segs: segsFor(a) });
     }
     if (!items.length) { toast('Nothing from the library is in this project yet.'); return; }
-    const res = await jsx('tfLib_organize', { items });
+    const res = await jsx('tfLib_organize', { items, apply: L.settings.importMode === 'custom' });
     if (!res || !res.ok) { toast('Error: ' + ((res && res.error) || 'unknown'), true); return; }
     toast(res.moved ? plural(res.moved, 'item') + ' sorted' + (res.removed ? ' · ' + plural(res.removed, 'empty folder') + ' removed' : '') : 'Everything is already in place');
   }
@@ -1883,6 +2311,13 @@
     if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); S.list.forEach(a => S.sel.add(a.key)); paintSel(); status(); return; }
     if (e.key === 'Enter') { e.preventDefault(); const l = selected(); if (l.length) insert(l, l.length === 1 && l[0].type === 'project' ? 'import' : 'insert'); return; }
     if (e.key.toLowerCase() === 'f' && !mod) { const l = selected(); if (l.length) toggleFav(l); return; }
+    if (e.key === ' ') {
+      e.preventDefault();
+      const a = S.anchor ? L.get(S.anchor) : null;
+      if (a && canSound(a) && !(P.a && P.a.key === a.key)) playSound(a);
+      else if (P.a) playSound(P.a);
+      return;
+    }
     if (e.key === 'ArrowRight') { e.preventDefault(); moveSel(1); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); moveSel(-1); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); moveSel(gridCols()); }
@@ -1910,5 +2345,5 @@
   }
 
   // for tests
-  window.__tfrog = { S, get L() { return L; }, render, insert };
+  window.__tfrog = { S, get L() { return L; }, render, insert, segsFor };
 })();

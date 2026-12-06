@@ -10,6 +10,6 @@ if exist "%DST%" (
 )
 echo.
 echo Settings are still in %APPDATA%\tfrog\library (you can delete that folder).
-echo Thumbnail caches are hidden ".tfrog_library" folders inside your library folders.
+echo Thumbnails are in %LOCALAPPDATA%\tfrog\Library\Thumbnails (you can delete that folder).
 echo.
 pause
