@@ -1,0 +1,76 @@
+{
+  "version": "1.1.0",
+  "notes": "Drag & drop into AE works (let go outside the panel), English UI, updates from GitHub",
+  "files": [
+    {
+      "path": ".debug",
+      "sha256": "d32caada153d2b2badb7861eb864c7e6e82b60299dfb3918b7eebf9b2f64444c",
+      "size": 199
+    },
+    {
+      "path": "index.html",
+      "sha256": "c2a7e822a6ea08e7accb39ae7506cd37c10d54b75ae4149e677878a56790898c",
+      "size": 2608
+    },
+    {
+      "path": "CSXS/manifest.xml",
+      "sha256": "e0dc74e822e8d786889f989655e105af6896a25b4961a51b3fb6dc3c1daa6161",
+      "size": 1861
+    },
+    {
+      "path": "css/style.css",
+      "sha256": "4c770d4028c229d55656a51ed2bf89db4b979abea9e676c2601881d53ce445d7",
+      "size": 13020
+    },
+    {
+      "path": "fonts/OFL-JetBrainsMono.txt",
+      "sha256": "403581b69dac5cff4079205e01c6b467e56af449ecbd7247693ddb1baafa005b",
+      "size": 4524
+    },
+    {
+      "path": "fonts/OFL-SpaceGrotesk.txt",
+      "sha256": "18a4de52385f6b988782639d5d0cc1326e5a8c2de9a7f01d7b20d9aedcc60943",
+      "size": 4401
+    },
+    {
+      "path": "fonts/jetbrains-mono-latin-400-normal.woff2",
+      "sha256": "14425ba9c695763c1547f48a206b7aa60350a33ae23de09f0407877f3fcd89eb",
+      "size": 21168
+    },
+    {
+      "path": "fonts/space-grotesk-latin-400-normal.woff2",
+      "sha256": "65fd17fcbd2e2f522940b5f67ead3d23329e02891aa5495e74d11a499c0b0673",
+      "size": 13388
+    },
+    {
+      "path": "fonts/space-grotesk-latin-500-normal.woff2",
+      "sha256": "1b1a8131d9edf975d9decee81e2f2bf504812f7a4f498e5500f28a613e22e64c",
+      "size": 13312
+    },
+    {
+      "path": "fonts/space-grotesk-latin-700-normal.woff2",
+      "sha256": "35f8aec56cfd5cbfdb03cc68733a54a0b05bb3617ffcd5fd332badc0b045ca55",
+      "size": 12840
+    },
+    {
+      "path": "js/app.js",
+      "sha256": "2ccd8dca4555a3d6cd6b4fd113fe15e0a88e6d738ae5475ea66a7e4d4ada2485",
+      "size": 54418
+    },
+    {
+      "path": "js/cep.js",
+      "sha256": "332a3a0a7aa7732cfc793224b7ffe27a8e0542a8eedba75d2b3e4713f8b47843",
+      "size": 1062
+    },
+    {
+      "path": "js/core.js",
+      "sha256": "33297ee8d06c68d23eefc487691235b0ec136170b6291b6df84c8692b1acb416",
+      "size": 44969
+    },
+    {
+      "path": "jsx/host.jsx",
+      "sha256": "cee88ac278bc04d45d72f250dd3a524332efdaf441b58f2ed85fc820bc50e8e2",
+      "size": 12772
+    }
+  ]
+}
