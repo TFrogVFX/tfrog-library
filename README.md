@@ -1,0 +1,134 @@
+# tfrog Library – asset browser for After Effects
+
+A panel for After Effects that turns a folder structure into a browsable library: overlays, images, green screens, image sequences, audio, AEP projects and FFX presets – with thumbnails, hover video previews (alpha shown on a checkerboard), search and favorites. Double-click or drag an asset into After Effects to add it to the active comp.
+
+## Install (Windows)
+
+**One line (recommended):** press Start, type `PowerShell`, press Enter, paste this and press Enter:
+
+```powershell
+irm https://raw.githubusercontent.com/TFrogVFX/tfrog-library/main/install.ps1 | iex
+```
+
+It loads the newest version from this repository, checks every file and installs the panel for your Windows user.
+
+**Or by hand:** *Code → Download ZIP*, unpack it, double-click `install.bat`.
+
+Then start After Effects → **Window › Extensions › tfrog Library** → **Choose library folder**.
+
+**ffmpeg** is needed for thumbnails of MOV/MP4/EXR/TIF/PSD and for the hover previews. The panel looks for it in the PATH, WinGet, Scoop, Chocolatey and `C:\ffmpeg\bin`; otherwise set the path under ⚙ › *ffmpeg path*.
+
+## Updates
+
+The panel checks this repository when it opens (at most every 3 hours). A newer version shows up as **⬆ Update x.y.z** at the bottom right – click it, *Install update*, done. The panel reloads itself. Only if the manifest changed it asks you to restart After Effects. Manual check: ⚙ › *Check for updates*.
+
+Library folders, favorites and settings are kept. Re-running the one-line installer or `install.bat` also updates.
+
+## Building your library
+
+Folders become categories:
+
+```
+Library/
+├─ Overlays/
+│  ├─ _tfrog.json             ← optional: {"blendMode": "screen"}
+│  ├─ LightLeaks/
+│  │  ├─ leak_01.mov
+│  │  └─ leak_01.preview.webm ← optional: your own hover preview
+│  └─ Dust/
+├─ Greenscreen/
+│  ├─ actor_wave.mp4
+│  └─ Explosion_A/            ← a folder holding only one image sequence = ONE asset
+│     ├─ explosion_0001.png
+│     └─ …
+├─ Textures/
+└─ Presets/
+   └─ glow.ffx
+```
+
+Adding things:
+- **Drop files or folders from Explorer onto the panel** – they're copied into the current folder (or onto the folder you drop them on in the left bar).
+- **+** › *Add files* / *New folder*
+- **Drag assets onto a folder on the left** to move them (sidecar previews and sequences move along).
+- New files in the library folders are picked up automatically (folder watching), F5 rescans.
+
+### Folder settings (`_tfrog.json`)
+Right-click a folder › **Folder settings**. They apply to the folder and all subfolders:
+
+| Key         | Values                                                                 |
+|-------------|------------------------------------------------------------------------|
+| `blendMode` | `screen`, `add`, `multiply`, `overlay`, `soft_light`, `lighten`, …     |
+| `fit`       | `none`, `contain`, `cover`, `width`, `height`                          |
+| `color`     | e.g. `"#c4f240"` – colored dot in the folder bar                       |
+| `sequences` | `true` = always detect image sequences, `false` = never                |
+
+### Image sequences
+Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 8 frames, 3 digits from 24 frames. Numbered single textures like `Grunge_01.jpg` stay single. Force it per folder with `sequences`.
+
+### Own previews
+`<name>.preview.jpg|png|webp|gif` next to an asset replaces its thumbnail, `<name>.preview.webm|mp4` its hover preview. Inside a sequence folder `preview.png` / `_preview.png` works too.
+
+## Using it
+
+| Action                                   | Result                                                                                  |
+|------------------------------------------|-----------------------------------------------------------------------------------------|
+| **Double-click** / **Enter**             | Adds the asset to the active comp – at the playhead, above the selected layer, with the folder's blend/fit |
+| **Drag** out of the panel into AE        | Same as double-click, as soon as you let go outside the panel                          |
+| Right-click                              | Add with Screen/Add/Multiply/…, replace selected layers, import only, favorite, show in Explorer |
+| Hover                                    | Video / sequence preview                                                                |
+| `Ctrl+F` or `/`                          | Search (names and folders)                                                              |
+| Arrows, `Ctrl+A`, `Shift`/`Ctrl`-click   | Selection                                                                               |
+| `F`                                      | Toggle favorite                                                                         |
+| `F5`                                     | Rescan                                                                                  |
+| FFX preset: double-click or drag into AE | Applied to the selected layers                                                          |
+
+Imports go into the project folder **"tfrog Library"**, with the library's folder structure rebuilt inside. Files that are already in the project are reused, not imported again. All of this can be changed under ⚙ › *Adding to After Effects*.
+
+> **Why drag works this way:** After Effects doesn't accept file drops from extension panels (Premiere does). So the panel watches where you let go: outside the panel means "add to the active comp". The cursor may show a 🚫 over After Effects – letting go still works. Assets always go into the active comp, not to the exact spot under the mouse.
+
+## Where things are
+
+- Panel: `%APPDATA%\Adobe\CEP\extensions\tfrog.library`
+- Settings & favorites: `%APPDATA%\tfrog\library\settings.json`
+- Thumbnail/preview cache: hidden `.tfrog_library` folder inside each library folder (travels with the library; if the folder is read-only the cache goes to `%APPDATA%\tfrog\library\cache`)
+
+## Troubleshooting
+
+- **Panel missing in Window › Extensions:** run the installer again, restart After Effects completely.
+- **"Node.js is not enabled":** broken install – run the installer again.
+- **Nothing happens when dropping:** After Effects needs an active comp (click into the timeline once). Running AE as administrator blocks drag & drop between windows.
+- **Debugging:** with the panel open, open `http://localhost:8099` in Chrome.
+- **Uninstall:** `uninstall.bat`.
+
+## Development
+
+```
+tfrog.library/          the CEP extension (this folder is what gets installed)
+  CSXS/manifest.xml     version lives here (ExtensionBundleVersion)
+  index.html, css/, fonts/
+  js/core.js            Node side: scan, cache, ffmpeg, settings, file ops, updater
+  js/app.js             panel UI
+  jsx/host.jsx          ExtendScript: import / insert / replace / presets
+version.json            version + sha256 of every panel file – read by the updater
+tools/release.py        bumps the version and writes version.json
+install.ps1 / .bat      installers
+```
+
+Releasing a new version:
+
+```
+python tools/release.py 1.2.0 "What changed"
+git add -A
+git commit -m "v1.2.0"
+git push
+```
+
+Run `release.py` **after** the last change – the updater checks every file against its sha256 and refuses mismatches. Installed panels only update to a higher version number.
+
+For live development, link the repo instead of copying it (the in-panel updater is switched off for linked installs – use `git pull`):
+
+```
+mklink /J "%APPDATA%\Adobe\CEP\extensions\tfrog.library" "C:\path\to\tfrog-library\tfrog.library"
+```
+
+Fonts: Space Grotesk and JetBrains Mono (SIL Open Font License, see `tfrog.library/fonts`).

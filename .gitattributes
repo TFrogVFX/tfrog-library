@@ -1,0 +1,5 @@
+# The panel files are checked byte-for-byte against the sha256 in version.json -> never convert them.
+tfrog.library/** -text
+# Batch files need CRLF on Windows.
+*.bat text eol=crlf
+*.ps1 text eol=crlf

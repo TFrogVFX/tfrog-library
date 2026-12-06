@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>tfrog Library</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header id="top">
+  <button class="ib" id="btnSide" title="Show/hide folders">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
+  </button>
+  <div class="search">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
+    <input id="q" type="text" placeholder="Search …" spellcheck="false" autocomplete="off">
+    <button class="x" id="qx" title="Clear search">×</button>
+  </div>
+  <input type="range" id="size" min="80" max="320" step="10" title="Preview size">
+  <button class="ib" id="btnAdd" title="Add">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10"/></svg>
+  </button>
+  <button class="ib" id="btnRefresh" title="Rescan (F5)">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/></svg>
+  </button>
+  <button class="ib" id="btnSettings" title="Settings">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>
+  </button>
+</header>
+
+<nav id="chips">
+  <button data-t="all" class="on">All</button>
+  <button data-t="video">Video</button>
+  <button data-t="image">Image</button>
+  <button data-t="sequence">Sequence</button>
+  <button data-t="audio">Audio</button>
+  <button data-t="other">AEP/FFX</button>
+  <span class="sp"></span>
+  <label class="tg" title="Also show assets from subfolders"><input type="checkbox" id="rec"> Subfolders</label>
+</nav>
+
+<main id="main">
+  <aside id="side"><div id="tree"></div></aside>
+  <div id="resizer" title="Drag: width · double-click: hide"></div>
+  <section id="gridwrap">
+    <div id="crumb"></div>
+    <div id="grid"></div>
+    <div id="empty"></div>
+    <div id="dropzone"><div><span>Drop files here</span><b id="dzTarget"></b></div></div>
+  </section>
+</main>
+
+<footer id="status"><span id="stLeft"></span><span id="stRight"></span></footer>
+
+<div id="menu" class="menu"></div>
+<div id="modal" class="modal"></div>
+<div id="toast"></div>
+
+<script src="js/cep.js"></script>
+<script src="js/core.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
