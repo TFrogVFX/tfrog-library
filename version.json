@@ -1,6 +1,6 @@
 {
-  "version": "1.1.1",
-  "notes": "Fix drag & drop error (tfLib_dropped), ffmpeg download, better thumbnails",
+  "version": "1.1.2",
+  "notes": "Fix: assets are added to the timeline again (AVItem error)",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "f7b88f6791dc8ebac26c7be5cfbe89cf2666055e047e38b4686656db1b681b71",
+      "sha256": "8aaf3c6ca95313efa8a516e6ef9ca568826c9f5f4779ea61aa85bb680bafdd6f",
       "size": 1861
     },
     {
@@ -69,8 +69,8 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "a78964b5a044281868c20540853b42cbed69807823e6283cc476096143edc72d",
-      "size": 12796
+      "sha256": "4043f1534f594592a666e6a7c0c8d3ac0d8dee64ccbf30f1840a5fbb4fb2f0e6",
+      "size": 12837
     }
   ]
 }

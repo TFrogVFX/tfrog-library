@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.2
+- Fix: dropped/double-clicked assets were imported but not added to the timeline ("AVItem is undefined" – After Effects doesn't expose that class to scripts).
+
 ## 1.1.1
 - Fix: drag & drop showed "ExtendScript error (tfLib_dropped)" – the host script used `native`, a reserved word in ExtendScript, so it didn't load.
 - ffmpeg download: if no ffmpeg is found, the panel offers to download it (BtbN static build, checksum-verified).
