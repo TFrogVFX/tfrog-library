@@ -1,6 +1,6 @@
 {
-  "version": "1.1.2",
-  "notes": "Fix: assets are added to the timeline again (AVItem error)",
+  "version": "1.2.0",
+  "notes": "Real drag & drop on Windows: After Effects places the layer where you drop it (between layers, at the time under the mouse)",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "8aaf3c6ca95313efa8a516e6ef9ca568826c9f5f4779ea61aa85bb680bafdd6f",
+      "sha256": "aa21bfcc0f55bc6ea3f57a75d7f82dc54b3731694b9e06fd0d34c6a4f32ba8e0",
       "size": 1861
     },
     {
@@ -53,9 +53,14 @@
       "size": 12840
     },
     {
+      "path": "helper/dragdrop.ps1",
+      "sha256": "18593aefa3e5c92bf1d136699b26fc81995e11bc93519b3098868330cc296f69",
+      "size": 7968
+    },
+    {
       "path": "js/app.js",
-      "sha256": "f002dee8f74eafae0ca4d5c88820373e94b403ff84b0929659925fe5fca4bd74",
-      "size": 58781
+      "sha256": "3e5e15c51c2905c09f2bedfa526621a1975f33450e2a52cb2f87c58e3717bec8",
+      "size": 62381
     },
     {
       "path": "js/cep.js",
@@ -64,13 +69,13 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "498a3d76a769680715e8f9c1a072e1864bd1e781c3c3c8cdf4abc2a0926be9cb",
-      "size": 49993
+      "sha256": "ee80f350896c23248bca9914a2d09329d89bffb555f8246c63c0138ff8d319c2",
+      "size": 53122
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "4043f1534f594592a666e6a7c0c8d3ac0d8dee64ccbf30f1840a5fbb4fb2f0e6",
-      "size": 12837
+      "sha256": "bb519a8dd10038616d038bc027d55eaa0755d2a38ee6f0bbbcdb534e1800254d",
+      "size": 13178
     }
   ]
 }

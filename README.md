@@ -73,7 +73,7 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 | Action                                   | Result                                                                                  |
 |------------------------------------------|-----------------------------------------------------------------------------------------|
 | **Double-click** / **Enter**             | Adds the asset to the active comp – at the playhead, above the selected layer, with the folder's blend/fit |
-| **Drag** out of the panel into AE        | Same as double-click, as soon as you let go outside the panel                          |
+| **Drag** into the timeline / comp / project | Windows: a real file drag with the thumbnail under the cursor – After Effects places the layer where you drop it (between layers, at the time under the mouse, in the comp viewer at the mouse position). Then the panel tidies up (project folder, duplicates, blend/fit, sequences). |
 | Right-click                              | Add with Screen/Add/Multiply/…, replace selected layers, import only, favorite, show in Explorer |
 | Hover                                    | Video / sequence preview                                                                |
 | `Ctrl+F` or `/`                          | Search (names and folders)                                                              |
@@ -84,7 +84,7 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 
 Imports go into the project folder **"tfrog Library"**, with the library's folder structure rebuilt inside. Files that are already in the project are reused, not imported again. All of this can be changed under ⚙ › *Adding to After Effects*.
 
-> **Why drag works this way:** After Effects doesn't accept file drops from extension panels (Premiere does). So the panel watches where you let go: outside the panel means "add to the active comp". The cursor may show a 🚫 over After Effects – letting go still works. Assets always go into the active comp, not to the exact spot under the mouse.
+> **How drag works:** After Effects doesn't accept drags from extension panels, only real Windows file drags. So on Windows the panel runs a small helper (`helper/dragdrop.ps1`, PowerShell) that starts a real file drag when you pull a card out – After Effects then handles the drop exactly like a file from Explorer. FFX presets and systems where the helper can't run use the fallback: let go anywhere outside the panel and the asset goes into the active comp at the playhead. Switch under ⚙ › *Native drag & drop*.
 
 ## Where things are
 
@@ -98,7 +98,8 @@ Imports go into the project folder **"tfrog Library"**, with the library's folde
 - **Panel missing in Window › Extensions:** run the installer again, restart After Effects completely.
 - **"Node.js is not enabled":** broken install – run the installer again.
 - **"Panel script isn't loaded":** ⚙ › *Reload panel*, or restart After Effects.
-- **Nothing happens when dropping:** After Effects needs an active comp (click into the timeline once). Running AE as administrator blocks drag & drop between windows.
+- **Nothing happens when dropping:** running AE as administrator blocks drag & drop between windows. In fallback mode After Effects needs an active comp (click into the timeline once).
+- **Native drag doesn't start:** ⚙ shows the helper's status/error. PowerShell must be allowed to run (the panel starts it with `-ExecutionPolicy Bypass` for this one script). Turn *Native drag & drop* off to use the fallback.
 - **Debugging:** with the panel open, open `http://localhost:8099` in Chrome.
 - **Uninstall:** `uninstall.bat`.
 

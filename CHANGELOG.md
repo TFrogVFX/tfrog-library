@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+- Real drag & drop on Windows: a small helper starts a native file drag (thumbnail under the cursor), so After Effects places the layer itself – between other layers, at the time under the mouse, or at the mouse position in the comp viewer.
+- Dropped image sequences are turned into sequences after the drop (AE only receives the first frame).
+- Fallback (presets, helper not available): let go outside the panel = add to the active comp.
+- Setting: ⚙ › Native drag & drop (with status).
+
 ## 1.1.2
 - Fix: dropped/double-clicked assets were imported but not added to the timeline ("AVItem is undefined" – After Effects doesn't expose that class to scripts).
 
