@@ -78,7 +78,8 @@
     lastView: null,
     autoUpdate: true,
     ffmpegAsked: false,
-    nativeDrag: true,
+    nativeDragBeta: false,   // experimental native drag helper (Windows), off by default
+    theme: 'ae',             // 'ae' = After Effects colors/font, 'tfrog' = tfrog look
     lastUpdateCheck: 0,
     updateRepo: ''
   };

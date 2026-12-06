@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+- Drag & drop works again: the native drag helper is now experimental and off by default (it didn't take over the drag on some systems, so cards couldn't be grabbed). If it's switched on and Windows doesn't hand the drag over, the panel stops it and falls back automatically.
+- New default look "After Effects": AE's own panel color, highlight color and font (follows AE's brightness setting), compact AE-like spacing. "tfrog" look still selectable.
+
 ## 1.2.0
 - Real drag & drop on Windows: a small helper starts a native file drag (thumbnail under the cursor), so After Effects places the layer itself – between other layers, at the time under the mouse, or at the mouse position in the comp viewer.
 - Dropped image sequences are turned into sequences after the drop (AE only receives the first frame).

@@ -1,6 +1,6 @@
 {
-  "version": "1.2.0",
-  "notes": "Real drag & drop on Windows: After Effects places the layer where you drop it (between layers, at the time under the mouse)",
+  "version": "1.2.1",
+  "notes": "Drag & drop works again (native drag now experimental, off by default), After Effects look",
   "files": [
     {
       "path": ".debug",
@@ -14,13 +14,13 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "aa21bfcc0f55bc6ea3f57a75d7f82dc54b3731694b9e06fd0d34c6a4f32ba8e0",
+      "sha256": "6a0cb332385ccd664f75fb9c3928aa53c8b0b64edceb5d1792a7c4bab3eb69df",
       "size": 1861
     },
     {
       "path": "css/style.css",
-      "sha256": "4c770d4028c229d55656a51ed2bf89db4b979abea9e676c2601881d53ce445d7",
-      "size": 13020
+      "sha256": "75ffed8cba034bf307d7bba84a7aef91a24d186d867465eba04a303c765bcd8e",
+      "size": 15259
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -59,18 +59,18 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "3e5e15c51c2905c09f2bedfa526621a1975f33450e2a52cb2f87c58e3717bec8",
-      "size": 62381
+      "sha256": "65216a556719842832f06dc8df33263ff7ed7f45c7a09e5c1c16c5f743f37fcc",
+      "size": 65548
     },
     {
       "path": "js/cep.js",
-      "sha256": "332a3a0a7aa7732cfc793224b7ffe27a8e0542a8eedba75d2b3e4713f8b47843",
-      "size": 1062
+      "sha256": "ec5c04f6fc0b535a11f6d70e241706a2f5cdf948db66031fd30c5b85f45054ee",
+      "size": 1979
     },
     {
       "path": "js/core.js",
-      "sha256": "ee80f350896c23248bca9914a2d09329d89bffb555f8246c63c0138ff8d319c2",
-      "size": 53122
+      "sha256": "07e3fb59335a0df38251d101b6a5b2e58aacea4f2cc8c28f33b7b241ef59a28f",
+      "size": 53277
     },
     {
       "path": "jsx/host.jsx",

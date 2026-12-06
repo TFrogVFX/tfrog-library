@@ -31,6 +31,8 @@
     S.view = L.settings.lastView || { kind: 'all' };
     bindUI();
     applyPrefs();
+    applyTheme();
+    CEP.onThemeChange(() => applyTheme());
     L.on('scan-start', () => { $('#btnRefresh').classList.add('spin'); status(); });
     L.on('scan', () => { $('#btnRefresh').classList.remove('spin'); onScan(); });
     L.on('thumb', a => refreshCard(a.key));
@@ -191,6 +193,46 @@
     document.documentElement.style.setProperty('--sw', (s.sidebarWidth || 190) + 'px');
     $('#size').value = s.thumbSize || 150;
     $('#rec').checked = !!s.recursive;
+  }
+
+  /* ---- Look: After Effects' own panel color, highlight and font (or the tfrog look) ---- */
+  const THEME_VARS = ['--bg', '--bg2', '--bg3', '--card', '--line', '--line2', '--tx', '--tx2', '--mut', '--ph', '--acc', '--acc2', '--acctx',
+    '--chk1', '--chk2', '--menu', '--badge', '--font', '--fs', '--warn'];
+  function applyTheme() {
+    const st = document.documentElement.style;
+    const ae = (L.settings.theme || 'ae') === 'ae';
+    document.body.classList.toggle('t-ae', ae);
+    THEME_VARS.forEach(v => st.removeProperty(v));
+    if (!ae) return;
+    const sk = CEP.skin ? CEP.skin() : null;
+    const bg = (sk && sk.bg) || [35, 35, 35];
+    const lum = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2];
+    const dark = lum < 140;
+    const sh = d => 'rgb(' + bg.map(v => Math.max(0, Math.min(255, Math.round(v + (dark ? d : -d * 1.4))))).join(',') + ')';
+    let hl = sk && sk.highlight;
+    if (!hl || Math.max.apply(null, hl) - Math.min.apply(null, hl) < 50) hl = [45, 140, 235]; // AE blue if the host color is grey
+    const hls = hl.join(',');
+    const set = (k, v) => st.setProperty(k, v);
+    set('--bg', sh(0));
+    set('--bg2', sh(-4));
+    set('--bg3', sh(9));
+    set('--card', sh(5));
+    set('--line', sh(14));
+    set('--line2', sh(28));
+    set('--chk1', sh(3));
+    set('--chk2', sh(10));
+    set('--menu', sh(6));
+    set('--tx', dark ? '#d2d2d2' : '#1e1e1e');
+    set('--tx2', dark ? '#bdbdbd' : '#333');
+    set('--mut', dark ? '#8a8a8a' : '#666');
+    set('--ph', dark ? '#5e5e5e' : '#999');
+    set('--badge', dark ? 'rgba(0,0,0,.62)' : 'rgba(0,0,0,.55)');
+    set('--acc', 'rgb(' + hls + ')');
+    set('--acc2', 'rgba(' + hls + ',.22)');
+    set('--acctx', '#fff');
+    set('--warn', '#e8a33d');
+    set('--font', (sk && sk.font ? '"' + sk.font.replace(/"/g, '') + '", ' : '') + '"Segoe UI", "Adobe Clean", system-ui, sans-serif');
+    set('--fs', Math.max(10, Math.min(13, Math.round((sk && sk.size) || 11))) + 'px');
   }
 
   async function rescan() {
@@ -545,7 +587,7 @@
 
   /* ---- Native drag (Windows): a helper process starts a real file drag, AE places the layer ---- */
   function startNativeDrag() {
-    if (!CEP.available || !Core.IS_WIN || !L.settings.nativeDrag || !Core.NativeDrag) return;
+    if (!CEP.available || !Core.IS_WIN || !L.settings.nativeDragBeta || !Core.NativeDrag) return;
     if (!S.nd) {
       S.nd = new Core.NativeDrag(CEP.extPath);
       S.nd.on('broken', msg => console.warn('[tfrog] drag helper:', msg));
@@ -554,7 +596,7 @@
   }
   function stopNativeDrag() { if (S.nd) S.nd.stop(); }
   function useNative(list) {
-    return !!(S.nd && S.nd.ready && L.settings.nativeDrag && list.some(a => a.type !== 'preset'));
+    return !!(S.nd && S.nd.ready && L.settings.nativeDragBeta && list.some(a => a.type !== 'preset'));
   }
   function nativeDragOut(list) {
     const files = list.filter(a => a.type !== 'preset').map(a => a.path);
@@ -562,8 +604,25 @@
     const img = t && /\.(png|jpe?g|bmp|gif)$/i.test(t.path) ? t.path : '';
     S.nativeDrag = list;
     S.droppedInside = false;
+    let failed = false;
+    // If the helper really took over, this panel no longer gets mouse events until the drop.
+    // A mouse-up here means Windows didn't hand the drag over -> stop the helper, use the fallback.
+    const cleanupWatch = () => { window.removeEventListener('mouseup', onUp, true); };
+    const onUp = () => {
+      cleanupWatch();
+      if (!S.nativeDrag) return;
+      failed = true;
+      S.nativeDrag = null;
+      S.nd.lastErr = 'Windows didn\'t hand the drag to the helper';
+      S.nd.broken = true;
+      S.nd.stop();
+      toast('Native drag didn\'t take over – switched back to the normal drag. Grab the card again.', true);
+    };
+    window.addEventListener('mouseup', onUp, true);
     const since = jsx('tfLib_maxId');
     S.nd.drag(files, img).then(res => {
+      cleanupWatch();
+      if (failed) return;
       // let a drop on the panel itself finish first
       setTimeout(async () => {
         const inside = S.droppedInside;
@@ -983,6 +1042,8 @@
       ? s.roots.map((r, i) => '<div class="rootrow"><span title="' + esc(r) + '">' + esc(r) + '</span><button class="btn x" data-rm="' + i + '" title="Remove from list">×</button></div>').join('')
       : '<p class="hint">No folder yet.</p>';
     const body =
+      '<h3>Look</h3>' +
+      '<div class="fr"><label>Theme</label><select id="sTheme">' + opt([['ae', 'After Effects (colors & font from AE)'], ['tfrog', 'tfrog (dark + lime)']], s.theme || 'ae') + '</select></div>' +
       '<h3>Library folders</h3><div id="sRoots">' + rootsHtml() + '</div>' +
       '<div class="row"><button class="btn sm" id="sAddRoot">+ Add folder</button></div>' +
       '<h3>Previews (ffmpeg)</h3>' +
@@ -999,7 +1060,7 @@
       '<label class="chk"><input type="checkbox" id="sAbove"' + (s.aboveSelection ? ' checked' : '') + '> Add above the selected layer</label>' +
       '<label class="chk"><input type="checkbox" id="sPlay"' + (s.atPlayhead ? ' checked' : '') + '> Start at the playhead</label>' +
       '<div class="fr"><label>Scale</label><select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select></div>' +
-      (Core.IS_WIN ? '<label class="chk"><input type="checkbox" id="sNative"' + (s.nativeDrag ? ' checked' : '') + '> Native drag &amp; drop – After Effects places the layer where you drop it</label><div id="sNativeState">' + nativeState() + '</div>' : '') +
+      (Core.IS_WIN ? '<label class="chk"><input type="checkbox" id="sNative"' + (s.nativeDragBeta ? ' checked' : '') + '> Native drag &amp; drop (experimental) – AE places the layer where you drop it</label><div id="sNativeState">' + nativeState() + '</div>' : '') +
       '<label class="chk"><input type="checkbox" id="sDrop"' + (s.dropCleanup ? ' checked' : '') + '> Tidy up after a drop (project folder, duplicates, blend/fit, sequences)</label>' +
       '<h3>Updates</h3>' +
       '<p class="hint">Installed: <b>v' + esc(L.version) + '</b> · from <span class="mono">github.com/' + esc(L.updateRepo) + '</span></p>' +
@@ -1019,13 +1080,14 @@
       bindChk('#sPlay', 'atPlayhead');
       bindChk('#sDrop', 'dropCleanup');
       bindChk('#sAutoUpd', 'autoUpdate');
-      if ($('#sNative', md)) bindChk('#sNative', 'nativeDrag', () => {
-        if (s.nativeDrag) { if (S.nd) S.nd.broken = false; startNativeDrag(); } else stopNativeDrag();
+      if ($('#sNative', md)) bindChk('#sNative', 'nativeDragBeta', () => {
+        if (s.nativeDragBeta) { if (S.nd) S.nd.broken = false; startNativeDrag(); } else stopNativeDrag();
         setTimeout(() => { const el = $('#sNativeState', md); if (el) el.innerHTML = nativeState(); }, 1500);
       });
       $('#sConc', md).addEventListener('change', e => { s.concurrency = Math.max(1, Math.min(6, +e.target.value || 2)); L.saveSettings(); });
       $('#sPf', md).addEventListener('change', e => { s.projectFolder = e.target.value.trim(); L.saveSettings(); });
       $('#sFit', md).addEventListener('change', e => { s.fit = e.target.value; L.saveSettings(); });
+      $('#sTheme', md).addEventListener('change', e => { s.theme = e.target.value; L.saveSettings(); applyTheme(); });
       const refreshRoots = () => { $('#sRoots', md).innerHTML = rootsHtml(); };
       $('#sRoots', md).addEventListener('click', e => {
         const b = e.target.closest('[data-rm]');
@@ -1079,7 +1141,7 @@
     }
   }
   function nativeState() {
-    if (!L.settings.nativeDrag) return '<p class="hint">Off – drag out of the panel and let go: the asset goes into the active comp at the playhead.</p>';
+    if (!L.settings.nativeDragBeta) return '<p class="hint">Off – drag a card out of the panel and let go over After Effects: it goes into the active comp at the playhead.</p>';
     if (!S.nd) return '<p class="hint bad">Only inside After Effects on Windows.</p>';
     if (S.nd.broken) return '<p class="hint bad">Not working here' + (S.nd.lastErr ? ': ' + esc(S.nd.lastErr.slice(0, 160)) : '') + ' – the fallback is used.</p>';
     if (S.nd.ready) return '<p class="hint ok">✓ Ready – drop between layers and at the time you want.</p>';

@@ -17,6 +17,27 @@
       if (!cep) { if (cb) cb('EvalScript error.'); return; }
       cep.evalScript(script, cb || function () {});
     },
+    // After Effects' own UI colors and font (Preferences > Appearance)
+    skin: function () {
+      if (!cep || !cep.getHostEnvironment) return null;
+      try {
+        var env = JSON.parse(cep.getHostEnvironment());
+        var s = env.appSkinInfo || {};
+        var rgb = function (o) {
+          o = o && (o.color || o);
+          return o && typeof o.red === 'number' ? [Math.round(o.red), Math.round(o.green), Math.round(o.blue)] : null;
+        };
+        return {
+          bg: rgb(s.panelBackgroundColor), appBar: rgb(s.appBarBackgroundColor), highlight: rgb(s.systemHighlightColor),
+          font: s.baseFontFamily || '', size: s.baseFontSize || 0
+        };
+      } catch (e) { return null; }
+    },
+    onThemeChange: function (cb) {
+      if (cep && cep.addEventListener) {
+        try { cep.addEventListener('com.adobe.csxs.events.ThemeColorChanged', cb); } catch (e) { /* ignore */ }
+      }
+    },
     // file/folder dialog via CEP (window.cep.fs)
     openDialog: function (multi, dirs, title, initial) {
       var fsx = window.cep && window.cep.fs;
