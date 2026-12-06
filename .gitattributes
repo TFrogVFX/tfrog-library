@@ -1,5 +1,6 @@
+# Batch / PowerShell installers in the repo root need CRLF on Windows.
+/*.bat text eol=crlf
+/*.ps1 text eol=crlf
 # The panel files are checked byte-for-byte against the sha256 in version.json -> never convert them.
+# (Keep this line last so it wins over the rules above.)
 tfrog.library/** -text
-# Batch files need CRLF on Windows.
-*.bat text eol=crlf
-*.ps1 text eol=crlf

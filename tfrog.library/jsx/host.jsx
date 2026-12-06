@@ -290,6 +290,10 @@ function tfLib_postDrop(json) {
                 } else {
                     canon = it;
                     try { it.parentFolder = _tfTargetFolder(opts, a.folder); r.moved++; } catch (e3) {}
+                    // a dropped sequence arrives as its first frame (still) -> turn it into the sequence
+                    if (a.type === 'sequence') {
+                        try { if (it.mainSource.isStill) { it.replaceWithSequence(new File(a.path), false); r.sequenced = (r.sequenced || 0) + 1; } } catch (e5) {}
+                    }
                 }
             }
             if (comp && canon && ((a.blend && a.blend !== 'normal') || (a.fit && a.fit !== 'none'))) {

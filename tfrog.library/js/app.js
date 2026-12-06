@@ -14,7 +14,8 @@
   const S = {
     view: { kind: 'all' }, q: '', type: 'all',
     sel: new Set(), anchor: null, list: [], cards: new Map(),
-    hover: null, drag: null, dragSince: null, droppedInside: false, lastOver: 0, io: null
+    hover: null, drag: null, dragSince: null, droppedInside: false, lastOver: 0, io: null,
+    nd: null, nativeDrag: null
   };
 
   /* ================= Start ================= */
@@ -38,8 +39,12 @@
     L.on('ffmpeg', () => status());
     L.on('update', () => status());
     L.on('error', e => console.warn('[tfrog]', e));
-    window.addEventListener('beforeunload', () => { try { L.flushAll(); } catch (e) { /* ignore */ } });
+    window.addEventListener('beforeunload', () => {
+      try { L.flushAll(); } catch (e) { /* ignore */ }
+      if (S.nd) S.nd.stop();
+    });
     loadHost();
+    startNativeDrag();
     render();
     if (L.settings.roots.length) await L.scanAll();
     if (!L.ff && !L.settings.ffmpegAsked) { L.settings.ffmpegAsked = true; L.saveSettings(); ffmpegDialog(); }
@@ -538,6 +543,56 @@
     c.classList.remove('playing');
   }
 
+  /* ---- Native drag (Windows): a helper process starts a real file drag, AE places the layer ---- */
+  function startNativeDrag() {
+    if (!CEP.available || !Core.IS_WIN || !L.settings.nativeDrag || !Core.NativeDrag) return;
+    if (!S.nd) {
+      S.nd = new Core.NativeDrag(CEP.extPath);
+      S.nd.on('broken', msg => console.warn('[tfrog] drag helper:', msg));
+    }
+    S.nd.start();
+  }
+  function stopNativeDrag() { if (S.nd) S.nd.stop(); }
+  function useNative(list) {
+    return !!(S.nd && S.nd.ready && L.settings.nativeDrag && list.some(a => a.type !== 'preset'));
+  }
+  function nativeDragOut(list) {
+    const files = list.filter(a => a.type !== 'preset').map(a => a.path);
+    const t = L.thumbFor(list[0]);
+    const img = t && /\.(png|jpe?g|bmp|gif)$/i.test(t.path) ? t.path : '';
+    S.nativeDrag = list;
+    S.droppedInside = false;
+    const since = jsx('tfLib_maxId');
+    S.nd.drag(files, img).then(res => {
+      // let a drop on the panel itself finish first
+      setTimeout(async () => {
+        const inside = S.droppedInside;
+        S.nativeDrag = null;
+        hideDZ(); hiTree(null);
+        if (!res) return;
+        if (res.ev === 'error') {
+          S.nd.broken = true;
+          toast('Native drag failed (' + res.message + ') – using the fallback: let go outside the panel to add to the comp.', true);
+          return;
+        }
+        if (res.effect) {
+          if (inside) return;
+          L.addRecent(list);
+          renderTreeCounts();
+          if (S.view.kind === 'recent') renderGrid(true);
+          const r = await since;
+          if (r && r.ok && typeof r.maxId === 'number' && L.settings.dropCleanup) {
+            setTimeout(() => jsx('tfLib_postDrop', { sinceId: r.maxId, opts: hostOpts(), assets: list.map(a => hostAsset(a)) }), 300);
+          }
+        } else if (res.ms < 120) {
+          // ended the moment it started: Windows didn't let the helper take the drag
+          S.nd.broken = true;
+          toast('Native drag doesn\'t work on this system – switched to the fallback (let go outside the panel).', true);
+        }
+      }, 150);
+    });
+  }
+
   /* ---- Drag & drop into After Effects ----
      AE doesn't accept file drops from CEP panels. So the panel watches where the drag ends:
      released outside the panel = insert into the active comp (like a double-click).
@@ -550,6 +605,7 @@
     const list = selected();
     if (!list.length) { e.preventDefault(); return; }
     detachMedia(c);
+    if (useNative(list)) { e.preventDefault(); nativeDragOut(list); return; }
     S.drag = list;
     S.droppedInside = false;
     S.lastOver = Date.now();
@@ -602,8 +658,9 @@
   function onDocDragOver(e) {
     S.lastOver = Date.now();
     const tn = treeNodeOf(e);
-    if (S.drag) {
-      if (tn) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; hiTree(tn); } else hiTree(null);
+    if (S.drag || S.nativeDrag) {
+      // own assets: only a folder on the left is a valid target (= move)
+      if (tn) { e.preventDefault(); e.dataTransfer.dropEffect = S.nativeDrag ? 'copy' : 'move'; hiTree(tn); } else hiTree(null);
       return;
     }
     if (!hasFiles(e)) return;
@@ -614,10 +671,11 @@
   async function onDocDrop(e) {
     const tn = treeNodeOf(e);
     hideDZ(); hiTree(null);
-    if (S.drag) {
+    const own = S.drag || S.nativeDrag;
+    if (own) {
       e.preventDefault();
       S.droppedInside = true;
-      if (tn) await moveAssets(S.drag, nodeDir(tn));
+      if (tn) await moveAssets(own, nodeDir(tn));
       return;
     }
     if (!hasFiles(e)) return;
@@ -941,7 +999,8 @@
       '<label class="chk"><input type="checkbox" id="sAbove"' + (s.aboveSelection ? ' checked' : '') + '> Add above the selected layer</label>' +
       '<label class="chk"><input type="checkbox" id="sPlay"' + (s.atPlayhead ? ' checked' : '') + '> Start at the playhead</label>' +
       '<div class="fr"><label>Scale</label><select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select></div>' +
-      '<label class="chk"><input type="checkbox" id="sDrop"' + (s.dropCleanup ? ' checked' : '') + '> Tidy up after a native drop (project folder, duplicates, blend/fit)</label>' +
+      (Core.IS_WIN ? '<label class="chk"><input type="checkbox" id="sNative"' + (s.nativeDrag ? ' checked' : '') + '> Native drag &amp; drop – After Effects places the layer where you drop it</label><div id="sNativeState">' + nativeState() + '</div>' : '') +
+      '<label class="chk"><input type="checkbox" id="sDrop"' + (s.dropCleanup ? ' checked' : '') + '> Tidy up after a drop (project folder, duplicates, blend/fit, sequences)</label>' +
       '<h3>Updates</h3>' +
       '<p class="hint">Installed: <b>v' + esc(L.version) + '</b> · from <span class="mono">github.com/' + esc(L.updateRepo) + '</span></p>' +
       '<label class="chk"><input type="checkbox" id="sAutoUpd"' + (s.autoUpdate ? ' checked' : '') + '> Check for updates when the panel opens</label>' +
@@ -960,6 +1019,10 @@
       bindChk('#sPlay', 'atPlayhead');
       bindChk('#sDrop', 'dropCleanup');
       bindChk('#sAutoUpd', 'autoUpdate');
+      if ($('#sNative', md)) bindChk('#sNative', 'nativeDrag', () => {
+        if (s.nativeDrag) { if (S.nd) S.nd.broken = false; startNativeDrag(); } else stopNativeDrag();
+        setTimeout(() => { const el = $('#sNativeState', md); if (el) el.innerHTML = nativeState(); }, 1500);
+      });
       $('#sConc', md).addEventListener('change', e => { s.concurrency = Math.max(1, Math.min(6, +e.target.value || 2)); L.saveSettings(); });
       $('#sPf', md).addEventListener('change', e => { s.projectFolder = e.target.value.trim(); L.saveSettings(); });
       $('#sFit', md).addEventListener('change', e => { s.fit = e.target.value; L.saveSettings(); });
@@ -1014,6 +1077,13 @@
       if (S.view.kind === 'folder' && s.roots.indexOf(S.view.rootPath) < 0) S.view = { kind: 'all' };
       await L.scanAll();
     }
+  }
+  function nativeState() {
+    if (!L.settings.nativeDrag) return '<p class="hint">Off – drag out of the panel and let go: the asset goes into the active comp at the playhead.</p>';
+    if (!S.nd) return '<p class="hint bad">Only inside After Effects on Windows.</p>';
+    if (S.nd.broken) return '<p class="hint bad">Not working here' + (S.nd.lastErr ? ': ' + esc(S.nd.lastErr.slice(0, 160)) : '') + ' – the fallback is used.</p>';
+    if (S.nd.ready) return '<p class="hint ok">✓ Ready – drop between layers and at the time you want.</p>';
+    return '<p class="hint">Starting …</p>';
   }
   // folder picker from inside an open dialog (without closing it)
   function pickFolderInline(title) {
