@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0
+- **Drag folders in the left bar** onto another folder to rearrange them in the After Effects project only (disk unchanged); "AE" mark on folders that look different in AE, right-click › *Back to library structure in AE*.
+- **AMVerge scene thumbnails are ignored:** an image with the same name as a clip in the same folder (Show_0001.mp4 + Show_0001.jpg) is no longer listed or grouped into an image sequence (⚙ › General, per folder `pairThumbs`).
+- **Faster thumbnails for many short clips:** up to 8 clips under a minute per ffmpeg run (probe + thumbnail + strip), so ffmpeg – and with GPU decoding the GPU – starts once per batch instead of twice per clip.
+- MKV and WebM clips are listed.
+
 ## 1.5.0
 - **One thumbnail folder** (`%LOCALAPPDATA%\tfrog\Library\Thumbnails`, one subfolder per library folder) instead of hidden folders inside the libraries. Existing thumbnails move in automatically; changing the location moves them along; *Clean up* deletes leftovers of removed folders.
 - **Own project structure in AE:** structure editor – create, rename (only in AE), move and delete folders; right-click a library folder › *Name in After Effects …*. Folders made by the panel are tagged, so renaming/moving them in AE itself is kept for later imports; names changed in AE show up in the editor.

@@ -37,7 +37,7 @@
   const AI_TYPES = new Set(['video', 'sequence', 'image']);
 
   const TYPES = {
-    video: ['mov', 'mp4', 'm4v', 'avi', 'mxf', 'mpg', 'mpeg', 'mts', 'm2ts', 'wmv'],
+    video: ['mov', 'mp4', 'm4v', 'avi', 'mxf', 'mpg', 'mpeg', 'mts', 'm2ts', 'wmv', 'mkv', 'webm'],
     image: ['png', 'jpg', 'jpeg', 'tif', 'tiff', 'psd', 'exr', 'tga', 'dpx', 'bmp', 'svg', 'ai', 'eps', 'pdf'],
     audio: ['wav', 'mp3', 'aif', 'aiff', 'm4a', 'aac'],
     project: ['aep'],
@@ -50,6 +50,7 @@
   const BROWSER_IMG = new Set(['png', 'jpg', 'jpeg', 'bmp', 'svg', 'gif', 'webp']);
   const SIDE_IMG = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg']);
   const SIDE_VID = new Set(['webm', 'mp4']);
+  const PAIR_IMG = new Set(['jpg', 'jpeg', 'png', 'webp']); // clip.mp4 + clip.jpg (AMVerge, many cutters): the image is ignored
 
   const BLEND_MODES = [
     ['normal', 'Normal'], ['screen', 'Screen'], ['add', 'Add'], ['lighten', 'Lighten'],
@@ -70,6 +71,8 @@
     rootOpts: {},            // per library folder (normKey): { scan: include subfolders, thumbs: 'fast' | 'slow' | 'later' }
     subView: {},             // "show subfolder contents" per folder ('<rootKey>|<rel>'), inherited by subfolders
     newFolderThumbs: 'fast', // thumbnails for newly added folders: fast | slow | later
+    pairThumbs: true,        // clip.mp4 + clip.jpg: ignore the image (AMVerge's scene thumbnails)
+    batchThumbs: true,       // several short clips per ffmpeg run
     gpuDecode: 'auto',       // auto (big/long clips) | on | off
     bgPreviews: false,       // hover videos in the background (only for hoverMode "video")
     concurrency: 0,          // parallel ffmpeg jobs, 0 = automatic
@@ -329,7 +332,7 @@
         inp = inp.concat(hw, ['-ss', (dur * 0.3).toFixed(3), '-i', a.path]);
         fc = stack(STRIP_N, 0) + '[' + STRIP_N + ':v]' + vfT + '[t]';
       } else {
-        inp = hw.concat(['-i', a.path]);
+        inp = hw.concat(['-skip_frame', 'noref', '-i', a.path]); // B-frames aren't needed for 10 frames
         const fps = dur > 0 ? Math.max(0.01, STRIP_N / dur) : 2;
         const mid = Math.floor(STRIP_N * 0.3);
         fc = '[0:v]fps=' + fps.toFixed(5) + ',split=2[a][b];' +
@@ -370,6 +373,49 @@
     throw new Error(lastLine(r && r.err));
   }
   const log = m => { if (typeof console !== 'undefined') console.warn('[tfrog]', m); };
+  /* --- batches: up to 8 short clips in ONE ffmpeg run. Starting ffmpeg (and the GPU decoder) costs more than
+     decoding a 3-second clip, so for thousands of short scenes (e.g. from AMVerge) this is much faster. --- */
+  const BATCH = 8;
+  async function probeMany(ff, list, prio) {
+    const args = ['-hide_banner', '-nostdin'];
+    list.forEach(a => { args.push('-i', a.path); });
+    const r = await run(ff, args, 30000 + 5000 * list.length, prio);
+    const out = list.map(() => null);
+    const parts = String(r.err).split(/^(?=Input #\d+,)/m);
+    for (const p of parts) {
+      const m = /^Input #(\d+),/.exec(p);
+      if (!m || +m[1] >= list.length) continue;
+      const meta = parseProbe(p);
+      if (meta.w) out[+m[1]] = meta;
+    }
+    return out;
+  }
+  async function genThumbBatch(ff, items, size, stripW, o) {
+    const hw = o.hw ? ['-hwaccel', 'auto'] : [];
+    const inp = [], fc = [], outs = [], res = [];
+    const mid = Math.floor(STRIP_N * 0.3);
+    for (let k = 0; k < items.length; k++) {
+      const { a, meta, dir } = items[k];
+      await fsp.mkdir(path.join(dir, 'thumbs'), { recursive: true });
+      await fsp.mkdir(path.join(dir, 'strips'), { recursive: true });
+      const png = !!(meta.alpha || meta.pix === 'pal8');
+      const rel = 'thumbs/' + a.ck + (png ? '.png' : '.jpg'), srel = 'strips/' + a.ck + '.jpg';
+      const out = path.join(dir, rel), sout = path.join(dir, srel);
+      [out, sout].forEach(f => { try { fs.unlinkSync(f); } catch (e) { /* ignore */ } });
+      inp.push(...hw, '-i', a.path);
+      const fps = Math.max(0.01, STRIP_N / meta.dur);
+      fc.push('[' + k + ':v]fps=' + fps.toFixed(5) + ',split=2[a' + k + '][b' + k + '];' +
+        '[a' + k + ']scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1[s' + k + '];' +
+        '[b' + k + "]select='eq(n\\," + mid + ")'," + scaleF(size) + (png ? '' : ':out_range=full') + '[t' + k + ']');
+      outs.push('-map', '[t' + k + ']', '-frames:v', '1', ...(png ? ['-pix_fmt', 'rgba'] : ['-q:v', '3', '-strict', 'unofficial']), '-update', '1', out,
+        '-map', '[s' + k + ']', '-frames:v', '1', '-q:v', '4', '-strict', 'unofficial', '-update', '1', sout);
+      res.push({ rel, srel, out, sout });
+    }
+    const r = await run(ff, PRE.concat(inp, ['-filter_complex', fc.join(';')], outs), 120000 + 20000 * items.length, o.prio);
+    const ok = p => { try { return fs.statSync(p).size > 0; } catch (e) { return false; } };
+    return { code: r.code, err: r.err, items: res.map(x => ok(x.out) && ok(x.sout) ? { thumb: x.rel, strip: x.srel, sn: STRIP_N } : null) };
+  }
+
 
   async function genPreview(ff, vp9, a, meta, dir, ck, prio) {
     await fsp.mkdir(path.join(dir, 'previews'), { recursive: true });
@@ -481,7 +527,7 @@
       delete node.parentCfg;
 
       const side = {};
-      const cands = [];
+      let cands = [];
       for (const f of files) {
         const low = f.toLowerCase();
         let sm = /^(.+)\.preview\.([a-z0-9]+)$/.exec(low), sk = sm ? sm[1] : null;
@@ -494,6 +540,12 @@
         }
         const ext = extOf(f), type = TYPE_BY_EXT[ext];
         if (type) cands.push({ name: f, ext, type });
+      }
+      // an image with the same name as a clip (clip_0001.mp4 + clip_0001.jpg, e.g. AMVerge) is left out completely:
+      // no asset of its own, no image sequence, not used as thumbnail
+      if (opts.pairThumbs !== false && node.cfg.pairThumbs !== false) {
+        const vids = new Set(cands.filter(c => c.type === 'video').map(c => stem(c.name).toLowerCase()));
+        if (vids.size) cands = cands.filter(c => !(c.type === 'image' && PAIR_IMG.has(c.ext) && vids.has(stem(c.name).toLowerCase())));
       }
 
       const seqMode = node.cfg.sequences;
@@ -1015,6 +1067,38 @@
       return { moved, base: newBase };
     }
     setCachePath(p) { return this.setCacheLocation('central', p); }
+
+    // CPU vs GPU on a few videos of this library (thumbnails into a temp folder) -> seconds per clip
+    async benchmark(onProgress) {
+      if (!this.ff) throw new Error('ffmpeg is missing');
+      const vids = this.assets.filter(a => a.type === 'video');
+      if (!vids.length) throw new Error('There are no videos in the library yet');
+      const n = Math.min(6, vids.length), pick = [];
+      for (let i = 0; i < n; i++) pick.push(vids[Math.floor((i + 0.5) * vids.length / n)]);
+      const tmp = path.join(os.tmpdir(), 'tfrog-bench-' + Date.now());
+      const size = this.thumbSize(), sw = this.stripWidth();
+      let tc = 0, tg = 0, gpuOk = 0, dur = 0, px = 0;
+      try {
+        for (let i = 0; i < n; i++) {
+          const a = pick[i];
+          const meta = this.meta(a) || await probe(this.ff.path, a);
+          dur += meta.dur || 0; px += (meta.h || 0);
+          // read the file once so both runs find it in the disk cache
+          try { if (fs.statSync(a.path).size < 400e6) fs.readFileSync(a.path); } catch (e) { /* ignore */ }
+          let t = Date.now();
+          await genThumb(this.ff.path, a, meta, tmp, 'c' + i, size, sw, { hw: false }).catch(() => null);
+          tc += Date.now() - t;
+          if (CAPS.hwaccels.length) {
+            t = Date.now();
+            const r = await genThumb(this.ff.path, a, meta, tmp, 'g' + i, size, sw, { hw: true }).catch(() => null);
+            tg += Date.now() - t;
+            if (r && r.thumb) gpuOk++;
+          }
+          if (onProgress) onProgress(i + 1, n);
+        }
+      } finally { try { rmrf(tmp); } catch (e) { /* ignore */ } }
+      return { n, cpu: tc / n / 1000, gpu: gpuOk === n ? tg / n / 1000 : null, gpus: CAPS.hwaccels.slice(), dur: dur / n, h: Math.round(px / n) };
+    }
     openThumbFolder() {
       const b = this.cacheBase();
       if (!b) return;
@@ -1189,12 +1273,17 @@
         if (!job) break;
         job.state = 'running';
         this.running++;
-        const p = job.kind === 'thumb' ? this._runThumb(job.a, job.slow) : this._runPreview(job.a, job.slow);
+        const group = this._batchWith(job);
+        let p;
+        if (group.length > 1) p = this._runThumbBatch(group.map(j => j.a), job.slow);
+        else p = job.kind === 'thumb' ? this._runThumb(job.a, job.slow) : this._runPreview(job.a, job.slow);
         p.catch(e => this.emit('error', e)).then(() => {
-          job.state = 'done';
           this.running--;
-          if (this.jobs.get(job.id) === job) this.jobs.delete(job.id);
-          if (job.kind === 'thumb') this.batch.done++;
+          for (const j of group) {
+            j.state = 'done';
+            if (this.jobs.get(j.id) === j) this.jobs.delete(j.id);
+            if (j.kind === 'thumb') this.batch.done++;
+          }
           this._progress();
           this._pump();
         });
@@ -1208,6 +1297,60 @@
         }
         this.emit('idle');
       }
+    }
+    // short clips (or clips not probed yet) go together into one ffmpeg run
+    _batchable(a) {
+      if (a.type !== 'video') return false;
+      const m = this.meta(a);
+      return !m || (m.dur > 0 && m.dur <= 60);
+    }
+    _batchWith(job) {
+      const group = [job];
+      if (job.kind !== 'thumb' || job.hi || this.settings.batchThumbs === false || !this._batchable(job.a)) return group;
+      const mode = this.rootOpt(job.a.root).thumbs;
+      for (let i = 0; i < this.lo.length && group.length < BATCH; i++) {
+        const j = this.lo[i];
+        if (j.state !== 'queued' || j.kind !== 'thumb' || !this._batchable(j.a) || this.rootOpt(j.a.root).thumbs !== mode) continue;
+        j.state = 'running';
+        j.slow = job.slow;
+        group.push(j);
+        this.lo.splice(i--, 1);
+      }
+      return group;
+    }
+    async _runThumbBatch(list, slow) {
+      if (!this.ff) return;
+      const prio = slow ? PRIO_SLOW : PRIO_FAST;
+      const items = list.map(a => { const c = this.cacheFor(a.root); return { a, c, dir: c.dir, cur: c.get(a) || {}, meta: null, fresh: false }; });
+      const need = items.filter(x => !x.cur.meta);
+      if (need.length) {
+        const metas = await probeMany(this.ff.path, need.map(x => x.a), prio);
+        need.forEach((x, i) => { x.meta = metas[i]; x.fresh = !!metas[i]; });
+      }
+      items.forEach(x => { if (!x.meta) x.meta = x.cur.meta || null; });
+      const ok = items.filter(x => x.meta && x.meta.w && x.meta.dur > 0 && x.meta.dur <= 60);
+      const rest = items.filter(x => ok.indexOf(x) < 0);
+      if (ok.length) {
+        const size = this.thumbSize(), stripW = this.stripWidth();
+        const hw = !this._hwOff && ok.every(x => wantHw(this.settings.gpuDecode, x.a, x.meta));
+        let r = await genThumbBatch(this.ff.path, ok, size, stripW, { prio, hw });
+        if (hw && r.items.some(x => !x)) {
+          this._hwFail = (this._hwFail || 0) + 1;
+          if (this._hwFail >= 4 && !this._hwOk) this._hwOff = true;
+          r = await genThumbBatch(this.ff.path, ok, size, stripW, { prio, hw: false });
+        } else if (hw) this._hwOk = (this._hwOk || 0) + 1;
+        ok.forEach((x, i) => {
+          const g = r.items[i];
+          if (!g) { rest.push(x); return; }
+          if (!this.caches.has(x.a.root)) return;
+          const f = { thumb: g.thumb, tsz: size, strip: g.strip, sn: g.sn, tv: Date.now() };
+          if (x.fresh) f.meta = x.meta;
+          x.c.patch(x.a, f);
+          this.emit('thumb', x.a);
+        });
+      }
+      // anything the batch couldn't do (broken file, long clip, no video stream …): one by one as before
+      for (const x of rest) await this._runThumb(x.a, slow);
     }
     _queuedLo() {
       if (this.paused) return false;
@@ -1341,7 +1484,7 @@
       for (const rp of this.settings.roots) {
         const r = { path: rp, name: path.basename(String(rp).replace(/[\\/]+$/, '')) || rp, tree: null, assets: [], error: null };
         try {
-          const res = await scanRoot(rp, { noSub: !this.rootOpt(rp).scan });
+          const res = await scanRoot(rp, { noSub: !this.rootOpt(rp).scan, pairThumbs: this.settings.pairThumbs !== false });
           r.tree = res.tree;
           r.tree.name = r.name;
           r.assets = res.assets;

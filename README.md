@@ -65,6 +65,9 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 
 **EXR** (also from Houdini/Karma, Nuke, Blender …) is shown converted from linear to sRGB. For a sequence only 11 frames are read (thumbnail + hover strip), so even long 4K EXR sequences are quick. Multi-layer EXRs: the RGBA/beauty layer is used.
 
+### Scene thumbnails of cutters (AMVerge …)
+Scene cutters like AMVerge save a picture next to every clip (`Show_0001.mp4` + `Show_0001.jpg`). Such images – same name as a clip in the same folder – are **ignored**: no extra asset, no image sequence. ⚙ › *General* › *Ignore images named like a clip* switches it off; per folder `"pairThumbs": false` in `_tfrog.json`.
+
 ### Own previews
 `<name>.preview.jpg|png|webp|gif` next to an asset replaces its thumbnail, `<name>.preview.webm|mp4` its hover preview. Inside a sequence folder `preview.png` / `_preview.png` works too.
 
@@ -94,6 +97,8 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 | `{top}` | only the first subfolder |
 | `{type}` | Videos / Images / Sequences / Audio / Projects / Presets |
 | `{ext}` | file type (MOV, EXR …) |
+
+**Drag folders in the left bar** onto another folder to put them there **in After Effects** – on disk nothing changes. Folders that look different in AE get a small **AE** mark (hover shows where they are in the project); right-click › *Back to library structure in AE* undoes it.
 
 **Own structure:** *Edit structure …* (or right-click a library folder › *Name in After Effects …*) shows the folder tree of the project panel. Create folders, rename them, drag them around, delete them – names here are **only for After Effects**, the folders on disk keep their names. Each folder shows which library folder fills it (`← 030_Grunge/010_blackWhiteGrunge`). New library folders appear in it by themselves.
 
@@ -129,7 +134,9 @@ When you add a folder you choose:
 - **In the background** – one file at a time with low process priority, you can keep working in AE
 - **Later** – only the thumbnails you scroll to; start the rest any time (right-click the folder › *Thumbnails*)
 
-The status bar shows the progress (`Thumbnails 2.679 / 7.000 · 5 min`) with **❚❚ pause**, **Fast/Background** and **✕ stop**. ⚙ › *GPU decoding* lets ffmpeg decode H.264/HEVC/AV1 on the graphics card – automatically for 4K and long clips (for short HD clips the CPU is faster), with automatic fallback to the CPU.
+**Short clips are done in batches:** up to 8 clips under a minute go through one ffmpeg run (probe + thumbnail + hover strip) instead of two runs per clip – starting ffmpeg costs more than decoding a few seconds of video. Broken files are retried on their own.
+
+The status bar shows the progress (`Thumbnails 2.679 / 7.000 · 5 min`) with **❚❚ pause**, **Fast/Background** and **✕ stop**. ⚙ › *GPU decoding* lets ffmpeg decode H.264/HEVC/AV1 on the graphics card – *Automatic* for 4K and long clips, *Always* also for short clips (the GPU starts once per batch of 8), with automatic fallback to the CPU. Encoding the small JPGs and scaling stay on the CPU – they take only milliseconds.
 
 Folders with thousands of clips stay fast: only the visible cards exist in the panel (virtual grid), thumbnails are small JPGs (⚙ › *Size*: 192 / 320 / 480 px), and hovering shows a strip of 10 frames instead of a video. Long clips are not read completely – ffmpeg jumps to 10 points.
 
