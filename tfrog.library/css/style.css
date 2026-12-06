@@ -365,3 +365,7 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 .tn .aem { flex: 0 0 auto; font-size: 8.5px; line-height: 12px; padding: 0 3px; margin-left: 4px; border-radius: 2px; border: 1px solid var(--acc); color: var(--acc); opacity: .8; }
 .tn.fsel { background: var(--acc2); box-shadow: inset 2px 0 0 var(--acc); }
 .th > video.clipv { opacity: 0; transition: opacity .12s; } .th > video.clipv.on { opacity: 1; }
+#crumb .back { color: var(--acc); cursor: pointer; margin-right: 6px; border: 1px solid var(--line); border-radius: var(--r2); padding: 0 5px; }
+#crumb .back:hover { border-color: var(--acc); }
+.card.flash { animation: cflash 1.3s ease-out; }
+@keyframes cflash { 0%, 40% { box-shadow: 0 0 0 3px var(--acc); } 100% { box-shadow: 0 0 0 1px var(--acc); } }

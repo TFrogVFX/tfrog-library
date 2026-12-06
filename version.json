@@ -1,6 +1,6 @@
 {
-  "version": "1.7.1",
-  "notes": "Settings open instantly (thumbnail sizes counted in the background, AI environment looked up after the dialog is shown)",
+  "version": "1.7.2",
+  "notes": "Right-click › Show in its folder: jump from an AI/search result to the clip in its folder (scenes around it), ← AI results goes back",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "107a522ab33453f43760740acc166db6d3c963a95a4527efd89cb8aeb758a37f",
+      "sha256": "50705a95d78015f76d5683419500385c4c94e04306ecb93b970f1263e7dec317",
       "size": 1849
     },
     {
@@ -24,8 +24,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "63fa80c4289b5a8ebec53418282ab01504eaf1730a3f4f0b99f45f36c60d098a",
-      "size": 27053
+      "sha256": "6e3653387c4615b11ce13255ca2fdead993e3dea8e7318ec9266629e1f6e548f",
+      "size": 27407
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -59,8 +59,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "e7d68e1b9cd5e85881075ce929af81270c1be4e50e8a18b47f69163d0991b009",
-      "size": 142657
+      "sha256": "89827f168083b99eadfc76ff1e10e91cffd04f9c673cd8b1dfebdf6e78e963b9",
+      "size": 145353
     },
     {
       "path": "js/cep.js",

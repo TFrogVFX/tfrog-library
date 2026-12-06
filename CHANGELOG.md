@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.7.2
+- Right-click › **Show in its folder** (AI results, search, favorites, recent): jumps to the clip in its folder with the neighbouring scenes around it; **← AI results** in the breadcrumb goes back.
+
 ## 1.7.1
 - **Settings open instantly:** the thumbnail sizes per folder are counted in the background (tens of thousands of files blocked the panel for seconds on Windows), the AI environment is looked up after the dialog is shown and remembered for a minute; missing thumbnails are counted in one pass.
 - AI search finds AMVerge 2's runtime via its `extension_sync/paths.json`; other drives are only searched if nothing was found.

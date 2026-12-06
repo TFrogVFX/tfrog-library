@@ -123,6 +123,8 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 - The index is built in the background after the thumbnails (status bar: *AI index · N*) and stored next to the thumbnails (`ai/`). Only new or changed files are indexed again.
 - The model is unloaded after 15 minutes without use (⚙ › *Unload after*), so the VRAM is free for After Effects.
 
+**Scenes around a hit:** right-click a result › **Show in its folder** jumps to the clip in its folder (e.g. the episode), selected in the middle of the panel with its neighbouring scenes around it. **← AI results** in the breadcrumb goes back to the search. Works from favorites, recent and the normal search too.
+
 **Search in several folders:** with ✦ AI on, click **in: all folders ▾** above the results and tick the folders (or *Everything*).
 
 ## Listening to sounds
