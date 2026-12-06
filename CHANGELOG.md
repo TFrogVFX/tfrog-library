@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+- Dragging a card no longer shows the red 🚫 cursor over After Effects: the panel now handles the drag itself (copy cursor, preview of the card inside the panel). Let go outside the panel = add to the active comp; let go on a folder = move; Esc cancels.
+- Removed the experimental native drag helper.
+
 ## 1.2.1
 - Drag & drop works again: the native drag helper is now experimental and off by default (it didn't take over the drag on some systems, so cards couldn't be grabbed). If it's switched on and Windows doesn't hand the drag over, the panel stops it and falls back automatically.
 - New default look "After Effects": AE's own panel color, highlight color and font (follows AE's brightness setting), compact AE-like spacing. "tfrog" look still selectable.

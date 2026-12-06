@@ -84,9 +84,7 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 
 Imports go into the project folder **"tfrog Library"**, with the library's folder structure rebuilt inside. Files that are already in the project are reused, not imported again. All of this can be changed under ⚙ › *Adding to After Effects*.
 
-> **How drag works:** After Effects doesn't accept drags from extension panels, only real Windows file drags. So the panel watches where you let go: outside the panel = add to the active comp at the playhead. The cursor may show a 🚫 over After Effects – letting go still works.
->
-> **Experimental (Windows):** ⚙ › *Native drag & drop* runs a small helper (`helper/dragdrop.ps1`) that starts a real file drag, so After Effects places the layer itself – between layers, at the time under the mouse. If Windows doesn't hand the drag over, the panel switches back automatically.
+> **How drag works:** After Effects doesn't accept drags from extension panels. So the panel doesn't use the browser's drag & drop (that would show a 🚫 cursor over AE): it keeps the mouse while you hold the button, shows a small preview of the card inside the panel and a copy cursor everywhere. Let go outside the panel = add to the active comp at the playhead. Let go on a folder in the left bar = move the files there. `Esc` cancels.
 
 ## Look
 
@@ -104,8 +102,7 @@ Imports go into the project folder **"tfrog Library"**, with the library's folde
 - **Panel missing in Window › Extensions:** run the installer again, restart After Effects completely.
 - **"Node.js is not enabled":** broken install – run the installer again.
 - **"Panel script isn't loaded":** ⚙ › *Reload panel*, or restart After Effects.
-- **Nothing happens when dropping:** running AE as administrator blocks drag & drop between windows. In fallback mode After Effects needs an active comp (click into the timeline once).
-- **Native drag doesn't start:** ⚙ shows the helper's status/error. PowerShell must be allowed to run (the panel starts it with `-ExecutionPolicy Bypass` for this one script). Turn *Native drag & drop* off to use the fallback.
+- **Nothing happens when dropping:** After Effects needs an active comp (click into the timeline or comp viewer once).
 - **Debugging:** with the panel open, open `http://localhost:8099` in Chrome.
 - **Uninstall:** `uninstall.bat`.
 

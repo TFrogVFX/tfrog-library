@@ -14,8 +14,7 @@
   const S = {
     view: { kind: 'all' }, q: '', type: 'all',
     sel: new Set(), anchor: null, list: [], cards: new Map(),
-    hover: null, drag: null, dragSince: null, droppedInside: false, lastOver: 0, io: null,
-    nd: null, nativeDrag: null
+    hover: null, pd: null, ghost: null, dragSince: null, swallowClick: false, io: null
   };
 
   /* ================= Start ================= */
@@ -41,12 +40,8 @@
     L.on('ffmpeg', () => status());
     L.on('update', () => status());
     L.on('error', e => console.warn('[tfrog]', e));
-    window.addEventListener('beforeunload', () => {
-      try { L.flushAll(); } catch (e) { /* ignore */ }
-      if (S.nd) S.nd.stop();
-    });
+    window.addEventListener('beforeunload', () => { try { L.flushAll(); } catch (e) { /* ignore */ } });
     loadHost();
-    startNativeDrag();
     render();
     if (L.settings.roots.length) await L.scanAll();
     if (!L.ff && !L.settings.ffmpegAsked) { L.settings.ffmpegAsked = true; L.saveSettings(); ffmpegDialog(); }
@@ -161,8 +156,13 @@
     wrap.addEventListener('click', e => { if (e.target === wrap || e.target === grid || e.target.id === 'crumb') { S.sel.clear(); paintSel(); status(); } });
     $('#crumb').addEventListener('click', e => { const sp = e.target.closest('span[data-rel]'); if (sp) setView({ kind: 'folder', rootPath: sp.dataset.root, rel: sp.dataset.rel }); });
     $('#empty').addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) runAct(b.dataset.act); });
-    grid.addEventListener('dragstart', onDragStart);
-    grid.addEventListener('dragend', onDragEnd);
+    grid.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('pointermove', onPointerMove);
+    document.addEventListener('pointerup', onPointerUp);
+    document.addEventListener('pointercancel', cancelDrag);
+    window.addEventListener('blur', () => { if (S.pd && !S.pd.active) S.pd = null; });
+    document.addEventListener('click', e => { if (S.swallowClick) { S.swallowClick = false; e.stopPropagation(); e.preventDefault(); } }, true);
+    grid.addEventListener('dragstart', e => e.preventDefault()); // no browser drag (it shows the 🚫 cursor over AE)
 
     S.io = new IntersectionObserver(entries => {
       for (const en of entries) {
@@ -375,7 +375,7 @@
     const c = document.createElement('div');
     c.className = 'card t-' + a.type + (S.sel.has(a.key) ? ' sel' : '');
     c.dataset.k = a.key;
-    c.draggable = true;
+    c.draggable = false;
     c.innerHTML = '<div class="th"><div class="ph">' + esc(phLabel(a)) + '</div><img alt="" draggable="false">' +
       '<span class="b b-type">' + esc(typeLabel(a)) + '</span><span class="b b-dur"></span>' +
       '<span class="b b-alpha">α</span><span class="b b-fav">★</span></div>' +
@@ -534,7 +534,7 @@
 
   function hoverIn(c) {
     const a = L.get(c.dataset.k);
-    if (!a || S.drag) return;
+    if (!a || (S.pd && S.pd.active)) return;
     S.hover = a.key;
     if (!c.title) c.title = tooltip(a);
     if (a.type === 'audio') { if (L.settings.audioHover) playAudio(c, a); return; }
@@ -585,112 +585,101 @@
     c.classList.remove('playing');
   }
 
-  /* ---- Native drag (Windows): a helper process starts a real file drag, AE places the layer ---- */
-  function startNativeDrag() {
-    if (!CEP.available || !Core.IS_WIN || !L.settings.nativeDragBeta || !Core.NativeDrag) return;
-    if (!S.nd) {
-      S.nd = new Core.NativeDrag(CEP.extPath);
-      S.nd.on('broken', msg => console.warn('[tfrog] drag helper:', msg));
-    }
-    S.nd.start();
-  }
-  function stopNativeDrag() { if (S.nd) S.nd.stop(); }
-  function useNative(list) {
-    return !!(S.nd && S.nd.ready && L.settings.nativeDragBeta && list.some(a => a.type !== 'preset'));
-  }
-  function nativeDragOut(list) {
-    const files = list.filter(a => a.type !== 'preset').map(a => a.path);
-    const t = L.thumbFor(list[0]);
-    const img = t && /\.(png|jpe?g|bmp|gif)$/i.test(t.path) ? t.path : '';
-    S.nativeDrag = list;
-    S.droppedInside = false;
-    let failed = false;
-    // If the helper really took over, this panel no longer gets mouse events until the drop.
-    // A mouse-up here means Windows didn't hand the drag over -> stop the helper, use the fallback.
-    const cleanupWatch = () => { window.removeEventListener('mouseup', onUp, true); };
-    const onUp = () => {
-      cleanupWatch();
-      if (!S.nativeDrag) return;
-      failed = true;
-      S.nativeDrag = null;
-      S.nd.lastErr = 'Windows didn\'t hand the drag to the helper';
-      S.nd.broken = true;
-      S.nd.stop();
-      toast('Native drag didn\'t take over – switched back to the normal drag. Grab the card again.', true);
-    };
-    window.addEventListener('mouseup', onUp, true);
-    const since = jsx('tfLib_maxId');
-    S.nd.drag(files, img).then(res => {
-      cleanupWatch();
-      if (failed) return;
-      // let a drop on the panel itself finish first
-      setTimeout(async () => {
-        const inside = S.droppedInside;
-        S.nativeDrag = null;
-        hideDZ(); hiTree(null);
-        if (!res) return;
-        if (res.ev === 'error') {
-          S.nd.broken = true;
-          toast('Native drag failed (' + res.message + ') – using the fallback: let go outside the panel to add to the comp.', true);
-          return;
-        }
-        if (res.effect) {
-          if (inside) return;
-          L.addRecent(list);
-          renderTreeCounts();
-          if (S.view.kind === 'recent') renderGrid(true);
-          const r = await since;
-          if (r && r.ok && typeof r.maxId === 'number' && L.settings.dropCleanup) {
-            setTimeout(() => jsx('tfLib_postDrop', { sinceId: r.maxId, opts: hostOpts(), assets: list.map(a => hostAsset(a)) }), 300);
-          }
-        } else if (res.ms < 120) {
-          // ended the moment it started: Windows didn't let the helper take the drag
-          S.nd.broken = true;
-          toast('Native drag doesn\'t work on this system – switched to the fallback (let go outside the panel).', true);
-        }
-      }, 150);
-    });
-  }
-
-  /* ---- Drag & drop into After Effects ----
-     AE doesn't accept file drops from CEP panels. So the panel watches where the drag ends:
-     released outside the panel = insert into the active comp (like a double-click).
-     If AE did import the files itself, the host script only tidies up. */
-  function onDragStart(e) {
+  /* ---- Drag a card into After Effects ----
+     AE doesn't accept drags from extension panels (it would show the 🚫 cursor). So this is no browser
+     drag-and-drop: the panel keeps the mouse while the button is down, shows its own ghost inside
+     the panel and a "copy" cursor everywhere. Let go outside the panel = add to the active comp
+     (like a double-click). Let go on a folder on the left = move the files there. Esc cancels. */
+  function onPointerDown(e) {
+    if (e.button !== 0) return;
     const c = cardOf(e);
     if (!c) return;
-    const k = c.dataset.k;
-    if (!S.sel.has(k)) { S.sel.clear(); S.sel.add(k); S.anchor = k; paintSel(); }
+    S.pd = { x: e.clientX, y: e.clientY, id: e.pointerId, card: c, active: false };
+  }
+  function onPointerMove(e) {
+    const d = S.pd;
+    if (!d) return;
+    if (!(e.buttons & 1)) { // button was released where we didn't hear about it -> use the last known position
+      if (d.active) finishDrag(null); else S.pd = null;
+      return;
+    }
+    if (!d.active) {
+      if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 6) return;
+      beginDrag(d);
+      if (!d.active) return;
+    }
+    d.lx = e.clientX; d.ly = e.clientY;
+    const inside = isInside(e.clientX, e.clientY);
+    const g = S.ghost;
+    if (g) {
+      g.style.display = inside ? 'block' : 'none';
+      g.style.transform = 'translate(' + (e.clientX + 14) + 'px,' + (e.clientY + 10) + 'px)';
+    }
+    const el = inside ? document.elementFromPoint(e.clientX, e.clientY) : null;
+    hiTree(el && el.closest ? el.closest('.tn[data-rel]:not([data-broken])') : null);
+    document.body.classList.toggle('drag-out', !inside);
+  }
+  function isInside(x, y) { return x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight; }
+  function beginDrag(d) {
+    const k = d.card.dataset.k;
+    if (!S.sel.has(k)) { S.sel.clear(); S.sel.add(k); S.anchor = k; paintSel(); status(); }
     const list = selected();
-    if (!list.length) { e.preventDefault(); return; }
-    detachMedia(c);
-    if (useNative(list)) { e.preventDefault(); nativeDragOut(list); return; }
-    S.drag = list;
-    S.droppedInside = false;
-    S.lastOver = Date.now();
-    const dt = e.dataTransfer;
-    dt.effectAllowed = 'copyMove';
-    list.filter(a => a.type !== 'preset').forEach((a, i) => dt.setData('com.adobe.cep.dnd.file.' + i, a.path));
-    dt.setData('application/x-tfrog-library', String(list.length));
+    if (!list.length) { S.pd = null; return; }
+    d.active = true;
+    d.list = list;
+    try { d.card.setPointerCapture(d.id); } catch (e) { /* ignore */ }
+    detachMedia(d.card);
+    closeMenu();
+    document.body.classList.add('dragging');
+    const g = document.createElement('div');
+    g.id = 'ghost';
+    const img = d.card.querySelector('.th img');
+    g.innerHTML = (img && img.src && d.card.classList.contains('has') ? '<img src="' + esc(img.src) + '" alt="">' : '<div class="gph">' + esc(phLabel(list[0])) + '</div>') +
+      '<span>' + esc(list.length > 1 ? list.length + ' assets' : list[0].name) + '</span>';
+    document.body.appendChild(g);
+    S.ghost = g;
     S.dragSince = CEP.available ? jsx('tfLib_maxId') : null;
   }
-  function releasedOutside(e) {
-    const x = e.clientX, y = e.clientY;
-    if (x || y || e.screenX || e.screenY) return x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight;
-    return Date.now() - S.lastOver > 700; // no coordinates -> panel saw no dragover lately
+  function endDragVisuals() {
+    document.body.classList.remove('dragging', 'drag-out');
+    if (S.ghost) { S.ghost.remove(); S.ghost = null; }
+    hiTree(null);
   }
-  function onDragEnd(e) {
-    const list = S.drag;
-    S.drag = null;
-    hideDZ(); hiTree(null);
+  function onPointerUp(e) {
+    const d = S.pd;
+    if (!d) return;
+    if (!d.active) { S.pd = null; return; }
+    e.preventDefault();
+    finishDrag(e);
+  }
+  function finishDrag(e) {
+    const d = S.pd;
+    S.pd = null;
+    if (!d || !d.active) return;
+    try { d.card.releasePointerCapture(d.id); } catch (x) { /* ignore */ }
+    const tn = hiEl;
+    endDragVisuals();
+    // the click that follows the mouse-up must not change the selection
+    S.swallowClick = true;
+    setTimeout(() => { S.swallowClick = false; }, 60);
+    const x = e && typeof e.clientX === 'number' ? e.clientX : d.lx, y = e && typeof e.clientY === 'number' ? e.clientY : d.ly;
     const pending = S.dragSince;
     S.dragSince = null;
-    if (!list || S.droppedInside || !releasedOutside(e)) return;
+    if (isInside(x, y)) {
+      if (tn) moveAssets(d.list, nodeDir(tn));
+      return;
+    }
     if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
+    const list = d.list;
     (pending || Promise.resolve(null)).then(r => {
       const payload = { sinceId: r && r.ok && typeof r.maxId === 'number' ? r.maxId : null, cleanup: !!L.settings.dropCleanup, opts: hostOpts(), assets: list.map(a => hostAsset(a)) };
-      setTimeout(() => runHost('tfLib_dropped', payload, list), 250);
+      runHost('tfLib_dropped', payload, list);
     });
+  }
+  function cancelDrag() {
+    const d = S.pd;
+    S.pd = null;
+    if (d && d.active) { try { d.card.releasePointerCapture(d.id); } catch (e) { /* ignore */ } endDragVisuals(); S.dragSince = null; }
   }
 
   /* ---- Files from Explorer / moving assets ---- */
@@ -715,13 +704,7 @@
   function hideDZ() { document.body.classList.remove('dz'); }
 
   function onDocDragOver(e) {
-    S.lastOver = Date.now();
     const tn = treeNodeOf(e);
-    if (S.drag || S.nativeDrag) {
-      // own assets: only a folder on the left is a valid target (= move)
-      if (tn) { e.preventDefault(); e.dataTransfer.dropEffect = S.nativeDrag ? 'copy' : 'move'; hiTree(tn); } else hiTree(null);
-      return;
-    }
     if (!hasFiles(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
@@ -730,13 +713,6 @@
   async function onDocDrop(e) {
     const tn = treeNodeOf(e);
     hideDZ(); hiTree(null);
-    const own = S.drag || S.nativeDrag;
-    if (own) {
-      e.preventDefault();
-      S.droppedInside = true;
-      if (tn) await moveAssets(own, nodeDir(tn));
-      return;
-    }
     if (!hasFiles(e)) return;
     e.preventDefault();
     const dir = tn ? nodeDir(tn) : currentDir();
@@ -1060,8 +1036,7 @@
       '<label class="chk"><input type="checkbox" id="sAbove"' + (s.aboveSelection ? ' checked' : '') + '> Add above the selected layer</label>' +
       '<label class="chk"><input type="checkbox" id="sPlay"' + (s.atPlayhead ? ' checked' : '') + '> Start at the playhead</label>' +
       '<div class="fr"><label>Scale</label><select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select></div>' +
-      (Core.IS_WIN ? '<label class="chk"><input type="checkbox" id="sNative"' + (s.nativeDragBeta ? ' checked' : '') + '> Native drag &amp; drop (experimental) – AE places the layer where you drop it</label><div id="sNativeState">' + nativeState() + '</div>' : '') +
-      '<label class="chk"><input type="checkbox" id="sDrop"' + (s.dropCleanup ? ' checked' : '') + '> Tidy up after a drop (project folder, duplicates, blend/fit, sequences)</label>' +
+      '<label class="chk"><input type="checkbox" id="sDrop"' + (s.dropCleanup ? ' checked' : '') + '> Tidy up imports (project folder, duplicates, blend/fit)</label>' +
       '<h3>Updates</h3>' +
       '<p class="hint">Installed: <b>v' + esc(L.version) + '</b> · from <span class="mono">github.com/' + esc(L.updateRepo) + '</span></p>' +
       '<label class="chk"><input type="checkbox" id="sAutoUpd"' + (s.autoUpdate ? ' checked' : '') + '> Check for updates when the panel opens</label>' +
@@ -1080,10 +1055,6 @@
       bindChk('#sPlay', 'atPlayhead');
       bindChk('#sDrop', 'dropCleanup');
       bindChk('#sAutoUpd', 'autoUpdate');
-      if ($('#sNative', md)) bindChk('#sNative', 'nativeDragBeta', () => {
-        if (s.nativeDragBeta) { if (S.nd) S.nd.broken = false; startNativeDrag(); } else stopNativeDrag();
-        setTimeout(() => { const el = $('#sNativeState', md); if (el) el.innerHTML = nativeState(); }, 1500);
-      });
       $('#sConc', md).addEventListener('change', e => { s.concurrency = Math.max(1, Math.min(6, +e.target.value || 2)); L.saveSettings(); });
       $('#sPf', md).addEventListener('change', e => { s.projectFolder = e.target.value.trim(); L.saveSettings(); });
       $('#sFit', md).addEventListener('change', e => { s.fit = e.target.value; L.saveSettings(); });
@@ -1139,13 +1110,6 @@
       if (S.view.kind === 'folder' && s.roots.indexOf(S.view.rootPath) < 0) S.view = { kind: 'all' };
       await L.scanAll();
     }
-  }
-  function nativeState() {
-    if (!L.settings.nativeDragBeta) return '<p class="hint">Off – drag a card out of the panel and let go over After Effects: it goes into the active comp at the playhead.</p>';
-    if (!S.nd) return '<p class="hint bad">Only inside After Effects on Windows.</p>';
-    if (S.nd.broken) return '<p class="hint bad">Not working here' + (S.nd.lastErr ? ': ' + esc(S.nd.lastErr.slice(0, 160)) : '') + ' – the fallback is used.</p>';
-    if (S.nd.ready) return '<p class="hint ok">✓ Ready – drop between layers and at the time you want.</p>';
-    return '<p class="hint">Starting …</p>';
   }
   // folder picker from inside an open dialog (without closing it)
   function pickFolderInline(title) {
@@ -1279,6 +1243,7 @@
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
     const mod = e.ctrlKey || e.metaKey;
     if (e.key === 'Escape') {
+      if (S.pd && S.pd.active) { cancelDrag(); return; }
       if (menuOpen()) closeMenu();
       else if (modalOpen()) { if (!$('#modal')._busy) closeModal(null); }
       else if (typing && e.target.id === 'q') { if (e.target.value) { e.target.value = ''; S.q = ''; $('.search').classList.remove('has'); renderGrid(); } else e.target.blur(); }

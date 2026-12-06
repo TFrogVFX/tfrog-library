@@ -78,7 +78,6 @@
     lastView: null,
     autoUpdate: true,
     ffmpegAsked: false,
-    nativeDragBeta: false,   // experimental native drag helper (Windows), off by default
     theme: 'ae',             // 'ae' = After Effects colors/font, 'tfrog' = tfrog look
     lastUpdateCheck: 0,
     updateRepo: ''
@@ -603,74 +602,6 @@
     return out;
   }
 
-  /* ---------- Native drag helper (Windows) ----------
-     helper/dragdrop.ps1 runs as one long-lived process. A drag command makes it start a real Windows
-     file drag (CF_HDROP + thumbnail), so After Effects handles the drop itself (layer order, start time). */
-  class NativeDrag extends EventEmitter {
-    constructor(extPath) {
-      super();
-      this.extPath = extPath;
-      this.proc = null;
-      this.ok = false;
-      this.broken = false;
-      this.pending = null;
-      this.buf = '';
-      this.lastErr = '';
-    }
-    get available() { return IS_WIN && !!this.extPath && exists(path.join(this.extPath, 'helper', 'dragdrop.ps1')); }
-    get ready() { return this.ok && !this.broken && !this.pending && !!this.proc; }
-    start() {
-      if (this.proc || !this.available) return;
-      const script = path.join(path.resolve(this.extPath), 'helper', 'dragdrop.ps1');
-      try {
-        this.proc = cp.spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script],
-          { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-      } catch (e) { this.lastErr = String(e); this.proc = null; return; }
-      this.proc.stdout.on('data', d => {
-        this.buf += d;
-        let i;
-        while ((i = this.buf.indexOf('\n')) >= 0) {
-          const line = this.buf.slice(0, i).trim();
-          this.buf = this.buf.slice(i + 1);
-          if (line) this._msg(line);
-        }
-      });
-      this.proc.stderr.on('data', d => { this.lastErr = (this.lastErr + String(d)).slice(-600); });
-      this.proc.on('error', e => { this.lastErr = String(e); });
-      this.proc.on('exit', () => {
-        this.ok = false;
-        this.proc = null;
-        if (this.pending) { const p = this.pending; this.pending = null; p({ ev: 'error', message: 'drag helper stopped' }); }
-        this.emit('exit');
-      });
-    }
-    _msg(line) {
-      let m;
-      try { m = JSON.parse(line); } catch (e) { return; }
-      if (m.ev === 'ready') { this.ok = true; this.emit('ready'); return; }
-      if (m.ev === 'error' && !this.pending) { this.lastErr = m.message || ''; this.broken = true; this.emit('broken', this.lastErr); return; }
-      if (this.pending) { const p = this.pending; this.pending = null; p(m); }
-    }
-    drag(files, image) {
-      return new Promise(resolve => {
-        if (!this.ready) { resolve(null); return; }
-        this.pending = resolve;
-        // ASCII-only JSON: no console code-page trouble with umlauts in paths
-        const line = JSON.stringify({ cmd: 'drag', files, image: image || '' })
-          .replace(/[\u007f-\uffff]/g, c => '\\u' + ('0000' + c.charCodeAt(0).toString(16)).slice(-4));
-        try { this.proc.stdin.write(line + '\n'); }
-        catch (e) { this.pending = null; resolve({ ev: 'error', message: String(e) }); }
-      });
-    }
-    stop() {
-      if (!this.proc) return;
-      try { this.proc.stdin.write('{"cmd":"quit"}\n'); } catch (e) { /* ignore */ }
-      try { this.proc.kill(); } catch (e) { /* ignore */ }
-      this.proc = null;
-      this.ok = false;
-    }
-  }
-
   /* ---------- Library ---------- */
   class Library extends EventEmitter {
     constructor(opts) {
@@ -1184,6 +1115,6 @@
 
   return {
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
-    Library, NativeDrag, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
+    Library, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
   };
 });
