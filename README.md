@@ -73,7 +73,7 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 | Action                                   | Result                                                                                  |
 |------------------------------------------|-----------------------------------------------------------------------------------------|
 | **Double-click** / **Enter**             | Adds the asset to the active comp – at the playhead, above the selected layer, with the folder's blend/fit |
-| **Drag** into the timeline / comp / project | Windows: a real file drag with the thumbnail under the cursor – After Effects places the layer where you drop it (between layers, at the time under the mouse, in the comp viewer at the mouse position). Then the panel tidies up (project folder, duplicates, blend/fit, sequences). |
+| **Drag** a card out of the panel and let go over After Effects | Added to the active comp at the playhead (same as double-click) |
 | Right-click                              | Add with Screen/Add/Multiply/…, replace selected layers, import only, favorite, show in Explorer |
 | Hover                                    | Video / sequence preview                                                                |
 | `Ctrl+F` or `/`                          | Search (names and folders)                                                              |
@@ -84,7 +84,13 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 
 Imports go into the project folder **"tfrog Library"**, with the library's folder structure rebuilt inside. Files that are already in the project are reused, not imported again. All of this can be changed under ⚙ › *Adding to After Effects*.
 
-> **How drag works:** After Effects doesn't accept drags from extension panels, only real Windows file drags. So on Windows the panel runs a small helper (`helper/dragdrop.ps1`, PowerShell) that starts a real file drag when you pull a card out – After Effects then handles the drop exactly like a file from Explorer. FFX presets and systems where the helper can't run use the fallback: let go anywhere outside the panel and the asset goes into the active comp at the playhead. Switch under ⚙ › *Native drag & drop*.
+> **How drag works:** After Effects doesn't accept drags from extension panels, only real Windows file drags. So the panel watches where you let go: outside the panel = add to the active comp at the playhead. The cursor may show a 🚫 over After Effects – letting go still works.
+>
+> **Experimental (Windows):** ⚙ › *Native drag & drop* runs a small helper (`helper/dragdrop.ps1`) that starts a real file drag, so After Effects places the layer itself – between layers, at the time under the mouse. If Windows doesn't hand the drag over, the panel switches back automatically.
+
+## Look
+
+⚙ › *Theme*: **After Effects** (default) takes AE's panel color, highlight color and UI font – including the brightness set in AE's Preferences › Appearance – and uses AE-like compact spacing. **tfrog** is the dark/lime look.
 
 ## Where things are
 
