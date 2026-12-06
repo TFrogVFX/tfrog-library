@@ -1,6 +1,6 @@
 {
-  "version": "1.6.0",
-  "notes": "Drag folders in the left bar to rearrange the AE project (AE only), AMVerge scene thumbnails are ignored, faster thumbnails for many short clips (batches, GPU starts once per batch), MKV/WebM",
+  "version": "1.7.0",
+  "notes": "AE names shown in the panel (also renames done in AE), multi-select folders and drag them together, AMVerge pictures used as thumbnails (no second thumbnail), hover mode that plays the clip itself (no extra files)",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "aea544928aa02ab43774cfbdc97cf0d38c973266233c54bcb0cd36213e23552a",
+      "sha256": "80a74e44bb8e4ef368b00bb1a223e2225cbc376ec85000185d1ed2ca0d0e9b0c",
       "size": 1849
     },
     {
@@ -24,8 +24,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "ebf8ab3e28137ce6a946bb537f01246fb0134d6881427f709fc22e95b19ea52c",
-      "size": 26880
+      "sha256": "63fa80c4289b5a8ebec53418282ab01504eaf1730a3f4f0b99f45f36c60d098a",
+      "size": 27053
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -59,8 +59,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "3d1d9b542c4614df28049eb4baef2ec5c8256086dd1ce26f77f14026637b778d",
-      "size": 133290
+      "sha256": "00c80e36c28291bb7231bccadd792f6175d2940d07225b08a888da41b0e8d16a",
+      "size": 142135
     },
     {
       "path": "js/cep.js",
@@ -69,8 +69,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "ba9931ae23b3b5d555d0888ef15ec9817a907606a7e4448d904bea4355cb1e17",
-      "size": 99093
+      "sha256": "7bac544519e3441588e845380c9ac9bb7f87323d947fb52c61a73ddfc64a37c7",
+      "size": 102118
     },
     {
       "path": "jsx/host.jsx",

@@ -50,7 +50,7 @@
   const BROWSER_IMG = new Set(['png', 'jpg', 'jpeg', 'bmp', 'svg', 'gif', 'webp']);
   const SIDE_IMG = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg']);
   const SIDE_VID = new Set(['webm', 'mp4']);
-  const PAIR_IMG = new Set(['jpg', 'jpeg', 'png', 'webp']); // clip.mp4 + clip.jpg (AMVerge, many cutters): the image is ignored
+  const PAIR_IMG = new Set(['jpg', 'jpeg', 'png', 'webp']); // clip.mp4 + clip.jpg (AMVerge, many cutters): the image is the clip's thumbnail
 
   const BLEND_MODES = [
     ['normal', 'Normal'], ['screen', 'Screen'], ['add', 'Add'], ['lighten', 'Lighten'],
@@ -65,13 +65,13 @@
     ffmpeg: '',
     gridCols: 4,
     thumbRes: 'medium',      // small | medium | large
-    hoverMode: 'scrub',      // scrub (frame strip) | video (webm)
+    hoverMode: 'scrub',      // scrub (frame strip) | clip (play the file itself, no extra files) | video (webm)
     cacheMode: 'central',    // central = one thumbnail folder with a subfolder per library folder | library = hidden folder inside each library folder
     cachePath: '',           // central thumbnail folder, '' = default (%LOCALAPPDATA%\tfrog\Library\Thumbnails)
     rootOpts: {},            // per library folder (normKey): { scan: include subfolders, thumbs: 'fast' | 'slow' | 'later' }
     subView: {},             // "show subfolder contents" per folder ('<rootKey>|<rel>'), inherited by subfolders
     newFolderThumbs: 'fast', // thumbnails for newly added folders: fast | slow | later
-    pairThumbs: true,        // clip.mp4 + clip.jpg: ignore the image (AMVerge's scene thumbnails)
+    pairThumbs: true,        // clip.mp4 + clip.jpg: the image is the clip's thumbnail, not an asset (AMVerge)
     batchThumbs: true,       // several short clips per ffmpeg run
     gpuDecode: 'auto',       // auto (big/long clips) | on | off
     bgPreviews: false,       // hover videos in the background (only for hoverMode "video")
@@ -290,6 +290,7 @@
 
   async function genThumb(ff, a, meta, dir, ck, size, stripW, o) {
     o = o || {};
+    const wantT = o.thumb !== false, wantS = o.strip !== false && (a.type === 'video' || a.type === 'sequence');
     await fsp.mkdir(path.join(dir, 'thumbs'), { recursive: true });
     const png = !!(meta.alpha || meta.pix === 'pal8' || a.type === 'audio');
     const rel = 'thumbs/' + ck + (png ? '.png' : '.jpg');
@@ -304,8 +305,8 @@
     const res = { thumb: null, strip: null, sn: 0, hw: !!o.hw };
     const ok = p => { try { return fs.statSync(p).size > 0; } catch (e) { return false; } };
 
-    // videos + sequences: thumbnail and hover strip in ONE ffmpeg run
-    if (a.type === 'video' || a.type === 'sequence') {
+    // videos + sequences: thumbnail and hover strip in ONE ffmpeg run (or only one of them)
+    if (wantS) {
       await fsp.mkdir(path.join(dir, 'strips'), { recursive: true });
       const srel = 'strips/' + ck + '.jpg';
       const sout = path.join(dir, srel);
@@ -324,29 +325,35 @@
         const fr = seqFrames(a, STRIP_N);
         nS = fr.length;
         fr.forEach(f => { inp = inp.concat(trc(ext), ['-i', f]); });
-        inp = inp.concat(trc(ext), ['-i', a.seq.mid]);
-        fc = stack(fr.length, 0) + '[' + fr.length + ':v]' + vfT + '[t]';
+        fc = stack(fr.length, 0);
+        if (wantT) { inp = inp.concat(trc(ext), ['-i', a.seq.mid]); fc += '[' + fr.length + ':v]' + vfT + '[t]'; }
       } else if (dur > 60) {
         // long clips: jump to 10 points instead of reading the whole file
         for (let i = 0; i < STRIP_N; i++) inp = inp.concat(hw, ['-noaccurate_seek', '-ss', (dur * (i + 0.5) / STRIP_N).toFixed(3), '-i', a.path]);
-        inp = inp.concat(hw, ['-ss', (dur * 0.3).toFixed(3), '-i', a.path]);
-        fc = stack(STRIP_N, 0) + '[' + STRIP_N + ':v]' + vfT + '[t]';
+        fc = stack(STRIP_N, 0);
+        if (wantT) { inp = inp.concat(hw, ['-ss', (dur * 0.3).toFixed(3), '-i', a.path]); fc += '[' + STRIP_N + ':v]' + vfT + '[t]'; }
       } else {
         inp = hw.concat(['-skip_frame', 'noref', '-i', a.path]); // B-frames aren't needed for 10 frames
         const fps = dur > 0 ? Math.max(0.01, STRIP_N / dur) : 2;
         const mid = Math.floor(STRIP_N * 0.3);
-        fc = '[0:v]fps=' + fps.toFixed(5) + ',split=2[a][b];' +
-          '[a]scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1[s];' +
-          "[b]select='eq(n\\," + mid + ")'," + vfT + '[t]';
+        fc = wantT
+          ? '[0:v]fps=' + fps.toFixed(5) + ',split=2[a][b];' +
+            '[a]scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1[s];' +
+            "[b]select='eq(n\\," + mid + ")'," + vfT + '[t]'
+          : '[0:v]fps=' + fps.toFixed(5) + ',scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1[s]';
       }
-      const r = await run(ff, PRE.concat(inp, ['-filter_complex', fc,
-        '-map', '[t]', '-frames:v', '1'], enc, ['-update', '1', out,
-        '-map', '[s]', '-frames:v', '1', '-q:v', '4', '-strict', 'unofficial', '-update', '1', sout]), 180000, o.prio);
+      fc = fc.replace(/;$/, '');
+      const r = await run(ff, PRE.concat(inp, ['-filter_complex', fc],
+        wantT ? ['-map', '[t]', '-frames:v', '1'].concat(enc, ['-update', '1', out]) : [],
+        ['-map', '[s]', '-frames:v', '1', '-q:v', '4', '-strict', 'unofficial', '-update', '1', sout]), 180000, o.prio);
       if (ok(sout)) { res.strip = srel; res.sn = Math.max(1, nS); }
-      if (ok(out) && (res.strip || !o.hw)) { res.thumb = rel; return res; }
+      if (!wantT && res.strip) return res;
+      if (wantT && ok(out) && (res.strip || !o.hw)) { res.thumb = rel; return res; }
       if (r.code !== 0 && !res.strip) log('strip/thumb failed for ' + a.file + ': ' + lastLine(r.err));
       if (o.hw) { const e = new Error(lastLine(r.err)); e.hw = true; throw e; } // caller retries without GPU
+      if (!wantT) throw new Error(lastLine(r.err));
     }
+    if (!wantT) return res;
 
     let tries;
     if (a.type === 'audio') {
@@ -396,6 +403,7 @@
     const mid = Math.floor(STRIP_N * 0.3);
     for (let k = 0; k < items.length; k++) {
       const { a, meta, dir } = items[k];
+      const wT = items[k].need.thumb, wS = items[k].need.strip;
       await fsp.mkdir(path.join(dir, 'thumbs'), { recursive: true });
       await fsp.mkdir(path.join(dir, 'strips'), { recursive: true });
       const png = !!(meta.alpha || meta.pix === 'pal8');
@@ -404,16 +412,18 @@
       [out, sout].forEach(f => { try { fs.unlinkSync(f); } catch (e) { /* ignore */ } });
       inp.push(...hw, '-i', a.path);
       const fps = Math.max(0.01, STRIP_N / meta.dur);
-      fc.push('[' + k + ':v]fps=' + fps.toFixed(5) + ',split=2[a' + k + '][b' + k + '];' +
-        '[a' + k + ']scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1[s' + k + '];' +
-        '[b' + k + "]select='eq(n\\," + mid + ")'," + scaleF(size) + (png ? '' : ':out_range=full') + '[t' + k + ']');
-      outs.push('-map', '[t' + k + ']', '-frames:v', '1', ...(png ? ['-pix_fmt', 'rgba'] : ['-q:v', '3', '-strict', 'unofficial']), '-update', '1', out,
-        '-map', '[s' + k + ']', '-frames:v', '1', '-q:v', '4', '-strict', 'unofficial', '-update', '1', sout);
-      res.push({ rel, srel, out, sout });
+      const tChain = "select='eq(n\\," + mid + ")'," + scaleF(size) + (png ? '' : ':out_range=full') + '[t' + k + ']';
+      const sChain = 'scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1[s' + k + ']';
+      const head = '[' + k + ':v]fps=' + fps.toFixed(5);
+      fc.push(wT && wS ? head + ',split=2[a' + k + '][b' + k + '];[a' + k + ']' + sChain + ';[b' + k + ']' + tChain
+        : wT ? head + ',' + tChain : head + ',' + sChain);
+      if (wT) outs.push('-map', '[t' + k + ']', '-frames:v', '1', ...(png ? ['-pix_fmt', 'rgba'] : ['-q:v', '3', '-strict', 'unofficial']), '-update', '1', out);
+      if (wS) outs.push('-map', '[s' + k + ']', '-frames:v', '1', '-q:v', '4', '-strict', 'unofficial', '-update', '1', sout);
+      res.push({ rel, srel, out, sout, wT, wS });
     }
     const r = await run(ff, PRE.concat(inp, ['-filter_complex', fc.join(';')], outs), 120000 + 20000 * items.length, o.prio);
     const ok = p => { try { return fs.statSync(p).size > 0; } catch (e) { return false; } };
-    return { code: r.code, err: r.err, items: res.map(x => ok(x.out) && ok(x.sout) ? { thumb: x.rel, strip: x.srel, sn: STRIP_N } : null) };
+    return { code: r.code, err: r.err, items: res.map(x => (!x.wT || ok(x.out)) && (!x.wS || ok(x.sout)) ? { thumb: x.wT ? x.rel : undefined, strip: x.wS ? x.srel : undefined, sn: STRIP_N } : null) };
   }
 
 
@@ -541,11 +551,19 @@
         const ext = extOf(f), type = TYPE_BY_EXT[ext];
         if (type) cands.push({ name: f, ext, type });
       }
-      // an image with the same name as a clip (clip_0001.mp4 + clip_0001.jpg, e.g. AMVerge) is left out completely:
-      // no asset of its own, no image sequence, not used as thumbnail
+      // an image with the same name as a clip (clip_0001.mp4 + clip_0001.jpg, e.g. AMVerge) is not an asset of its own
+      // (and no image sequence) – it is used as that clip's thumbnail, so no second thumbnail is made
       if (opts.pairThumbs !== false && node.cfg.pairThumbs !== false) {
         const vids = new Set(cands.filter(c => c.type === 'video').map(c => stem(c.name).toLowerCase()));
-        if (vids.size) cands = cands.filter(c => !(c.type === 'image' && PAIR_IMG.has(c.ext) && vids.has(stem(c.name).toLowerCase())));
+        if (vids.size) {
+          cands = cands.filter(c => {
+            const k = stem(c.name).toLowerCase();
+            if (c.type !== 'image' || !PAIR_IMG.has(c.ext) || !vids.has(k)) return true;
+            const sd = side[k] || (side[k] = {});
+            if (!sd.thumb) { sd.thumb = path.join(node.path, c.name); sd.pair = true; }
+            return false;
+          });
+        }
       }
 
       const seqMode = node.cfg.sequences;
@@ -1153,16 +1171,37 @@
       const e = this.entry(a);
       return !(e && e.preview === null);
     }
+    // what is still missing for an asset: meta (probe), own thumbnail, hover strip
+    // - a clip with its own picture next to it (AMVerge, *.preview.jpg) gets no second thumbnail
+    // - hover mode "clip" plays the file itself: no strip for clips the panel can play
+    _needs(a, meta) {
+      const e = this.entry(a) || {};
+      const m = meta || e.meta;
+      const vid = a.type === 'video' || a.type === 'sequence';
+      let strip = vid;
+      if (strip && this.settings.hoverMode === 'clip' && this.clipPlayable(a, m)) strip = false;
+      if (strip && a.side && a.side.video) strip = false;
+      const own = !(a.side && a.side.thumb);
+      return {
+        meta: !m,
+        thumb: own && (e.thumb === undefined || (!!e.thumb && e.tsz !== undefined && e.tsz !== this.thumbSize())),
+        strip: strip && e.strip === undefined
+      };
+    }
     _needsThumb(a) {
       if (!this.ff) return false;
       if (!this.thumbable(a)) return false;
       const e = this.entry(a);
-      if (!e || e.thumb === undefined) return true;
-      if (e.thumb === null) return false;                                    // failed before - don't retry every scan
-      if (e.tsz !== undefined && e.tsz !== this.thumbSize()) return true;    // thumbnail size changed
-      if ((a.type === 'video' || a.type === 'sequence') && e.strip === undefined) return true; // no hover strip yet
-      return false;
+      if (e && e.thumb === null) return false;                               // failed before - don't retry every scan
+      const n = this._needs(a);
+      return n.meta || n.thumb || n.strip;
     }
+    // can the panel play this clip itself (hover mode "clip")? H.264/VP8/VP9/AV1 without alpha
+    clipPlayable(a, m) {
+      m = m || this.meta(a);
+      return a.type === 'video' && !!m && /^(h264|vp8|vp9|av1)$/.test(m.codec || '') && !m.alpha && !(this._noClip && this._noClip.has(a.key));
+    }
+    clipFailed(a) { (this._noClip || (this._noClip = new Set())).add(a.key); this.prioritize(a); }
     /* --- Sound preview (player) --- */
     hasSound(a) {
       if (a.type === 'audio') return true;
@@ -1328,8 +1367,14 @@
         need.forEach((x, i) => { x.meta = metas[i]; x.fresh = !!metas[i]; });
       }
       items.forEach(x => { if (!x.meta) x.meta = x.cur.meta || null; });
-      const ok = items.filter(x => x.meta && x.meta.w && x.meta.dur > 0 && x.meta.dur <= 60);
-      const rest = items.filter(x => ok.indexOf(x) < 0);
+      const ok = [], rest = [];
+      for (const x of items) {
+        if (!x.meta || !x.meta.w || !(x.meta.dur > 0) || x.meta.dur > 60) { rest.push(x); continue; }
+        x.need = this._needs(x.a, x.meta);
+        if (x.need.thumb || x.need.strip) { ok.push(x); continue; }
+        // nothing to make (own thumbnail next to the clip + played directly on hover): just remember the probe
+        if (x.fresh && this.caches.has(x.a.root)) { x.c.patch(x.a, { meta: x.meta }); this.emit('thumb', x.a); }
+      }
       if (ok.length) {
         const size = this.thumbSize(), stripW = this.stripWidth();
         const hw = !this._hwOff && ok.every(x => wantHw(this.settings.gpuDecode, x.a, x.meta));
@@ -1343,14 +1388,19 @@
           const g = r.items[i];
           if (!g) { rest.push(x); return; }
           if (!this.caches.has(x.a.root)) return;
-          const f = { thumb: g.thumb, tsz: size, strip: g.strip, sn: g.sn, tv: Date.now() };
+          const f = { tv: Date.now() };
+          if (x.need.thumb) { f.thumb = g.thumb; f.tsz = size; }
+          if (x.need.strip) { f.strip = g.strip; f.sn = g.sn; }
           if (x.fresh) f.meta = x.meta;
           x.c.patch(x.a, f);
           this.emit('thumb', x.a);
         });
       }
       // anything the batch couldn't do (broken file, long clip, no video stream …): one by one as before
-      for (const x of rest) await this._runThumb(x.a, slow);
+      for (const x of rest) {
+        if (x.fresh && this.caches.has(x.a.root)) x.c.patch(x.a, { meta: x.meta }); // no second probe
+        await this._runThumb(x.a, slow);
+      }
     }
     _queuedLo() {
       if (this.paused) return false;
@@ -1415,29 +1465,31 @@
       const cur = c.get(a) || {};
       const f = {};
       const prio = slow ? PRIO_SLOW : PRIO_FAST;
+      let need = { thumb: true, strip: true };
       try {
         if (!cur.meta && this.thumbable(a)) f.meta = await probe(this.ff.path, a, prio);
         if (this.thumbable(a)) {
           const size = this.thumbSize(), meta = f.meta || cur.meta || {};
-          const hw = !this._hwOff && wantHw(this.settings.gpuDecode, a, meta);
-          let r;
-          try { r = await genThumb(this.ff.path, a, meta, c.dir, a.ck, size, this.stripWidth(), { prio, hw }); }
-          catch (e) {
-            if (!e.hw) throw e;
-            // GPU decoding failed for this file -> CPU; after a few failures without any success: CPU only
-            this._hwFail = (this._hwFail || 0) + 1;
-            if (this._hwFail >= 4 && !this._hwOk) this._hwOff = true;
-            r = await genThumb(this.ff.path, a, meta, c.dir, a.ck, size, this.stripWidth(), { prio, hw: false });
+          need = this._needs(a, meta);
+          if (need.thumb || need.strip) {
+            const o = { prio, hw: !this._hwOff && wantHw(this.settings.gpuDecode, a, meta), thumb: need.thumb, strip: need.strip };
+            let r;
+            try { r = await genThumb(this.ff.path, a, meta, c.dir, a.ck, size, this.stripWidth(), o); }
+            catch (e) {
+              if (!e.hw) throw e;
+              // GPU decoding failed for this file -> CPU; after a few failures without any success: CPU only
+              this._hwFail = (this._hwFail || 0) + 1;
+              if (this._hwFail >= 4 && !this._hwOk) this._hwOff = true;
+              r = await genThumb(this.ff.path, a, meta, c.dir, a.ck, size, this.stripWidth(), Object.assign({}, o, { hw: false }));
+            }
+            if (r.hw) this._hwOk = (this._hwOk || 0) + 1;
+            if (need.thumb) { f.thumb = r.thumb; f.tsz = size; }
+            if (need.strip) { f.strip = r.strip; f.sn = r.sn; }
+            f.tv = Date.now();
           }
-          if (r.hw) this._hwOk = (this._hwOk || 0) + 1;
-          f.thumb = r.thumb;
-          f.tsz = size;
-          f.strip = r.strip;
-          f.sn = r.sn;
-          f.tv = Date.now();
         }
       } catch (err) {
-        f.thumb = null;
+        if (need.thumb) f.thumb = null; else f.strip = null; // don't try again on every scan
         f.err = String(err && err.message || err).slice(0, 300);
       }
       if (!this.caches.has(a.root)) return; // folder was removed meanwhile
