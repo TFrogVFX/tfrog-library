@@ -847,12 +847,20 @@
     const home = os.homedir();
     const la = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
     const ad = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    // AMVerge 2 writes where its AI runtime is: %APPDATA%\app.amverge\extension_sync\paths.json
+    const pj = readJson(path.join(ad, 'app.amverge', 'extension_sync', 'paths.json'), null);
+    if (pj && pj.runtime_dir) {
+      const hf = pj.hf_home_dir || path.join(path.dirname(pj.runtime_dir), 'hf-cache');
+      add(path.join(pj.runtime_dir, 'pyenv', exe), hf, 'amverge');
+      add(path.join(pj.runtime_dir, 'runtime', 'pyenv', exe), hf, 'amverge');
+    }
     const roots = [];
     const custom = readText(path.join(ad, 'app.amverge', 'ai_storage_path.txt')).trim();
     if (custom) roots.push(custom);
     if (IS_WIN) {
       roots.push(path.join(la, 'AMVerge'), path.join(la, 'AMVerge', 'ai'), path.join(la, 'Programs', 'AMVerge', 'ai'));
-      'CDEFGH'.split('').forEach(d => roots.push(d + ':\\AMVerge\\ai'));
+      // other drives only if nothing was found yet (checking network drives can be slow)
+      if (!found.length) 'CDEFGH'.split('').forEach(d => roots.push(d + ':\\AMVerge\\ai'));
     } else {
       roots.push(path.join(home, 'Library', 'Application Support', 'AMVerge'), path.join(home, '.local', 'share', 'AMVerge'));
     }
@@ -1444,6 +1452,12 @@
       this.batch = { total: this.batch.done + this.jobs.size, done: this.batch.done, t0: this.batch.t0 };
       this._progress();
     }
+    // missing thumbnails of all library folders in one pass
+    thumbsMissingAll() {
+      const m = new Map();
+      for (const a of this.assets) if (this._needsThumb(a)) m.set(a.root, (m.get(a.root) || 0) + 1);
+      return m;
+    }
     thumbsMissing(rp) {
       let n = 0;
       for (const a of this.assets) if ((!rp || a.root === rp) && this._needsThumb(a)) n++;
@@ -1632,6 +1646,26 @@
       try { return fs.readdirSync(p, { withFileTypes: true }).filter(d => d.isDirectory() && d.name[0] !== '.' && d.name !== CACHE_DIR).length; }
       catch (e) { return 0; }
     }
+    // size of a folder's thumbnails without blocking the panel (tens of thousands of files take seconds on Windows)
+    async cacheSizeAsync(rp) {
+      this._sizeC = this._sizeC || new Map();
+      const hit = this._sizeC.get(rp);
+      if (hit && Date.now() - hit.t < 120000) return hit.n;
+      let n = 0;
+      const walk = async d => {
+        let ents;
+        try { ents = await fsp.readdir(d, { withFileTypes: true }); } catch (e) { return; }
+        const files = ents.filter(e => !e.isDirectory());
+        for (let i = 0; i < files.length; i += 128) {
+          const st = await Promise.all(files.slice(i, i + 128).map(f => fsp.stat(path.join(d, f.name)).catch(() => null)));
+          for (const x of st) if (x) n += x.size;
+        }
+        for (const e of ents) if (e.isDirectory()) await walk(path.join(d, e.name));
+      };
+      await walk(this.cacheFor(rp).dir);
+      this._sizeC.set(rp, { n, t: Date.now() });
+      return n;
+    }
     cacheSize(rp) {
       const c = this.cacheFor(rp);
       let n = 0;
@@ -1726,7 +1760,15 @@
     }
 
     /* --- AI search --- */
-    aiEnv() { return findAiEnv(this.settings); }
+    // looking for Python/AMVerge touches many paths -> remembered for a minute
+    aiEnv(fresh) {
+      const k = [this.settings.aiPython, this.settings.aiHfHome, this.settings.aiModel].join('|');
+      const c = this._envC;
+      if (!fresh && c && c.k === k && Date.now() - c.t < 60000) return c.v;
+      const v = findAiEnv(this.settings);
+      this._envC = { k, v, t: Date.now() };
+      return v;
+    }
     aiModel() { return String(this.settings.aiModel || AI_MODEL).trim(); }
     _aiTouch() {
       clearTimeout(this._aiIdle);

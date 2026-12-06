@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1
+- **Settings open instantly:** the thumbnail sizes per folder are counted in the background (tens of thousands of files blocked the panel for seconds on Windows), the AI environment is looked up after the dialog is shown and remembered for a minute; missing thumbnails are counted in one pass.
+- AI search finds AMVerge 2's runtime via its `extension_sync/paths.json`; other drives are only searched if nothing was found.
+
 ## 1.7.0
 - **AE names in the panel:** folders renamed for After Effects (right-click › *Name in After Effects*, or by hand in the AE project panel) show that name in the left bar, breadcrumb and search; hover shows the name on disk.
 - **Several folders at once:** Ctrl/Shift-click folders in the left bar, drag them together onto another folder (AE only); *Back to library structure in AE* for all selected.
