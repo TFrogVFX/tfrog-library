@@ -476,10 +476,6 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 .sn-wave canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .sn-played { position: absolute; top: 0; bottom: 0; left: 0; width: 0; background: var(--acc2); pointer-events: none; }
 .sn-ph { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; background: var(--acc); pointer-events: none; }
-.sn-keys { position: relative; height: 14px; margin-top: -2px; border-radius: 3px; background: var(--bg3); }
-.sn-keys.dis { opacity: .35; }
-.sn-keys i { position: absolute; top: 2px; width: 9px; height: 9px; margin-left: -4.5px; transform: rotate(45deg); background: var(--tx2); border: 1px solid var(--bg); cursor: ew-resize; }
-.sn-keys i.on { background: var(--acc); }
 .sn-kn { color: var(--mut); font-size: 11px; }
 .sn-anim select { height: 22px; padding: 1px 5px; }
 .sn-main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 8px; align-items: start; }
@@ -527,3 +523,17 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 .sn-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; }
 .sn-line > label:first-child { color: var(--mut); font-size: 11px; min-width: 64px; }
 .sn-line select { flex: 1 1 140px; min-width: 0; }
+/* keyframe rows (position + animated sliders) */
+.sn-keys { height: auto; min-height: 20px; background: transparent; margin-top: 2px; position: relative; outline: none; display: flex; flex-direction: column; gap: 2px; user-select: none; }
+.sn-lane { position: relative; height: 20px; border-radius: 3px; background: var(--bg3); cursor: crosshair; }
+.sn-lane.empty { height: auto; padding: 3px 8px; color: var(--mut); font-size: 11px; cursor: default; }
+.sn-lane b { position: absolute; left: 6px; top: 3px; font-size: 9.5px; font-weight: 500; color: var(--mut); pointer-events: none; letter-spacing: .03em; opacity: .8; }
+.sn-lane i { position: absolute; top: 4px; width: 12px; height: 12px; margin-left: -6px; transform: rotate(45deg); background: var(--tx2); border: 1.5px solid var(--bg); cursor: grab; border-radius: 1px; z-index: 1; }
+.sn-lane i::after { content: ''; position: absolute; inset: -6px; }
+.sn-lane i:hover { background: var(--tx); transform: rotate(45deg) scale(1.15); }
+.sn-lane i.on { background: var(--acc); }
+.sn-keys:focus-visible { box-shadow: 0 0 0 1px var(--acc); border-radius: 3px; }
+.sn-box { display: none; position: absolute; border: 1px solid var(--acc); background: var(--acc2); pointer-events: none; z-index: 2; }
+.sn-row label .sw { background: none; border: 1px solid transparent; color: var(--mut); cursor: pointer; padding: 0 3px; margin-right: 4px; border-radius: 3px; font-size: 11px; line-height: 14px; }
+.sn-row label .sw:hover { color: var(--tx); border-color: var(--line2); }
+.sn-row label .sw.on { color: var(--acc); border-color: var(--acc); }

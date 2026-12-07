@@ -162,7 +162,12 @@
     }, { passive: true });
     if (window.ResizeObserver) new ResizeObserver(debounce(() => { layoutGrid(); renderRange(true); }, 60)).observe($('#gridwrap'));
     $('#qAi').addEventListener('click', () => setAiMode(!S.aiMode));
-    q.addEventListener('keydown', e => { if (e.key === 'Enter' && S.aiMode) { e.preventDefault(); runAiSearch(q.value.trim()); } });
+    q.addEventListener('keydown', e => {
+      if (e.key !== 'Enter') return;
+      if (S.aiMode) { e.preventDefault(); runAiSearch(q.value.trim()); return; }
+      // typed command: "color correct" (or "cc") + Enter
+      if (/^\s*(colou?r ?correct(ion)?|cc)\s*$/i.test(q.value)) { e.preventDefault(); q.value = ''; S.q = ''; $('.search').classList.remove('has'); renderGrid(); colorCorrect(false); }
+    });
     q.addEventListener('paste', e => {
       const cd = e.clipboardData;
       if (cd && cd.files && cd.files.length && /^image\//.test(cd.files[0].type)) { e.preventDefault(); searchByPicture(cd); }
@@ -1416,7 +1421,54 @@
       { label: 'Upscale …', hint: list ? '' : 'AI', act: go('upscale', vis), dis: !!list && !vis.length },
       { label: 'Depth map …', hint: list ? '' : 'AI', act: go('depth', vis), dis: !!list && !vis.length },
       { label: 'Sound in space …', act: go('sound', snd && snd.slice(0, 1)), dis: !!list && !snd.length }
-    ];
+    ].concat(list ? [] : [
+      { sep: true },
+      { label: 'Color correct selected layers', hint: 'beta', act: () => colorCorrect(false) },
+      { label: 'Color correct – this frame only', sub: true, act: () => colorCorrect(true) }
+    ]);
+  }
+
+  /* ---- Color correct (experimental): Levels (Individual Controls) on the selected layers, R/G/B input
+     black + white moved to where each channel really starts and ends (0–100 in Lumetri's RGB parade) ---- */
+  async function colorCorrect(frameOnly) {
+    if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
+    if (!L.ff) { ffmpegDialog(); return; }
+    const r = await jsx('tfLib_ccFrames', { frame: !!frameOnly, n: 10 });
+    if (!r || !r.ok) { toast('Color correct: ' + ((r && r.error) || 'no answer'), true); return; }
+    if (!r.items.length) { toast('Select a footage layer in the comp first.', true); return; }
+    const items = r.items.filter(x => !x.error);
+    const msgs = r.items.filter(x => x.error).map(x => x.layerName + ': ' + x.error);
+    if (!items.length) { toast('Color correct – ' + msgs.join(' | '), true); return; }
+    toast('Color correct: measuring ' + plural(items.length, 'layer') + ' …');
+    const out = [];
+    for (const x of items) {
+      try {
+        const lv = await L.analyzeLevels(x.times.map(t => ccFrame(x, t)));
+        out.push({ comp: x.comp, layer: x.layer, lid: x.lid, layerName: x.layerName, lv });
+      } catch (e) { msgs.push(x.layerName + ': ' + e.message); }
+    }
+    if (out.length) {
+      const a = await jsx('tfLib_ccApply', { items: out });
+      if (!a || !a.ok) { toast('Color correct: ' + ((a && a.error) || 'no answer'), true); return; }
+      (a.msgs || []).forEach(m => msgs.push(m));
+      if (a.done) {
+        const pc = v => Math.round(v * 100);
+        const lv = out[0].lv, rng = (c, k) => c + ' ' + pc(lv[k][0]) + '–' + pc(lv[k][1]);
+        toast((a.done === 1 ? 'Levels set – ' + [rng('R', 'r'), rng('G', 'g'), rng('B', 'b')].join(' · ') + ' → 0–100' : 'Levels set on ' + plural(a.done, 'layer')) + (msgs.length ? ' (' + msgs.join(' | ') + ')' : ''), false);
+        return;
+      }
+    }
+    toast('Color correct – ' + msgs.join(' | '), true);
+  }
+  // an image sequence: the file of that frame
+  function ccFrame(x, t) {
+    const base = Core.path.basename(x.path);
+    const m = !x.still && /\.(png|jpe?g|tiff?|bmp|exr|tga|dpx|webp)$/i.test(base) ? /^(.*?)(\d+)(\.[^.]+)$/.exec(base) : null;
+    if (m) {
+      const n = parseInt(m[2], 10) + Math.round(t * (x.fps || 24));
+      return { path: Core.path.join(Core.path.dirname(x.path), m[1] + String(n).padStart(m[2].length, '0') + m[3]), t: 0 };
+    }
+    return { path: x.path, t: x.still ? 0 : t };
   }
   function toolApi() {
     return {
