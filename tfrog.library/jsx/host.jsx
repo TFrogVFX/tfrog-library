@@ -236,7 +236,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.10.0";
+var TFLIB_HOST_VERSION = "1.11.0";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -765,6 +765,67 @@ function tfLib_ccApply(json) {
                 try { if (fx.propertyIndex !== 1) fx.moveTo(1); } catch (e2) {}
                 r.done++;
             } catch (e3) { r.msgs.push(String(x.layerName || "") + ": " + e3.toString()); }
+        }
+    } catch (e) { r.ok = false; r.error = e.toString(); }
+    app.endUndoGroup();
+    return _tfJSON(r);
+}
+
+/* ---------- Scene cut in After Effects: split the layer at every cut, or put markers there ----------
+   { mode: split|markers, items: [{ src: { comp, layer, lid, layerName } | null, path, segs, cuts: [seconds in the file] }] } */
+function tfLib_sceneApply(json) {
+    var p, r = { ok: true, layers: 0, cuts: 0, msgs: [] }, i, j, x, L, comp, it, map, f, io, cur, nl, ct, cuts, st, fd, mv;
+    try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
+    app.beginUndoGroup("Library: Scene cut");
+    try {
+        map = _tfFootageMap();
+        for (i = 0; i < p.items.length; i++) {
+            x = p.items[i];
+            try {
+                L = x.src ? _tfFindLayer(x.src) : null;
+                if (!L) {
+                    // a clip from the library: into the active comp at the playhead first
+                    comp = _tfActiveComp();
+                    if (!comp) throw new Error("No active composition.");
+                    if (map[_tfNorm(x.path)]) it = map[_tfNorm(x.path)][0];
+                    else {
+                        f = new File(x.path);
+                        if (!f.exists) throw new Error("File not found: " + x.path);
+                        io = new ImportOptions(f);
+                        it = app.project.importFile(io);
+                        try { if (x.segs) it.parentFolder = _tfTargetFolder({}, '', x.segs); } catch (e1) {}
+                    }
+                    L = comp.layers.add(it);
+                    try { L.startTime = comp.time; } catch (e2) {}
+                }
+                comp = L.containingComp;
+                try { if (L.timeRemapEnabled) throw new Error("time remapping is on - can't place the cuts"); } catch (e3) { if (String(e3).indexOf("time remapping") >= 0) throw e3; }
+                st = 1;
+                try { st = (L.stretch || 100) / 100; } catch (e4) {}
+                fd = comp.frameDuration || 0.04;
+                cuts = [];
+                for (j = 0; j < x.cuts.length; j++) {
+                    ct = L.startTime + x.cuts[j] * st;
+                    // only cuts inside the visible part of the layer, on a frame
+                    ct = Math.round(ct / fd) * fd;
+                    if (ct > L.inPoint + fd * 0.5 && ct < L.outPoint - fd * 0.5) cuts.push(ct);
+                }
+                if (st < 0) cuts.reverse();
+                if (p.mode === 'markers') {
+                    mv = L.property("ADBE Marker");
+                    for (j = 0; j < cuts.length; j++) mv.setValueAtTime(cuts[j], new MarkerValue("Scene " + (j + 2)));
+                } else {
+                    cur = L;
+                    for (j = 0; j < cuts.length; j++) {
+                        nl = cur.duplicate();
+                        cur.outPoint = cuts[j];
+                        nl.inPoint = cuts[j];
+                        cur = nl;
+                    }
+                }
+                r.layers++;
+                r.cuts += cuts.length;
+            } catch (e5) { r.msgs.push(String((x.src && x.src.layerName) || x.name || "") + ": " + e5.toString()); }
         }
     } catch (e) { r.ok = false; r.error = e.toString(); }
     app.endUndoGroup();

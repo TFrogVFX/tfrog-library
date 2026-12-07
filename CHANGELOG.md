@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.0
+- **Install AI:** one button installs everything for AI search, Upscale, Depth map and Scene cut into one folder – own Python, PyTorch for the graphics card, the AI parts and the models you pick. Independent of AMVerge; AMVerge's AI is still used if there is no own install (or if you prefer it).
+- **Scene cut** (Tools): AI (TransNetV2) or simple ffmpeg detection → one clip per scene (exact or fast), or split the layer in After Effects / set markers.
+- **⚙ › Updates › AI:** versions, *Check for updates*, *Update packages*, and every model on its own (download, update, re-download, remove).
+- **Color correct:** black bars, black frames and burnt-in lines at the picture's edges are ignored, so the levels are stretched on the real picture.
+
 ## 1.10.0
 - **Color correct (experimental):** select layers, type `color correct` (or `cc`) in the search field + Enter, or Tools › *Color correct selected layers*: a Levels (Individual Controls) moves R, G and B input black/white to where each channel starts and ends (0–100 in the RGB parade). Measured on 10 frames of the layer or *this frame only*.
 - **Sound in space:** sliders can be animated (◷ next to them) – filters, compression, hiss, width, distance, air, pre-delay, reverb amount, volume – also in the exported WAV.

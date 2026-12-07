@@ -134,8 +134,9 @@ Next to *All / Video / Image …*:
 
 Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe what you're looking for and press Enter – clips and images are sorted by how well they match. It uses Google's **SigLIP 2** (`google/siglip2-so400m-patch16-naflex`) on your graphics card and looks at the thumbnail plus the 10 frames of the hover strip of every clip.
 
-- **No extra install if you have AMVerge:** the panel uses AMVerge's Scene Scout environment (Python + model) automatically – use Scene Scout in AMVerge once so the model is downloaded. Nothing is downloaded twice.
-- Without AMVerge: ⚙ › *AI search* › *Python* – any Python with `torch`, `transformers`, `pillow` and `numpy`. Tick *Allow downloading the model* once (≈ 4.5 GB).
+- **Install AI** (⚙ › Updates › *Install own AI …*, or the button wherever AI is missing): one click puts everything into **one folder** (`%LOCALAPPDATA%\tfrog\Library\AI`, or one you pick) – its own Python 3.12, PyTorch for your graphics card (CUDA version picked from the NVIDIA driver, CPU without NVIDIA) and the AI parts for AI search, Upscale, Depth map and Scene cut, plus the models you tick (≈ 8 GB with SigLIP 2). Independent of AMVerge and of any other Python; nothing outside that folder is changed. *Remove* deletes the folder again.
+- **With AMVerge:** without an own install the panel uses AMVerge 2's environment (Python + models) automatically. Once installed, the own one is used – tick *Prefer AMVerge's AI* to switch back.
+- Any other Python: ⚙ › *AI search* › *Python* – with `torch`, `transformers`, `pillow` and `numpy` (and `amverge` for the tools).
 - The index is built in the background after the thumbnails (status bar: *AI index · N*) and stored next to the thumbnails (`ai/`). Only new or changed files are indexed again.
 - The model is unloaded after 15 minutes without use (⚙ › *Unload after*), so the VRAM is free for After Effects.
 
@@ -147,14 +148,18 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 
 **Search in several folders:** with ✦ AI on, click **in: all folders ▾** above the results and tick the folders (or *Everything*).
 
-## Tools: Upscale, Depth map, Sound in space
+## Tools: Upscale, Depth map, Scene cut, Sound in space
 
 **Tools** in the header (the wand), or right-click assets › *Tools*. Sources: the library selection, files dropped onto the tools window, or **Selected in After Effects** (the selected layers of the active comp, else footage selected in the Project panel).
 
 - **Upscale** – Fallin Soft / Fallin Strong / ShuffleCUGAN, 2× or 4×, file quality and a size limit. Videos, pictures and image sequences.
 - **Depth map** – Depth Anything V2 (Small / Base / Large), grayscale (white = near) or colors, detail.
-- Both run **AMVerge’s AI tools** (`python -m amverge … `) on your graphics card – the same Python and models AMVerge 2 uses, nothing is downloaded twice. In AMVerge 2, turn on its *Upscale* and *Depth map* tools once. Without AMVerge: any Python with PyTorch (⚙ › AI search › Python) and *Install* in the tools window (`pip install amverge[upscale,depth]`).
+- Both run AMVerge's open AI tools (`python -m amverge …`) on your graphics card – in the panel's own AI install (see *AI search › Install AI*) or AMVerge 2's.
 - Results go into a subfolder next to the file (*Upscaled*, *Depth maps*), next to it, or a folder you choose. **Then in After Effects:** *Replace the layer* (upscale: the picked layer gets the new file and is scaled so it stays the same size in the comp), *Add above the layer* (depth map: same timing and position), *Import into the project* or nothing.
+
+**Scene cut** – finds the cuts in a video and splits it into its scenes, like AMVerge: **AI (TransNetV2)** or **Simple** (ffmpeg's scene change detection – works without the AI). Sensitivity, very short scenes merged into the one before.
+- *Clips*: one file per scene into a folder `<name> scenes` (or next to it / a folder you choose) – **exact cuts** (new H.264, frame-exact) or **fast** (no re-encode, cuts on the nearest keyframe). They show up in the library right away.
+- *In After Effects*: **Split the layer** at every cut (one layer per scene, like `Ctrl+Shift+D`) or only **markers** (“Scene 1, 2 …”) – for the selected layers, or a library clip is added at the playhead and split there.
 
 **Sound in space** – makes a sound come from somewhere in the scene: what plays it (natural, old radio, phone, TV, walkie-talkie, megaphone, through a wall, underwater …), where it is (plan from above + height, 5–100 m, stereo or binaural for headphones, Doppler & delay for moving sounds) and the space around it (small room, bathroom, car, hall, church, street, open field …).
 - **Animate:** tick *Animate position* – every move sets a keyframe at the playhead (like the stopwatch in AE); `K` or ◆ adds one. **● Record** plays the sound and records how you drag it. The **◷** next to a slider (filters, compression, hiss, width, distance, air, pre-delay, reverb amount, volume) animates that slider the same way – presets set keyframes on animated sliders too. *Smooth* or *Linear* between keyframes.
@@ -163,7 +168,7 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 
 ## Color correct (experimental)
 
-Select footage layers in the comp, then type **`color correct`** (or `cc`) into the search field and press Enter – or Tools › *Color correct selected layers*. The panel looks at the layer's file (10 frames over the visible part of the layer, or *this frame only*), finds where red, green and blue really start and end and puts a **Levels (Individual Controls)** first on the layer with each channel's input black/white there – in Lumetri's RGB parade every channel then reaches from 0 to 100. A few stray pixels are ignored. Running it again updates the same effect (*Color correct (Library)*).
+Select footage layers in the comp, then type **`color correct`** (or `cc`) into the search field and press Enter – or Tools › *Color correct selected layers*. The panel looks at the layer's file (10 frames over the visible part of the layer, or *this frame only*), finds where red, green and blue really start and end and puts a **Levels (Individual Controls)** first on the layer with each channel's input black/white there – in Lumetri's RGB parade every channel then reaches from 0 to 100. A few stray pixels are ignored, and so are **black bars** (letterbox/pillarbox), black frames and thin burnt-in lines at the edges – only the real picture counts. Running it again updates the same effect (*Color correct (Library)*).
 
 ## Listening to sounds
 
@@ -196,6 +201,7 @@ Folders with thousands of clips stay fast: only the visible cards exist in the p
 - Settings, favorites, collections, filter buttons: `%APPDATA%\tfrog\library\settings.json`
 - Ratings, labels, tags: `%APPDATA%\tfrog\library\library-meta.json`
 - Downloaded ffmpeg: `%APPDATA%\tfrog\library\ffmpeg`
+- Own AI install: `%LOCALAPPDATA%\tfrog\Library\AI` (`venv/` Python + packages, `hf/` and `amverge/` models). ⚙ › *Updates* › *AI*: what is installed, *Check for updates*, *Update packages* (PyTorch, amverge, transformers …), *Open folder*, *Remove*, and every model on its own – *Download*, *Update* (when a newer one is online), *Re-download*, ×.
 - Thumbnails: **one thumbnail folder** – `%LOCALAPPDATA%\tfrog\Library\Thumbnails` – with one subfolder per library folder (`030_Grunge-1a2b3c4d/` with `thumbs/`, `strips/`, `audio/`, `previews/`, `ai/`, `index.json`). ⚙ › *Thumbnails*: another place (e.g. a fast SSD), *Open*, *Clean up* (deletes thumbnails of folders no longer in the library), or *Inside each library folder* (hidden `.tfrog_library`, travels with the library). Switching moves the existing thumbnails – nothing is made twice. Thumbnails from older versions (inside the library folders) are moved into the thumbnail folder automatically.
 
 ## Troubleshooting

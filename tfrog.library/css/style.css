@@ -537,3 +537,30 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 .sn-row label .sw { background: none; border: 1px solid transparent; color: var(--mut); cursor: pointer; padding: 0 3px; margin-right: 4px; border-radius: 3px; font-size: 11px; line-height: 14px; }
 .sn-row label .sw:hover { color: var(--tx); border-color: var(--line2); }
 .sn-row label .sw.on { color: var(--acc); border-color: var(--acc); }
+/* AI install + models (Settings › Updates) */
+.dlg.wide { max-width: 560px; }
+.ai-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.ai-pick .hint { grid-column: 1 / -1; }
+.ai-pick small { font-size: 10px; }
+.ai-steps { display: flex; flex-direction: column; gap: 4px; }
+.ai-st { display: flex; gap: 8px; align-items: flex-start; }
+.ai-st > i { font-style: normal; width: 14px; text-align: center; color: var(--mut); flex: 0 0 14px; }
+.ai-st > i.ok { color: var(--acc); }
+.ai-st > i.bad { color: var(--red); }
+.ai-st > i.run { color: var(--acc); animation: spin 1.2s linear infinite; display: inline-block; }
+.ai-st > span { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ai-st small { color: var(--mut); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; }
+.ai-st.s-wait > span { color: var(--mut); }
+.ai-line { min-height: 1.3em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 10px; }
+.ai-env .row { margin: 4px 0 8px; }
+.hint .warn, .hint.warn, .ai-ms .warn { color: var(--warn); }
+.ai-models { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.ai-g > b { display: block; font-size: 10.5px; font-weight: 500; color: var(--mut); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 3px; }
+.ai-m { display: grid; grid-template-columns: minmax(0, 1fr) 64px 110px auto; gap: 6px; align-items: center; padding: 2px 0; border-bottom: 1px solid var(--line); }
+.ai-m:last-child { border-bottom: 0; }
+.ai-mn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-ms { display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
+.ai-ms small { color: var(--mut); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-ms .ok { color: var(--acc); }
+.ai-ms .bad { color: var(--red); }
+.ai-mb { display: flex; gap: 4px; justify-content: flex-end; }
