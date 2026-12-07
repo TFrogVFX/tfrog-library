@@ -62,6 +62,7 @@
     bindPlayer();
     bindTreeDrag();
     if (window.TFTools) window.TFTools.init(toolApi());
+    if (window.TFAI) window.TFAI.init(toolApi());
     render();
     if (L.settings.justUpdated) {
       toast('Library updated to v' + L.settings.justUpdated + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : ''));
@@ -1420,6 +1421,7 @@
     return [
       { label: 'Upscale …', hint: list ? '' : 'AI', act: go('upscale', vis), dis: !!list && !vis.length },
       { label: 'Depth map …', hint: list ? '' : 'AI', act: go('depth', vis), dis: !!list && !vis.length },
+      { label: 'Scene cut …', hint: list ? '' : 'AI', act: go('scenes', list ? list.filter(x => x.type === 'video') : null), dis: !!list && !list.some(x => x.type === 'video') },
       { label: 'Sound in space …', act: go('sound', snd && snd.slice(0, 1)), dis: !!list && !snd.length }
     ].concat(list ? [] : [
       { sep: true },
@@ -1473,7 +1475,9 @@
   function toolApi() {
     return {
       get L() { return L; }, Core, CEP, jsx, toast, esc, plural, fmtDur, showMenu, openModal, selected, segsFor,
-      pickFolder, pickFiles, renderGrid
+      pickFolder, pickFiles, renderGrid, fmtBytes, openSettings,
+      installAi: () => window.TFAI && window.TFAI.installDialog(),
+      onAiChange: () => { L.aiStop(); if (window.TFTools && window.TFTools._T) window.TFTools._T.check = null; status(); renderAiButton(); }
     };
   }
 
@@ -1914,7 +1918,7 @@
         sgroup('AI search (SigLIP 2)',
           '<div id="sAiState"><p class="hint">Checking …</p></div>' +
           schk('sAiAuto', s.aiAutoIndex, 'Index new clips automatically', 'After the thumbnails are made, the AI looks at them once and remembers what is in each clip. Needed for AI search; runs on the GPU.') +
-          srow('Python', '<input id="sAiPy" type="text" placeholder="automatic (AMVerge Scene Scout)" value="' + esc(s.aiPython || '') + '"><button class="btn sm" id="sAiPyPick">…</button>', 'Empty: uses the Python + model of AMVerge\'s Scene Scout. Or any python.exe with torch, transformers, pillow and numpy.') +
+          srow('Python', '<input id="sAiPy" type="text" placeholder="automatic (own AI or AMVerge)" value="' + esc(s.aiPython || '') + '"><button class="btn sm" id="sAiPyPick">…</button>', 'Empty: the panel\'s own AI (⚙ › Updates › Install AI) or AMVerge\'s Scene Scout. Or any python.exe with torch, transformers, pillow and numpy.') +
           srow('Model cache', '<input id="sAiHf" type="text" placeholder="automatic" value="' + esc(s.aiHfHome || '') + '">', 'Folder with the downloaded model (HF_HOME). Empty = AMVerge\'s or the default Hugging Face folder.') +
           srow('Unload after', '<input id="sAiIdle" type="number" min="0" max="600" value="' + (s.aiIdleMinutes == null ? 15 : s.aiIdleMinutes) + '" style="width:60px"> <span class="hint">min</span>', 'Frees the graphics memory (≈ 2 GB) when the AI wasn\'t used for this long. 0 = keep it loaded.') +
           schk('sAiDl', s.aiAllowDownload, 'Allow downloading the model if it\'s missing (≈ 4.5 GB)', 'Only needed without AMVerge: downloads google/siglip2-so400m from Hugging Face once.') +
@@ -1944,6 +1948,7 @@
           '<p class="hint">' + (kind === 'dev' ? 'This copy runs from a git checkout – update it with git pull.'
             : kind === 'readonly' ? 'This copy is write-protected (ZXP Installer). The next update is installed into your user folder; from then on updates install themselves.'
             : 'Panel folder: <span class="mono">' + esc(CEP.extPath || '') + '</span>') + '</p>') +
+        sgroup('AI – search, upscale, depth map, scene cut', '<div id="sAiBox"></div>') +
         sgroup('Maintenance',
           '<div class="row"><button class="btn sm" id="sReload"' + TIP('Reloads the panel (like closing and opening it).') + '>Reload panel</button><button class="btn sm" id="sCfg"' + TIP('Opens the folder with settings.json and the downloaded ffmpeg.') + '>Settings folder</button></div>')]
     ];
@@ -1953,6 +1958,7 @@
 
     await openModal('Settings', body, [{ label: 'Done', pri: true, value: true }], md => {
       md.querySelector('.dlg').classList.add('settings');
+      if (window.TFAI && $('#sAiBox', md)) window.TFAI.renderInto($('#sAiBox', md));
       $('.stabs', md).addEventListener('click', e => {
         const b = e.target.closest('[data-tab]');
         if (!b) return;
@@ -2051,6 +2057,7 @@
       // AI
       const aiRefresh = () => { const el = $('#sAiState', md); if (el) el.innerHTML = aiStateHtml(); };
       setTimeout(aiRefresh, 120); // looking for the AI environment touches many paths -> after the dialog is shown
+      $('#sAiState', md).addEventListener('click', e => { if (e.target.closest('[data-act="installAi"]') && window.TFAI) window.TFAI.installDialog(); });
       const offAi = () => aiRefresh();
       L.on('ai', offAi);
       md._cleanup = () => L.removeListener('ai', offAi);
@@ -2759,16 +2766,16 @@
     openModal('AI search',
       '<p>AI search finds clips by describing them – “girl crying in the rain”, “close-up of eyes”, “city at night”. It uses Google\'s <b>SigLIP 2</b>, the same model as Scene Scout in AMVerge, and runs on your graphics card.</p>' +
       '<p class="hint bad">No AI environment found.</p>' +
-      '<p class="hint">Easiest: install the <b>Scene Scout</b> AI pack in AMVerge and use Scene Scout once (it downloads the model). The panel finds it automatically – nothing is downloaded twice.</p>' +
+      '<p class="hint"><b>Install AI</b> puts everything into one folder with one click (≈ 8 GB, independent of AMVerge). If you use AMVerge 2 with Scene Scout, the panel finds that by itself instead.</p>' +
       '<p class="hint">Or point the panel to any Python with <span class="mono">torch</span> + <span class="mono">transformers</span> under ⚙ › AI search.</p>',
-      [{ label: 'Settings', value: 'set' }, { label: 'OK', pri: true, value: true }]).then(v => { if (v === 'set') openSettings('ai'); });
+      [{ label: 'Settings', value: 'set' }, { label: 'Install AI …', pri: true, value: 'install' }]).then(v => { if (v === 'set') openSettings('ai'); else if (v === 'install' && window.TFAI) window.TFAI.installDialog(); });
   }
   function aiStateHtml() {
     const env = L.aiEnv();
     let h = '';
-    if (!env) h += '<p class="hint bad">No AI environment found (AMVerge Scene Scout pack or own Python).</p>';
+    if (!env) h += '<p class="hint bad">No AI installed. <button class="btn sm" data-act="installAi">Install AI …</button></p>';
     else {
-      h += '<p class="hint">' + (env.source === 'amverge' ? 'Using AMVerge\'s Scene Scout environment' : 'Using your Python') +
+      h += '<p class="hint">' + (env.source === 'amverge' ? 'Using AMVerge\'s Scene Scout environment' : env.source === 'own' ? 'Using the panel\'s own AI' : 'Using your Python') +
         ' · model ' + (env.modelReady ? '<span class="ok">downloaded</span>' : '<span class="bad">not downloaded yet</span>') + '<br><span class="mono">' + esc(env.python) + '</span></p>';
     }
     if (L.aiState === 'ready' && L.aiInfo) h += '<p class="hint ok">✓ Ready on ' + esc(L.aiInfo.gpu || L.aiInfo.device) + (L.aiLeft ? ' · indexing ' + L.aiLeft + ' clips' : '') + '</p>';

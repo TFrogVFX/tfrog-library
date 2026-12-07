@@ -148,10 +148,11 @@
   const safeName = n => String(n).replace(/[\\/:*?"<>|]/g, '_').replace(/^\s+|\s+$/g, '').replace(/[. ]+$/, '');
 
   /* ---------- Processes / ffmpeg ---------- */
-  function run(bin, args, timeoutMs, prio) {
+  function run(bin, args, timeoutMs, prio) { return runEnv(bin, args, null, timeoutMs, prio); }
+  function runEnv(bin, args, env, timeoutMs, prio) {
     return new Promise(resolve => {
       let out = '', err = '', done = false, child;
-      try { child = cp.spawn(bin, args, { windowsHide: true }); }
+      try { child = cp.spawn(bin, args, env ? { windowsHide: true, env } : { windowsHide: true }); }
       catch (e) { resolve({ code: -1, out: '', err: String(e) }); return; }
       // background jobs run with lower process priority, so After Effects stays responsive
       if (prio !== undefined && child.pid) { try { os.setPriority(child.pid, prio); } catch (e) { /* ignore */ } }
@@ -846,7 +847,90 @@
     else hub = path.join(os.homedir(), '.cache', 'huggingface', 'hub');
     return path.join(hub, 'models--' + String(model).replace(/\//g, '--'));
   }
-  // Python with torch + transformers: own setting, else AMVerge's Scene Scout environment
+  /* The panel's own AI environment ("Install AI" – independent of AMVerge): <root>/venv with PyTorch + amverge,
+     models in <root>/hf (Hugging Face) and <root>/amverge (depth, upscale). */
+  function aiRootOf(settings) {
+    if (settings && settings.aiRoot) return settings.aiRoot;
+    if (IS_WIN) return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'tfrog', 'Library', 'AI');
+    return path.join(os.homedir(), '.tfrog-library', 'AI');
+  }
+  const venvPython = root => path.join(root, 'venv', IS_WIN ? path.join('Scripts', 'python.exe') : path.join('bin', 'python'));
+  function ownAiEnv(settings) {
+    const root = aiRootOf(settings), py = venvPython(root);
+    if (!exists(py) || !exists(path.join(root, 'install.json'))) return null;
+    return { python: py, hfHome: path.join(root, 'hf'), amvCfg: path.join(root, 'amverge'), root, source: 'own' };
+  }
+  // environment for the AI processes: where the models are, utf-8, ffmpeg/ffprobe on the PATH
+  function aiProcEnv(env, binDirs) {
+    const e = Object.assign({}, process.env, {
+      PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', TOKENIZERS_PARALLELISM: 'false',
+      TRANSFORMERS_VERBOSITY: 'error', HF_HUB_DISABLE_PROGRESS_BARS: '1', HF_HUB_DISABLE_TELEMETRY: '1'
+    });
+    if (env && env.hfHome) { e.HF_HOME = env.hfHome; e.HF_HUB_CACHE = path.join(env.hfHome, 'hub'); delete e.TRANSFORMERS_CACHE; }
+    if (env && env.amvCfg) e.AMVERGE_CONFIG_DIR = env.amvCfg;
+    if (env && env.model) e.TFROG_AI_MODEL = env.model;
+    const dirs = (binDirs || []).filter(Boolean);
+    if (dirs.length) { const k = Object.keys(e).find(x => x.toUpperCase() === 'PATH') || 'PATH'; e[k] = dirs.join(path.delimiter) + path.delimiter + (e[k] || ''); }
+    return e;
+  }
+  // a process whose output comes line by line (onLine(line, stream)); returns { promise, cancel }
+  function runLines(bin, args, opts, onLine) {
+    let child = null, cancelled = false;
+    const promise = new Promise((resolve, reject) => {
+      try { child = cp.spawn(bin, args, { windowsHide: true, env: opts.env || process.env, cwd: opts.cwd }); } catch (e) { reject(e); return; }
+      let out = '', tail = '';
+      const feed = (st) => { let buf = ''; return d => { buf += d; let i; while ((i = buf.search(/\r?\n|\r/)) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1).replace(/^\n/, ''); if (l.trim()) { if (st === 'err') tail = (tail + '\n' + l).slice(-4000); if (onLine) onLine(l, st); } } if (st === 'out') out = (out + String(d)).slice(-200000); }; };
+      child.stdout.on('data', feed('out'));
+      child.stderr.on('data', feed('err'));
+      child.on('error', e => reject(e));
+      child.on('close', code => {
+        if (cancelled) { reject(Object.assign(new Error('Stopped'), { stopped: true })); return; }
+        resolve({ code, out, tail });
+      });
+    });
+    const cancel = () => {
+      cancelled = true;
+      if (!child || !child.pid) return;
+      if (IS_WIN) { try { cp.spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {}); } catch (x) { /* ignore */ } }
+      else { try { child.kill('SIGTERM'); } catch (x) { /* ignore */ } }
+    };
+    return { promise, cancel };
+  }
+  async function dirSizeAsync(p) {
+    let n = 0;
+    const walk = async d => {
+      let list;
+      try { list = await fsp.readdir(d, { withFileTypes: true }); } catch (e) { return; }
+      for (const x of list) {
+        const q = path.join(d, x.name);
+        if (x.isDirectory()) await walk(q);
+        else { try { n += (await fsp.stat(q)).size; } catch (e) { /* ignore */ } }
+      }
+    };
+    await walk(p);
+    return n;
+  }
+  // NVIDIA card + driver -> which PyTorch build (CUDA 12.8 needs driver 570+)
+  async function detectGpu() {
+    const cands = IS_WIN ? ['nvidia-smi', path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe'), 'C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe'] : ['nvidia-smi'];
+    for (const c of cands) {
+      const r = await run(c, ['--query-gpu=name,driver_version,memory.total', '--format=csv,noheader'], 15000);
+      if (r.code !== 0) continue;
+      const parts = String(r.out).trim().split(/\r?\n/)[0].split(',').map(x => x.trim());
+      if (!parts[0]) continue;
+      const drv = parseFloat(parts[1]) || 0;
+      const cuda = drv >= 570 ? 'cu128' : drv >= 528 ? 'cu126' : drv >= 452 ? 'cu118' : '';
+      return { name: parts[0], driver: parts[1], vram: parts[2] || '', torch: cuda || 'cpu' };
+    }
+    return { name: '', driver: '', torch: 'cpu' };
+  }
+  const TORCH_INDEX = 'https://download.pytorch.org/whl/';
+  const AI_PACKS = 'amverge[ml,upscale,depth,scout]';
+  const UV_URL = IS_WIN ? 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip'
+    : process.platform === 'darwin' ? 'https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-apple-darwin.tar.gz'
+      : 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz';
+
+  // Python with torch + transformers: own setting, else the panel's own AI, else AMVerge's Scene Scout environment
   function findAiEnv(settings) {
     const model = settings.aiModel || AI_MODEL;
     const exe = IS_WIN ? path.join('Scripts', 'python.exe') : path.join('bin', 'python');
@@ -857,6 +941,13 @@
       found.push({ python, hfHome: hf, source, modelReady: exists(hfModelDir(hf, model)) || exists(hfModelDir('', model)) });
     };
     if (settings.aiPython) add(settings.aiPython, settings.aiHfHome || '', 'custom');
+    const own = ownAiEnv(settings);
+    if (own) {
+      add(own.python, own.hfHome, 'own');
+      const f = found.find(x => x.source === 'own');
+      // its own model folders, even before the first model is there
+      if (f) { f.amvCfg = own.amvCfg; f.root = own.root; f.hfHome = own.hfHome; f.modelReady = exists(hfModelDir(own.hfHome, model)); }
+    }
     const home = os.homedir();
     const la = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
     const ad = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
@@ -882,7 +973,8 @@
       add(path.join(r, 'runtime', 'pyenv', exe), path.join(r, 'hf-cache'), 'amverge');
       add(path.join(r, 'pyenv', exe), path.join(r, 'hf-cache'), 'amverge');
     }
-    found.sort((x, y) => (y.source === 'custom') - (x.source === 'custom') || y.modelReady - x.modelReady);
+    const rank = x => x.source === 'custom' ? 3 : x.source === 'own' ? (settings.aiPrefer === 'amverge' ? 0 : 2) : 1;
+    found.sort((x, y) => rank(y) - rank(x) || y.modelReady - x.modelReady);
     return found[0] || null;
   }
 
@@ -899,11 +991,7 @@
     get running() { return !!this.proc; }
     start(env) {
       if (this.proc) return;
-      const e = Object.assign({}, process.env, {
-        PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', TOKENIZERS_PARALLELISM: 'false',
-        TRANSFORMERS_VERBOSITY: 'error', HF_HUB_DISABLE_PROGRESS_BARS: '1'
-      });
-      if (env.hfHome) { e.HF_HOME = env.hfHome; e.HF_HUB_CACHE = path.join(env.hfHome, 'hub'); delete e.TRANSFORMERS_CACHE; }
+      const e = aiProcEnv(env);
       if (env.fake) e.TFROG_AI_FAKE = '1';
       this.errTail = '';
       this.proc = cp.spawn(env.python, ['-u', this.script], { env: e, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -1864,9 +1952,10 @@
        The same Python AMVerge 2 uses for its Upscale/Depth tools, so models are shared (no second download). */
     toolsPython() {
       if (this.settings.toolsPython) return { python: this.settings.toolsPython, source: 'custom' };
-      const e = this.aiEnv();
-      return e ? { python: e.python, source: e.source } : null;
+      return this.aiEnv() || null;
     }
+    // ffmpeg + ffprobe for the AI tools
+    binDirs() { return [this.ff ? path.dirname(this.ff.path) : '', this.ffHome || path.join(this.dir, 'ffmpeg')]; }
     // { ok, python, source, amverge: version, upscale, depth, error }
     async toolsCheck(force) {
       const env = this.toolsPython();
@@ -1877,13 +1966,13 @@
         'f=lambda m: u.find_spec(m) is not None\n' +
         'v=None\n' +
         'try:\n import importlib.metadata as md; v=md.version("amverge")\nexcept Exception: pass\n' +
-        'print(json.dumps({"amverge": (v or "?") if f("amverge") else None, "torch": f("torch"), "cv2": f("cv2"), "spandrel": f("spandrel"), "torchvision": f("torchvision")}))';
-      const r = await run(env.python, ['-c', code], 60000);
+        'print(json.dumps({"amverge": (v or "?") if f("amverge") else None, "torch": f("torch"), "cv2": f("cv2"), "spandrel": f("spandrel"), "torchvision": f("torchvision"), "transnet": f("transnetv2_pytorch")}))';
+      const r = await runEnv(env.python, ['-c', code], aiProcEnv(env), 60000);
       let j = null;
       try { j = JSON.parse(String(r.out).trim().split(/\r?\n/).pop()); } catch (e) { /* ignore */ }
       const v = j ? {
         ok: !!(j.amverge && j.torch && j.cv2), python: env.python, source: env.source, amverge: j.amverge,
-        upscale: !!(j.amverge && j.torch && j.cv2 && j.spandrel), depth: !!(j.amverge && j.torch && j.cv2 && j.torchvision)
+        upscale: !!(j.amverge && j.torch && j.cv2 && j.spandrel), depth: !!(j.amverge && j.torch && j.cv2 && j.torchvision), scenes: !!(j.amverge && j.torch && j.transnet)
       } : { ok: false, python: env.python, source: env.source, error: lastLine(r.err) || 'Python did not start' };
       this._toolC = { python: env.python, t: Date.now(), v };
       return v;
@@ -1938,8 +2027,7 @@
         const env = this.toolsPython();
         if (!env) throw new Error('No Python for the tools');
         const cmd = kind === 'depth' ? 'depth-map' : 'upscale';
-        const e = Object.assign({}, process.env, { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' });
-        if (this.ff) { const k = Object.keys(e).find(x => x.toUpperCase() === 'PATH') || 'PATH'; e[k] = path.dirname(this.ff.path) + path.delimiter + (e[k] || ''); }
+        const e = aiProcEnv(env, this.binDirs());
         await fsp.mkdir(path.dirname(output), { recursive: true });
         const tmpOut = output + '.part.mp4';
         try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ }
@@ -2000,45 +2088,362 @@
     }
     toolsTmp() { return path.join(os.tmpdir(), 'tfrog-library-tools'); }
 
+    /* ---------- Own AI environment: "Install AI" (uv → Python 3.12 → PyTorch for the GPU → amverge + models) ---------- */
+    aiRoot() { return aiRootOf(this.settings); }
+    aiDefaultRoot() { return aiRootOf({}); }
+    aiOwn() {
+      const e = ownAiEnv(this.settings);
+      if (!e) return null;
+      return Object.assign(e, { info: readJson(path.join(e.root, 'install.json'), {}) || {} });
+    }
+    detectGpu() { return detectGpu(); }
+    freeSpace(p) {
+      try {
+        let q = p;
+        while (q && !exists(q)) q = path.dirname(q);
+        if (!fs.statfsSync) return null;
+        const st = fs.statfsSync(q);
+        return st.bavail * st.bsize;
+      } catch (e) { return null; }
+    }
+    async ensureFfprobe(onProgress) {
+      const exe = IS_WIN ? 'ffprobe.exe' : 'ffprobe';
+      for (const d of this.binDirs()) if (d && exists(path.join(d, exe))) return path.join(d, exe);
+      const r = await run(exe, ['-version'], 10000);
+      if (r.code === 0) return exe;
+      if (!IS_WIN) throw new Error('ffprobe is missing – install ffmpeg');
+      return (await this.downloadFfmpeg(onProgress, { probeOnly: true })).path;
+    }
+    async _getUv(root, opts) {
+      const exe = path.join(root, 'uv', IS_WIN ? 'uv.exe' : 'uv');
+      if (exists(exe)) return exe;
+      if (opts && opts.uvPath) return opts.uvPath;
+      const tmp = path.join(os.tmpdir(), 'tfrog-uv-' + Date.now());
+      fs.mkdirSync(tmp, { recursive: true });
+      try {
+        const arc = path.join(tmp, path.basename(UV_URL));
+        await httpDownload(UV_URL, arc);
+        const out = path.join(tmp, 'x');
+        fs.mkdirSync(out);
+        const tar = IS_WIN ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+        const r = await run(tar, ['-xf', arc, '-C', out], 300000);
+        const f = listFiles(out).find(p => path.basename(p).toLowerCase() === path.basename(exe).toLowerCase());
+        if (!f) throw new Error('uv not found in the download (' + lastLine(r.err) + ')');
+        fs.mkdirSync(path.dirname(exe), { recursive: true });
+        fs.copyFileSync(f, exe);
+        try { fs.chmodSync(exe, 0o755); } catch (e) { /* ignore */ }
+        return exe;
+      } finally { try { rmrf(tmp); } catch (e) { /* ignore */ } }
+    }
+    _uvEnv(root) {
+      return Object.assign({}, process.env, {
+        UV_PYTHON_INSTALL_DIR: path.join(root, 'python'), UV_CACHE_DIR: path.join(root, 'cache'),
+        UV_PYTHON_PREFERENCE: 'only-managed', UV_NO_PROGRESS: '1', VIRTUAL_ENV: '', PYTHONUTF8: '1'
+      });
+    }
+    // runs uv; ev({ step, line }) and the download cache size every few seconds ({ step, bytes })
+    async _uv(root, uv, args, id, ev) {
+      const st = this._aiJob;
+      if (st && st.stopped) throw Object.assign(new Error('Stopped'), { stopped: true });
+      const cache = path.join(root, 'cache');
+      let busy = false;
+      const poll = setInterval(async () => { if (busy) return; busy = true; try { ev({ step: id, bytes: await dirSizeAsync(cache) }); } finally { busy = false; } }, 3000);
+      const job = runLines(uv, args, { env: this._uvEnv(root) }, l => ev({ step: id, line: l.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '') }));
+      if (st) st.cancel = job.cancel;
+      try {
+        const r = await job.promise;
+        if (r.code !== 0) throw new Error(lastLine(r.tail) || ('uv exit code ' + r.code));
+        return r;
+      } finally { clearInterval(poll); if (st) st.cancel = null; }
+    }
+    /* opts: { root, models: ['siglip', 'depth:vits', …], torch: 'cu128' | 'cpu' …, uvPath, packages }
+       onEv({ step, msg, line, bytes, pct, gpu, done }) – steps: gpu, uv, python, torch, packs, ffprobe, model:<id>, done */
+    async aiInstall(opts, onEv) {
+      opts = opts || {};
+      const ev = o => { if (onEv) try { onEv(o); } catch (e) { /* ignore */ } };
+      if (this._aiJob) throw new Error('An AI install is already running');
+      const st = this._aiJob = { stopped: false, cancel: null };
+      const guard = () => { if (st.stopped) throw Object.assign(new Error('Stopped'), { stopped: true }); };
+      const root = opts.root || this.aiRoot();
+      try {
+        await fsp.mkdir(root, { recursive: true });
+        const free = this.freeSpace(root);
+        if (free !== null && free < (opts.needBytes || 9e9)) throw new Error('Not enough space on that drive (' + (free / 1e9).toFixed(1) + ' GB free, about ' + Math.round((opts.needBytes || 9e9) / 1e9) + ' GB needed)');
+        ev({ step: 'gpu', msg: 'Looking at the graphics card …' });
+        const gpu = opts.torch ? { name: '', driver: '', torch: opts.torch } : await detectGpu();
+        ev({ step: 'gpu', done: true, gpu });
+        guard();
+        ev({ step: 'uv', msg: 'Getting the installer (uv) …' });
+        const uv = await this._getUv(root, opts);
+        ev({ step: 'uv', done: true });
+        const py = venvPython(root);
+        guard();
+        ev({ step: 'python', msg: 'Python 3.12 …' });
+        if (!exists(py)) await this._uv(root, uv, ['venv', path.join(root, 'venv'), '--python', '3.12'], 'python', ev);
+        ev({ step: 'python', done: true });
+        guard();
+        ev({ step: 'torch', msg: 'PyTorch' + (gpu.torch === 'cpu' ? ' (CPU – no NVIDIA card found)' : ' for ' + (gpu.name || 'the GPU') + ' (' + gpu.torch + ')') + ' – the big part, ≈ 2.5 GB …' });
+        await this._uv(root, uv, ['pip', 'install', '--python', py].concat(opts.torchPackages || ['torch', 'torchvision'], ['--index-url', opts.torchIndex || TORCH_INDEX + gpu.torch]), 'torch', ev);
+        ev({ step: 'torch', done: true });
+        guard();
+        ev({ step: 'packs', msg: 'AI parts (search, upscale, depth map, scene cut) …' });
+        await this._uv(root, uv, ['pip', 'install', '--python', py].concat(opts.packages || [AI_PACKS, 'huggingface_hub']), 'packs', ev);
+        writeJsonSync(path.join(root, 'install.json'), { date: new Date().toISOString(), torch: gpu.torch, gpu: gpu.name, driver: gpu.driver, panel: this.version });
+        if (root !== aiRootOf({})) { this.settings.aiRoot = root; this.saveSettings(); }
+        this._envC = null; this._toolC = null;
+        ev({ step: 'packs', done: true });
+        guard();
+        ev({ step: 'ffprobe', msg: 'ffprobe …' });
+        try { await this.ensureFfprobe(); ev({ step: 'ffprobe', done: true }); } catch (e) { ev({ step: 'ffprobe', done: true, warn: e.message }); }
+        for (const id of opts.models || []) {
+          guard();
+          ev({ step: 'model:' + id, msg: 'Model ' + id + ' …' });
+          await this.aiModelCmd('download', id, { onEv: e => ev(Object.assign({ step: 'model:' + id }, e)) });
+          ev({ step: 'model:' + id, done: true });
+        }
+        if (!opts.keepCache) { ev({ step: 'clean', msg: 'Tidying up …' }); try { rmrf(path.join(root, 'cache')); } catch (e) { /* ignore */ } }
+        ev({ step: 'done', done: true });
+        this.emit('ai');
+        return { root, gpu };
+      } finally {
+        this._aiJob = null;
+      }
+    }
+    aiInstallRunning() { return !!this._aiJob; }
+    aiInstallStop() {
+      const st = this._aiJob || this._modelJob;
+      if (!st) return;
+      st.stopped = true;
+      if (st.cancel) st.cancel();
+    }
+    // the models (list / download <id> / delete <id> / check) – in whichever AI Python is used
+    async aiModelCmd(cmd, id, opts) {
+      opts = opts || {};
+      const env = opts.env || this.aiEnv(true);
+      if (!env) throw new Error('No AI installed');
+      const script = path.join(this.extPath || '', 'ai', 'tfrog_models.py');
+      const args = ['-u', script, cmd].concat(id ? [id] : [], opts.force ? ['--force'] : []);
+      const job = runLines(env.python, args, { env: aiProcEnv(Object.assign({}, env, { model: this.aiModel() }), this.binDirs()) }, (l, stream) => {
+        const m = stream === 'err' && /^PROGRESS\|(\d+)\|(.*)$/.exec(l);
+        if (m && opts.onEv) opts.onEv({ pct: +m[1], msg: m[2] });
+      });
+      const prev = this._aiJob;
+      if (prev) prev.cancel = job.cancel; else this._modelJob = { stopped: false, cancel: job.cancel };
+      try {
+        const r = await job.promise;
+        let j = null;
+        try { j = JSON.parse(String(r.out).trim().split(/\r?\n/).pop()); } catch (e) { /* ignore */ }
+        if (!j) throw new Error(lastLine(r.tail) || 'The AI Python did not answer');
+        if (!j.ok) throw new Error(j.error || 'failed');
+        if (cmd !== 'list' && cmd !== 'check') { this._envC = null; this._toolC = null; }
+        return j;
+      } finally { if (!prev) this._modelJob = null; }
+    }
+    // own environment only: which packages have newer versions
+    async aiOutdated() {
+      const own = this.aiOwn();
+      if (!own) return null;
+      const uv = path.join(own.root, 'uv', IS_WIN ? 'uv.exe' : 'uv');
+      if (!exists(uv)) return null;
+      const r = await runEnv(uv, ['pip', 'list', '--outdated', '--format', 'json', '--python', own.python], this._uvEnv(own.root), 120000);
+      let list = [];
+      try { list = JSON.parse(String(r.out).trim() || '[]'); } catch (e) { throw new Error(lastLine(r.err) || 'uv pip list failed'); }
+      const care = /^(torch|torchvision|transformers|amverge|spandrel|transnetv2-pytorch|huggingface-hub|huggingface_hub|opencv-python-headless|onnxruntime)$/i;
+      return list.filter(x => care.test(x.name)).map(x => ({ name: x.name, version: x.version, latest: x.latest_version }));
+    }
+    // own environment only: newer PyTorch (same CUDA build) and newer AI parts
+    async aiUpdatePackages(onEv) {
+      const own = this.aiOwn();
+      if (!own) throw new Error('Only the panel\'s own AI can be updated here (AMVerge updates its own)');
+      if (this._aiJob) throw new Error('An AI install is already running');
+      const ev = o => { if (onEv) onEv(o); };
+      this._aiJob = { stopped: false, cancel: null };
+      try {
+        const uv = await this._getUv(own.root);
+        const flavor = (own.info && own.info.torch) || (await detectGpu()).torch;
+        ev({ step: 'torch', msg: 'PyTorch …' });
+        await this._uv(own.root, uv, ['pip', 'install', '--upgrade', '--python', own.python, 'torch', 'torchvision', '--index-url', TORCH_INDEX + flavor], 'torch', ev);
+        ev({ step: 'packs', msg: 'AI parts …' });
+        await this._uv(own.root, uv, ['pip', 'install', '--python', own.python, AI_PACKS, 'huggingface_hub', '--upgrade-package', 'amverge', '--upgrade-package', 'transformers', '--upgrade-package', 'huggingface_hub', '--upgrade-package', 'spandrel', '--upgrade-package', 'transnetv2-pytorch'], 'packs', ev);
+        try { rmrf(path.join(own.root, 'cache')); } catch (e) { /* ignore */ }
+        const info = Object.assign({}, own.info, { updated: new Date().toISOString() });
+        writeJsonSync(path.join(own.root, 'install.json'), info);
+        this._envC = null; this._toolC = null;
+        ev({ step: 'done', done: true });
+      } finally { this._aiJob = null; }
+    }
+    async aiUninstall() {
+      const own = this.aiOwn();
+      if (!own) return false;
+      this.aiStop();
+      await new Promise(r => setTimeout(r, 500));
+      rmrf(own.root);
+      if (this.settings.aiRoot) { delete this.settings.aiRoot; this.saveSettings(); }
+      this._envC = null; this._toolC = null;
+      this.emit('ai');
+      return true;
+    }
+
+    /* ---------- Scene cut: where the scenes change (TransNetV2 like AMVerge, or ffmpeg's scene filter) ---------- */
+    sceneDetect(file, opts, onEv) {
+      opts = opts || {};
+      if (opts.method === 'ffmpeg') return this._sceneFf(file, opts, onEv);
+      const env = this.toolsPython();
+      let job = null, stopped = false;
+      const promise = (async () => {
+        if (!env) throw new Error('No AI installed – Settings › Updates › Install AI, or use “Simple (no AI)”');
+        const script = path.join(this.extPath || '', 'ai', 'tfrog_scenes.py');
+        job = runLines(env.python, ['-u', script, file, '--threshold', String(opts.threshold || 0.5)], { env: aiProcEnv(env, this.binDirs()) }, (l, stream) => {
+          const m = stream === 'err' && /^PROGRESS\|(\d+)\|(.*)$/.exec(l);
+          if (m && onEv) onEv({ pct: +m[1], msg: m[2] });
+        });
+        if (stopped) job.cancel();
+        const r = await job.promise;
+        let j = null;
+        try { j = JSON.parse(String(r.out).trim().split(/\r?\n/).pop()); } catch (e) { /* ignore */ }
+        if (!j) throw new Error(lastLine(r.tail) || 'Scene detection did not answer');
+        if (!j.ok) throw new Error(j.error);
+        const scenes = j.scenes || [];
+        return { cuts: scenes.slice(1).map(x => x[0]), duration: scenes.length ? scenes[scenes.length - 1][1] : 0, fps: j.fps };
+      })();
+      return { promise, cancel: () => { stopped = true; if (job) job.cancel(); } };
+    }
+    _sceneFf(file, opts, onEv) {
+      const th = opts.threshold ? Math.max(0.1, Math.min(0.9, 0.15 + opts.threshold * 0.4)) : 0.35;
+      let dur = 0;
+      const cuts = [];
+      const job = runLines(this.ff ? this.ff.path : 'ffmpeg', ['-hide_banner', '-nostdin', '-i', file, '-an', '-sn', '-vf', 'select=\'gt(scene\\,' + th.toFixed(2) + ')\',showinfo', '-f', 'null', '-'], {}, l => {
+        let m = /Duration: (\d+):(\d+):([\d.]+)/.exec(l);
+        if (m && !dur) dur = +m[1] * 3600 + +m[2] * 60 + parseFloat(m[3]);
+        m = /\bpts_time:([\d.]+)/.exec(l);
+        if (m) cuts.push(parseFloat(m[1]));
+        m = /time=(\d+):(\d+):([\d.]+)/.exec(l);
+        if (m && dur && onEv) onEv({ pct: Math.min(99, ((+m[1] * 3600 + +m[2] * 60 + parseFloat(m[3])) / dur) * 100), msg: 'Looking for cuts …' });
+      });
+      const promise = job.promise.then(r => {
+        if (r.code !== 0) throw new Error(lastLine(r.tail));
+        return { cuts: cuts.filter(t => t > 0.05), duration: dur };
+      });
+      return { promise, cancel: job.cancel };
+    }
+    // one file per scene: ranges [[start, end], …] – exact (new H.264) or fast (copied, cuts at keyframes)
+    cutScenes(file, ranges, opts, onEv) {
+      opts = opts || {};
+      let job = null, stopped = false;
+      const promise = (async () => {
+        if (!this.ff) throw new Error('ffmpeg is needed');
+        await fsp.mkdir(opts.dir, { recursive: true });
+        const ext = opts.exact === false ? (path.extname(file) || '.mp4') : '.mp4';
+        const base = safeName(opts.name || stem(path.basename(file)));
+        const pat = path.join(opts.dir, base.replace(/%/g, '%%') + '_%04d' + ext);
+        const times = ranges.slice(1).map(r => r[0].toFixed(3)).join(',');
+        const total = ranges.length ? ranges[ranges.length - 1][1] : 0;
+        const enc = opts.exact === false ? ['-c', 'copy']
+          : ['-c:v', 'libx264', '-preset', 'medium', '-crf', String(opts.crf || 16), '-pix_fmt', 'yuv420p'].concat(times ? ['-force_key_frames', times] : [], ['-c:a', 'aac', '-b:a', '192k']);
+        const args = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-map', '0:a:0?'].concat(enc,
+          times ? ['-f', 'segment', '-segment_times', times, '-reset_timestamps', '1', '-segment_start_number', '1'] : [],
+          ['-progress', 'pipe:1', '-nostats', times ? pat : pat.replace('%04d', '0001')]);
+        const before = new Set(exists(opts.dir) ? fs.readdirSync(opts.dir) : []);
+        job = runLines(this.ff.path, args, {}, (l, st) => {
+          const m = st === 'out' && /^out_time_(?:ms|us)=(\d+)/.exec(l);
+          if (m && total && onEv) onEv({ pct: Math.min(99, +m[1] / 1e6 / total * 100), msg: 'Cutting …' });
+        });
+        if (stopped) job.cancel();
+        const r = await job.promise;
+        if (r.code !== 0) throw new Error(lastLine(r.tail));
+        const re = new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '_\\d{4}' + ext.replace('.', '\\.') + '$', 'i');
+        return fs.readdirSync(opts.dir).filter(n => re.test(n) && (!before.has(n) || opts.overwrite !== false)).sort().map(n => path.join(opts.dir, n));
+      })();
+      return { promise, cancel: () => { stopped = true; if (job) job.cancel(); } };
+    }
+
     /* ---------- Color correct: where each of R, G, B really starts and ends (for a Levels effect) ----------
        frames: [{ path, t }] (t = seconds in the file). Returns { r: [lo, hi], g, b } as 0..1 plus the pixel count.
        tail: share of the pixels on each end that may be cut (a few stray pixels shouldn't decide). */
     async analyzeLevels(frames, tail) {
       if (!this.ff) throw new Error('ffmpeg is needed for Color correct');
       const H = [new Float64Array(256), new Float64Array(256), new Float64Array(256)];
-      let total = 0;
-      const vfFor = async p => {
+      let total = 0, usedFrames = 0;
+      const info = async p => {
         // the same RGB After Effects shows: HD video as Rec.709, TV range expanded to full
         const r = await run(this.ff.path, ['-hide_banner', '-nostdin', '-i', p], 20000);
-        const m = /Video: [^\n]*?\b(yuv[a-z0-9]*|nv12|p010\w*)\(([^)]*)\)[^\n]*?(\d{2,5})x(\d{2,5})/.exec(r.err);
-        if (!m) return "scale=w='if(gt(iw,1920),iw/2,iw)':h=-2:flags=neighbor,format=rgb24";
-        const tags = m[2], h = +m[4];
-        const mat = /bt2020/.test(tags) ? 'bt2020' : /bt709/.test(tags) ? 'bt709' : /bt470bg|smpte170m|bt601/.test(tags) ? 'bt601' : (h >= 720 ? 'bt709' : 'bt601');
-        const rng = /\bpc\b/.test(tags) || /^yuvj/.test(m[1]) ? 'full' : 'tv';
-        return "scale=w='if(gt(iw,1920),iw/2,iw)':h=-2:flags=neighbor:in_color_matrix=" + mat + ':in_range=' + rng + ':out_range=full,format=rgb24';
+        const line = (/Stream #[^\n]*Video:[^\n]*/.exec(r.err) || [''])[0];
+        const d = /[ ,](\d{2,5})x(\d{2,5})(?=[\s,\[]|$)/.exec(line);
+        if (!d) throw new Error(lastLine(r.err) || 'Could not read the picture');
+        const iw = +d[1], ih = +d[2];
+        // analysed at most 960 px wide; nearest neighbour keeps the pixel values as they are
+        const w = Math.max(2, Math.min(960, iw) & ~1), h = Math.max(2, Math.round(ih * w / iw / 2) * 2);
+        let vf = 'scale=' + w + ':' + h + ':flags=neighbor';
+        const m = /\b(yuv[a-z0-9]*|nv12|p010\w*)\(([^)]*)\)/.exec(line);
+        if (m) {
+          const tags = m[2];
+          const mat = /bt2020/.test(tags) ? 'bt2020' : /bt709/.test(tags) ? 'bt709' : /bt470bg|smpte170m|bt601/.test(tags) ? 'bt601' : (ih >= 720 ? 'bt709' : 'bt601');
+          const rng = /\bpc\b/.test(tags) || /^yuvj/.test(m[1]) ? 'full' : 'tv';
+          vf += ':in_color_matrix=' + mat + ':in_range=' + rng + ':out_range=full';
+        }
+        return { vf: vf + ',format=rgb24', w, h };
       };
-      const vfs = new Map();
+      const infos = new Map();
+      const DARK = 24;
+      const dark = (b, i) => b[i] <= DARK && b[i + 1] <= DARK && b[i + 2] <= DARK;
       const one = async f => {
-        if (!vfs.has(f.path)) vfs.set(f.path, vfFor(f.path));
-        const vf = await vfs.get(f.path);
+        if (!infos.has(f.path)) infos.set(f.path, info(f.path));
+        const { vf, w, h } = await infos.get(f.path);
         const args = ['-hide_banner', '-nostdin', '-loglevel', 'error'].concat(f.t > 0.001 ? ['-ss', f.t.toFixed(3)] : [], ['-i', f.path, '-frames:v', '1', '-vf', vf, '-f', 'rawvideo', 'pipe:1']);
         const buf = await runBuf(this.ff.path, args, 60000);
-        for (let i = 0; i + 2 < buf.length; i += 3) { H[0][buf[i]]++; H[1][buf[i + 1]]++; H[2][buf[i + 2]]++; }
-        total += Math.floor(buf.length / 3);
+        if (buf.length < w * h * 3) throw new Error('Could not read the picture');
+        // a black frame (fade, flash cut) says nothing about the colours: skipped
+        let nd = 0;
+        for (let i = 0; i < w * h * 3; i += 3) if (dark(buf, i)) nd++;
+        if (nd > w * h * 0.9) return;
+        // black bars at the edges (letterbox, pillarbox, the dark line many encodes have): not part of the picture
+        const rowBar = y => { let n = 0; for (let x = 0; x < w; x++) if (dark(buf, (y * w + x) * 3)) n++; return n >= w * 0.97; };
+        let top = 0, bot = 0;
+        while (top < h * 0.3 && rowBar(top)) top++;
+        while (bot < h * 0.3 && rowBar(h - 1 - bot)) bot++;
+        const colBar = x => { let n = 0; for (let y = top; y < h - bot; y++) if (dark(buf, (y * w + x) * 3)) n++; return n >= (h - top - bot) * 0.97; };
+        let lef = 0, rig = 0;
+        while (lef < w * 0.3 && colBar(lef)) lef++;
+        while (rig < w * 0.3 && colBar(w - 1 - rig)) rig++;
+        // next to a bar the picture rings (compression, scaling): a few more rows/columns left out
+        const M = 3;
+        if (top) top += M; if (bot) bot += M; if (lef) lef += M; if (rig) rig += M;
+        if (top + bot >= h - 4 || lef + rig >= w - 4) return;
+        for (let y = top; y < h - bot; y++) {
+          for (let x = lef, i = (y * w + lef) * 3; x < w - rig; x++, i += 3) { H[0][buf[i]]++; H[1][buf[i + 1]]++; H[2][buf[i + 2]]++; }
+        }
+        total += (h - top - bot) * (w - lef - rig);
+        usedFrames++;
       };
       const list = frames.slice(), workers = [];
       for (let w = 0; w < 3; w++) workers.push((async () => { while (list.length) await one(list.shift()); })());
       await Promise.all(workers);
-      if (!total) throw new Error('Could not read the picture');
+      if (!total) throw new Error(frames.length ? 'Only black frames there' : 'Could not read the picture');
       const cut = total * (tail === undefined ? 0.0002 : tail);
+      // where a channel starts/ends: a small group of pixels cut off from the rest by empty values
+      // (a burnt-in black line, a few clipped pixels) does not count
+      const GAP = 6, SMALL = 0.004, FLAT = 0.03;
       const ends = h => {
-        let lo = 0, hi = 255, acc = 0;
-        for (let v = 0; v < 256; v++) { acc += h[v]; if (acc > cut) { lo = v; break; } }
-        acc = 0;
-        for (let v = 255; v >= 0; v--) { acc += h[v]; if (acc > cut) { hi = v; break; } }
+        const from = (dir) => {
+          let v = dir > 0 ? 0 : 255, acc = 0;
+          for (; v >= 0 && v <= 255; v += dir) { acc += h[v]; if (acc > cut) break; }
+          for (let guard = 0; guard < 3; guard++) {
+            let n = 0, empty = 0, x = v, body = -1, last = v;
+            for (; x >= 0 && x <= 255; x += dir) {
+              if (h[x] > 0) { if (empty >= GAP) { body = x; break; } n += h[x]; empty = 0; last = x; } else empty++;
+            }
+            // tiny, or a few values only (a bar/line has one colour) – but never most of the picture
+            const span = Math.abs(last - v) + 1;
+            if (body < 0 || !(n <= total * SMALL || (span <= 4 && n <= total * FLAT))) break;
+            v = body;
+          }
+          return Math.max(0, Math.min(255, v));
+        };
+        let lo = from(1), hi = from(-1);
+        if (hi <= lo) { lo = 0; hi = 255; }
         return [lo / 255, hi / 255];
       };
-      return { r: ends(H[0]), g: ends(H[1]), b: ends(H[2]), pixels: total, frames: frames.length };
+      return { r: ends(H[0]), g: ends(H[1]), b: ends(H[2]), pixels: total, frames: usedFrames };
     }
     writeFileSync(p, buf) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, Buffer.from(buf)); }
     readFileBuf(p) { const b = fs.readFileSync(p); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
@@ -2263,14 +2668,26 @@
           }
         } else r = await run('unzip', ['-q', '-o', zip, '-d', out], 600000);
         const exe = IS_WIN ? 'ffmpeg.exe' : 'ffmpeg';
-        const found = listFiles(out).filter(p => path.basename(p).toLowerCase() === exe || (opts.test && path.basename(p).toLowerCase() === 'ffmpeg.exe'));
+        const all = listFiles(out);
+        const found = all.filter(p => path.basename(p).toLowerCase() === exe || (opts.test && path.basename(p).toLowerCase() === 'ffmpeg.exe'));
+        const probe = all.find(p => /^ffprobe(\.exe)?$/i.test(path.basename(p)));
         if (!found.length) throw new Error('ffmpeg not found in the download (' + lastLine(r.err) + ')');
         const home = this.ffHome || path.join(this.dir, 'ffmpeg');
+        // only ffprobe (the AI tools need it), the ffmpeg in use stays
+        if (opts.probeOnly) {
+          if (!probe) throw new Error('ffprobe not found in the download');
+          fs.mkdirSync(home, { recursive: true });
+          const pt = path.join(home, path.basename(probe));
+          fs.copyFileSync(probe, pt);
+          try { fs.chmodSync(pt, 0o755); } catch (e) { /* ignore */ }
+          return { path: pt, name, checked: !!want };
+        }
         try { rmrf(home); } catch (e) { /* ignore */ }
         fs.mkdirSync(home, { recursive: true });
         const target = path.join(home, exe);
         fs.copyFileSync(found[0], target);
         try { fs.chmodSync(target, 0o755); } catch (e) { /* ignore */ }
+        if (probe) { try { fs.copyFileSync(probe, path.join(home, path.basename(probe))); } catch (e) { /* ignore */ } }
         if (!opts.test) {
           this.settings.ffmpeg = target;
           this.saveSettings();

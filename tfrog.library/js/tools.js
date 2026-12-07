@@ -29,21 +29,31 @@
   const ICON = {
     up: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6V2h4M14 10v4h-4M2 2l5 5M14 14l-5-5"/></svg>',
     depth: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 14.2 5 8 8.2 1.8 5z"/><path d="M1.8 8 8 11.2 14.2 8M1.8 11 8 14.2 14.2 11"/></svg>',
-    snd: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="1.6"/><path d="M5.2 5.2a4 4 0 0 0 0 5.6M10.8 5.2a4 4 0 0 1 0 5.6M3.1 3.1a7 7 0 0 0 0 9.8M12.9 3.1a7 7 0 0 1 0 9.8"/></svg>'
+    snd: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="1.6"/><path d="M5.2 5.2a4 4 0 0 0 0 5.6M10.8 5.2a4 4 0 0 1 0 5.6M3.1 3.1a7 7 0 0 0 0 9.8M12.9 3.1a7 7 0 0 1 0 9.8"/></svg>',
+    cut: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.5 10.6 12 2M10.5 10.6 4 2"/></svg>'
   };
+  // scene cut
+  const SC_METHOD = [['ai', 'AI – TransNetV2 (like AMVerge)'], ['ffmpeg', 'Simple – no AI (ffmpeg)']];
+  const SC_TH = [['0.3', 'More cuts'], ['0.5', 'Normal'], ['0.7', 'Fewer cuts']];
+  const SC_MIN = [['0', 'Keep all'], ['0.25', 'Merge under 0.25 s'], ['0.5', 'Merge under 0.5 s'], ['1', 'Merge under 1 s']];
+  const SC_OUT = [['clips', 'Clips – one file per scene'], ['split', 'Split the layer in AE'], ['markers', 'Markers in AE']];
+  const SC_CUT = [['exact', 'Exact cuts (new H.264)'], ['fast', 'Fast – no re-encode (cuts at keyframes)']];
+  const SC_WHERE = [['sub', 'Folder “<name> scenes” next to the file'], ['next', 'Next to the file'], ['custom', 'Choose a folder …']];
 
-  const T = { open: false, tab: 'upscale', items: { upscale: [], depth: [] }, sel: { upscale: null, depth: null }, run: null, check: null, nid: 1 };
+  const T = { open: false, tab: 'upscale', items: { upscale: [], depth: [], scenes: [] }, sel: { upscale: null, depth: null, scenes: null }, run: null, check: null, nid: 1 };
 
   function O() {
     const s = L.settings;
     const d = {
       up: { model: 'fallin_soft', scale: '2', preset: 'high', fit: '' },
       depth: { model: 'vits', look: 'gray', cmap: 'inferno', size: '518' },
+      sc: { method: 'ai', th: '0.5', min: '0.25', out: 'clips', cut: 'exact', where: 'sub' },
       where: 'sub', dir: '', ae: { upscale: 'replace', depth: 'add', sound: 'add' }
     };
     const o = s.tools && typeof s.tools === 'object' ? s.tools : (s.tools = {});
     o.up = Object.assign({}, d.up, o.up);
     o.depth = Object.assign({}, d.depth, o.depth);
+    o.sc = Object.assign({}, d.sc, o.sc);
     o.ae = Object.assign({}, d.ae, o.ae);
     if (!o.where) o.where = d.where;
     if (!o.dir) o.dir = '';
@@ -61,6 +71,7 @@
     el.innerHTML = '<div class="tl-head"><div class="tl-tabs">' +
       '<button data-tab="upscale">' + ICON.up + 'Upscale</button>' +
       '<button data-tab="depth">' + ICON.depth + 'Depth map</button>' +
+      '<button data-tab="scenes">' + ICON.cut + 'Scene cut</button>' +
       '<button data-tab="sound">' + ICON.snd + 'Sound in space</button></div>' +
       '<button class="ib tl-x" data-tip="Close (Esc)">✕</button></div><div class="tl-body" id="tlBody"></div>';
     document.body.appendChild(el);
@@ -107,8 +118,16 @@
   function onChange(e) {
     if (T.tab === 'sound') { sndChange(e); return; }
     const o = O(), id = e.target.id, v = e.target.value;
-    const map = { tUpModel: ['up', 'model'], tUpScale: ['up', 'scale'], tUpQ: ['up', 'preset'], tUpFit: ['up', 'fit'], tDpModel: ['depth', 'model'], tDpLook: ['depth', 'look'], tDpCmap: ['depth', 'cmap'], tDpSize: ['depth', 'size'] };
-    if (map[id]) { o[map[id][0]][map[id][1]] = v; if (id === 'tDpLook') $('#tDpCmap').disabled = v !== 'color'; drawItems(); }
+    const map = { tUpModel: ['up', 'model'], tUpScale: ['up', 'scale'], tUpQ: ['up', 'preset'], tUpFit: ['up', 'fit'], tDpModel: ['depth', 'model'], tDpLook: ['depth', 'look'], tDpCmap: ['depth', 'cmap'], tDpSize: ['depth', 'size'],
+      tScMethod: ['sc', 'method'], tScTh: ['sc', 'th'], tScMin: ['sc', 'min'], tScOut: ['sc', 'out'], tScCut: ['sc', 'cut'] };
+    if (id === 'tScWhere') { if (v === 'custom' || v === 'pick') { chooseDir().then(() => { O().sc.where = O().dir ? 'custom' : 'sub'; L.saveSettings(); render(); }); return; } o.sc.where = v; L.saveSettings(); return; }
+    if (map[id]) {
+      o[map[id][0]][map[id][1]] = v;
+      if (id === 'tDpLook') $('#tDpCmap').disabled = v !== 'color';
+      if (id === 'tScOut') { $('#tScCut').disabled = v !== 'clips'; $('#tScWhere').disabled = v !== 'clips'; }
+      if (id === 'tScMethod') { $('#tScTh').disabled = false; checkEngine().then(drawNote); }
+      drawItems();
+    }
     else if (id === 'tWhere') { if (v === 'custom' || v === 'pick') { chooseDir(); return; } o.where = v; }
     else if (id === 'tAe') o.ae[T.tab] = v;
     L.saveSettings();
@@ -127,8 +146,15 @@
 
   /* ================= Upscale / Depth map ================= */
   async function renderAi() {
-    const o = O(), tab = T.tab, up = tab === 'upscale';
-    const bar = up
+    const o = O(), tab = T.tab, up = tab === 'upscale', sc = tab === 'scenes';
+    const bar = sc
+      ? field('Find cuts with', sel('tScMethod', SC_METHOD, o.sc.method), 'AI: TransNetV2, the scene detection AMVerge uses – sees real cuts, ignores flashes and camera moves. Simple: ffmpeg compares the pictures – no AI needed, but misses soft cuts and splits at flashes.') +
+        field('Sensitivity', sel('tScTh', SC_TH, o.sc.th), 'More cuts: also finds cuts in dark or similar-looking scenes. Fewer: only clear cuts.') +
+        field('Very short scenes', sel('tScMin', SC_MIN, o.sc.min), 'Scenes shorter than this are added to the scene before.') +
+        field('Result', sel('tScOut', SC_OUT, o.sc.out), 'Clips: one video per scene (named like AMVerge: name_0001.mp4 …) – in a library folder they show up in the library. Split the layer: the AE layer is cut at every scene change (like Ctrl+Shift+D). Markers: one marker per cut on the layer.') +
+        field('Clips', sel('tScCut', SC_CUT, o.sc.cut, o.sc.out !== 'clips' ? ' disabled' : ''), 'Exact: frame-exact, new high-quality H.264 (slower). Fast: copies the video as it is – very fast, but each clip starts at the nearest keyframe.') +
+        field('Save clips to', sel('tScWhere', SC_WHERE.map(w => w[0] === 'custom' && o.dir ? ['custom', 'Folder: ' + Core.path.basename(o.dir)] : w), o.sc.where === 'custom' && !o.dir ? 'sub' : o.sc.where, o.sc.out !== 'clips' ? ' disabled' : ''))
+      : up
       ? field('Model', sel('tUpModel', UP_MODELS, o.up.model), 'Anime upscalers. Fallin Soft is the safe choice (no oversharpening, removes compression artifacts); Fallin Strong is sharper; ShuffleCUGAN for everything else.') +
         field('Scale', sel('tUpScale', SCALES, o.up.scale)) +
         field('File quality', sel('tUpQ', QUALITY, o.up.preset), 'H.264 quality of the result (Archival = biggest files).') +
@@ -137,7 +163,7 @@
         field('Look', sel('tDpLook', LOOKS, o.depth.look), 'Grayscale: white = near, black = far – what effects like Displacement Map or Camera Lens Blur expect.') +
         field('Colors', sel('tDpCmap', CMAPS, o.depth.cmap, o.depth.look !== 'color' ? ' disabled' : '')) +
         field('Detail', sel('tDpSize', DETAIL, o.depth.size), 'Size the model looks at. Higher = finer edges, slower.');
-    const common = field('Save to', sel('tWhere', whereOpts(), o.where === 'custom' && !o.dir ? 'sub' : o.where), 'Subfolder: "' + (up ? 'Upscaled' : 'Depth maps') + '" next to each file. Results in a library folder show up in the library too.') +
+    const common = sc ? '' : field('Save to', sel('tWhere', whereOpts(), o.where === 'custom' && !o.dir ? 'sub' : o.where), 'Subfolder: "' + (up ? 'Upscaled' : 'Depth maps') + '" next to each file. Results in a library folder show up in the library too.') +
       field('Then in After Effects', sel('tAe', AE_DO[tab], o.ae[tab]), up ? 'Replace: the layer you picked in AE gets the upscaled file – scaled so it stays the same size in the comp.' : 'Add: the depth map goes right above the layer, same timing and position.');
     $('#tlBody').innerHTML =
       '<div class="tl-main"><div class="tl-prev" id="tlPrev"></div><div class="tl-list" id="tlList"></div></div>' +
@@ -145,7 +171,7 @@
       '<div class="tl-bar"><div class="tl-fields">' + bar + common + '</div>' +
       '<div class="tl-go"><span class="tl-stat" id="tlStat"></span>' +
       '<button class="btn" data-act="add">Add …</button>' +
-      '<button class="btn pri" data-act="start" id="tlStart">' + (up ? 'Upscale' : 'Make depth maps') + '</button></div></div>';
+      '<button class="btn pri" data-act="start" id="tlStart">' + startLabel() + '</button></div></div>';
     drawItems();
     drawPreview();
     drawStart();
@@ -157,27 +183,29 @@
     if (!T.check || force) T.check = L.toolsCheck(force);
     return T.check;
   }
+  const startLabel = () => T.tab === 'upscale' ? 'Upscale' : T.tab === 'scenes' ? 'Cut into scenes' : 'Make depth maps';
   function drawNote(st) {
     const el = $('#tlNote');
     if (!el) return;
     const tab = T.tab;
+    if (tab === 'scenes' && O().sc.method === 'ffmpeg') { el.className = 'tl-note'; el.innerHTML = 'Simple mode works with ffmpeg alone – no AI needed.'; return; }
     if (st && st.ok && st[tab]) {
       el.className = 'tl-note ok';
-      el.innerHTML = 'Runs with ' + (st.source === 'amverge' ? 'AMVerge\'s AI tools' : 'amverge ' + esc(st.amverge || '')) + ' on your graphics card · models are downloaded the first time and shared with AMVerge.';
+      el.innerHTML = 'Runs with ' + (st.source === 'amverge' ? 'AMVerge\'s AI tools' : st.source === 'own' ? 'the panel\'s own AI' : 'amverge ' + esc(st.amverge || '')) + ' on your graphics card · models are downloaded the first time' + (st.source === 'own' ? ' (⚙ › Updates).' : ' and shared with AMVerge.');
       return;
     }
     el.className = 'tl-note warn';
     if (!st || st.error === 'nopython') {
-      el.innerHTML = '<b>Needs AMVerge’s AI tools.</b> Install <b>AMVerge 2</b> and turn on its <i>Upscale</i> and <i>Depth map</i> tools once – the panel uses them from there. ' +
-        'Or pick any Python with PyTorch in ⚙ › AI search › Python. <button class="btn sm" data-act="recheck">Check again</button>';
+      el.innerHTML = '<b>Needs the AI.</b> <button class="btn sm pri" data-act="installai">Install AI …</button> puts everything into one folder (≈ 8 GB, independent of AMVerge). With AMVerge 2 the panel uses its AI tools instead. ' +
+        '<button class="btn sm" data-act="recheck">Check again</button>';
       return;
     }
-    const miss = !st.amverge ? 'the amverge package' : tab === 'upscale' ? 'the Upscale parts (spandrel)' : 'the Depth map parts (torchvision)';
+    const miss = !st.amverge ? 'the amverge package' : tab === 'upscale' ? 'the Upscale parts (spandrel)' : tab === 'scenes' ? 'the scene detection (transnetv2-pytorch)' : 'the Depth map parts (torchvision)';
     el.innerHTML = '<b>' + esc(st.python) + '</b> is missing ' + miss + (st.error ? ' (' + esc(st.error) + ')' : '') + '. ' +
       (st.source === 'amverge' ? 'Turn on the <i>' + (tab === 'upscale' ? 'Upscale' : 'Depth map') + '</i> tool in AMVerge 2 once, or install it here: ' : '') +
-      '<button class="btn sm" data-act="install">Install (pip install amverge[upscale,depth])</button> <button class="btn sm" data-act="recheck">Check again</button>';
+      (st.source === 'own' ? '<button class="btn sm" data-act="installai">Repair: Install AI …</button>' : '<button class="btn sm" data-act="install">Install (pip install amverge[upscale,depth,ml])</button>') + ' <button class="btn sm" data-act="installai">Install own AI …</button> <button class="btn sm" data-act="recheck">Check again</button>';
   }
-  function findItem(id) { return T.items.upscale.concat(T.items.depth).find(x => x.id === id); }
+  function findItem(id) { return T.items.upscale.concat(T.items.depth, T.items.scenes).find(x => x.id === id); }
   function srcInfo(s) {
     const p = [];
     if (s.w) p.push(s.w + '×' + s.h);
@@ -199,7 +227,7 @@
     const list = T.items[T.tab];
     const nSel = A.selected().filter(a => /^(video|image|sequence)$/.test(a.type)).length;
     if (!list.length) {
-      el.innerHTML = '<div class="tl-drop"><div class="tl-dic">' + (T.tab === 'upscale' ? ICON.up : ICON.depth) + '</div><b>Drop videos or pictures here</b>' +
+      el.innerHTML = '<div class="tl-drop"><div class="tl-dic">' + (T.tab === 'upscale' ? ICON.up : T.tab === 'scenes' ? ICON.cut : ICON.depth) + '</div><b>' + (T.tab === 'scenes' ? 'Drop videos (episodes) here' : 'Drop videos or pictures here') + '</b>' +
         '<span>or take them from</span><div class="tl-src">' +
         '<button class="btn" data-act="fromLib"' + (nSel ? '' : ' disabled') + '>Library selection' + (nSel ? ' (' + nSel + ')' : '') + '</button>' +
         '<button class="btn" data-act="fromAe"' + (A.CEP.available ? '' : ' disabled') + '>Selected in After Effects</button>' +
@@ -210,7 +238,7 @@
       const s = it.src, th = it.thumb ? '<img src="' + esc(it.thumb) + '" alt="">' : '<i>' + esc((s.type === 'sequence' ? 'SEQ' : (Core.path.basename(s.path).split('.').pop() || '').toUpperCase())) + '</i>';
       let st = '';
       if (it.state === 'run') st = '<span class="tl-pg"><i style="width:' + (it.pct || 0) + '%"></i></span><small>' + esc(it.msg || '') + '</small>';
-      else if (it.state === 'done') st = '<small class="ok">✓ Done</small> <button class="btn sm" data-open>Show</button>';
+      else if (it.state === 'done') st = '<small class="ok">✓ ' + esc(it.doneMsg || 'Done') + '</small>' + (it.out ? ' <button class="btn sm" data-open>Show</button>' : '');
       else if (it.state === 'err') st = '<small class="err" title="' + esc(it.msg) + '">✕ ' + esc(it.msg) + '</small>';
       else if (it.state === 'stop') st = '<small>Stopped</small>';
       else st = '<small>Waiting</small>';
@@ -235,7 +263,7 @@
     const b = $('#tlStart');
     if (!b) return;
     const running = T.run && T.run.tab === T.tab;
-    b.textContent = running ? 'Stop' : (T.tab === 'upscale' ? 'Upscale' : 'Make depth maps');
+    b.textContent = running ? 'Stop' : startLabel();
     b.classList.toggle('stop', !!running);
     const st = $('#tlStat');
     if (st) {
@@ -263,6 +291,7 @@
     }
     if (act === 'recheck') { drawNote(await checkEngine(true)); return; }
     if (act === 'install') { installTools(); return; }
+    if (act === 'installai') { if (A.installAi) A.installAi(); return; }
   }
   async function installTools() {
     const el = $('#tlNote');
@@ -314,8 +343,8 @@
   }
   function addSources(list, tab) {
     if (tab === 'sound') { if (list && list[0]) sndLoad(list.find(x => x.src.audio) || list[0]); return; }
-    const ok = (list || []).filter(x => x && /^(video|image|sequence)$/.test(x.src.type));
-    if (list && list.length && !ok.length) { A.toast('Only videos, pictures and image sequences.', true); return; }
+    const ok = (list || []).filter(x => x && (tab === 'scenes' ? x.src.type === 'video' : /^(video|image|sequence)$/.test(x.src.type)));
+    if (list && list.length && !ok.length) { A.toast(tab === 'scenes' ? 'Only videos.' : 'Only videos, pictures and image sequences.', true); return; }
     const have = new Set(T.items[tab].filter(x => x.state !== 'done').map(x => x.src.path + '|' + (x.src.ae ? x.src.ae.layer + '/' + x.src.ae.comp : '')));
     let n = 0;
     ok.forEach(x => {
@@ -355,6 +384,7 @@
   }
   async function startRun(tab) {
     if (T.run) { A.toast('Another tool is still running.', true); return; }
+    if (tab === 'scenes') { runScenes(); return; }
     const todo = T.items[tab].filter(x => x.state !== 'done');
     if (!todo.length) { A.toast(T.items[tab].length ? 'Everything is done – add more clips.' : 'Add clips first.', true); return; }
     const st = await checkEngine();
@@ -401,6 +431,77 @@
     redraw(tab);
     A.toast((tab === 'upscale' ? 'Upscale' : 'Depth maps') + ': ' + A.plural(run.ok, 'clip') + ' done' + (run.fail ? ' · ' + run.fail + ' failed' : '') + (run.stop ? ' · stopped' : ''), !!run.fail && !run.ok);
     if (run.ok) L.scanAll();
+  }
+  /* ---- scene cut ---- */
+  // [[start, end], …] from the cuts, scenes shorter than min joined to the one before
+  function scenesFrom(cuts, dur, min) {
+    const b = [0].concat(cuts.filter(t => t > 0.01 && (!dur || t < dur - 0.01)).sort((x, y) => x - y), [dur]);
+    const r = [];
+    for (let i = 0; i < b.length - 1; i++) {
+      if (b[i + 1] - b[i] <= 0.001) continue;
+      if (r.length && b[i + 1] - b[i] < min) r[r.length - 1][1] = b[i + 1];
+      else r.push([b[i], b[i + 1]]);
+    }
+    if (r.length > 1 && r[0][1] - r[0][0] < min) { r[1][0] = r[0][0]; r.shift(); }
+    return r;
+  }
+  async function runScenes() {
+    const tab = 'scenes', o = O(), c = o.sc;
+    const todo = T.items[tab].filter(x => x.state !== 'done');
+    if (!todo.length) { A.toast(T.items[tab].length ? 'Everything is done – add more videos.' : 'Add videos first.', true); return; }
+    if (c.method === 'ai') {
+      const st = await checkEngine();
+      if (!st || !st.ok || !st.scenes) { drawNote(st); A.toast('The AI isn\'t set up yet – see the note above (or use “Simple – no AI”).', true); return; }
+    }
+    if (c.out !== 'clips' && !A.CEP.available) { A.toast('Splitting and markers only work inside After Effects.', true); return; }
+    const run = T.run = { tab, stop: false, cancel: null, item: null, ok: 0, fail: 0 };
+    todo.forEach(x => { x.state = 'wait'; x.msg = ''; x.pct = 0; x.out = ''; });
+    drawStart();
+    for (const it of todo) {
+      if (run.stop) break;
+      run.item = it;
+      it.state = 'run'; it.pct = 0; it.msg = 'Looking for cuts …';
+      redraw(tab);
+      const prog = (base, span) => ev => {
+        it.pct = Math.round(base + (ev.pct || 0) * span / 100); if (ev.msg) it.msg = ev.msg;
+        if (T.tab === tab) { const row = $('#tlList .tl-it[data-id="' + it.id + '"]'); if (row) { const b = $('.tl-pg i', row), m = $('.tl-st small', row); if (b) b.style.width = it.pct + '%'; if (m) m.textContent = it.msg; } }
+      };
+      try {
+        const span = c.out === 'clips' ? 60 : 100;
+        const det = L.sceneDetect(it.src.path, { method: c.method, threshold: +c.th }, prog(0, span));
+        run.cancel = det.cancel;
+        const d = await det.promise;
+        const dur = d.duration || it.src.dur || 0;
+        const scenes = scenesFrom(d.cuts, dur, +c.min);
+        if (run.stop) throw Object.assign(new Error('Stopped'), { stopped: true });
+        if (c.out === 'clips') {
+          const name = Core.path.basename(it.src.path).replace(/\.[^.]+$/, '');
+          const dir = c.where === 'custom' && o.dir ? Core.path.join(o.dir, name + ' scenes') : c.where === 'next' ? Core.path.dirname(it.src.path) : Core.path.join(Core.path.dirname(it.src.path), name + ' scenes');
+          it.msg = 'Cutting ' + scenes.length + ' scenes …';
+          const job = L.cutScenes(it.src.path, scenes, { dir, name, exact: c.cut !== 'fast' }, prog(60, 40));
+          run.cancel = job.cancel;
+          const files = await job.promise;
+          it.out = files[0] || dir;
+          it.doneMsg = A.plural(files.length, 'clip');
+        } else {
+          const r = await A.jsx('tfLib_sceneApply', { mode: c.out, items: [{ src: it.src.ae && it.src.ae.comp ? it.src.ae : null, path: it.src.path, segs: it.src.segs || null, name: it.src.name, cuts: scenes.slice(1).map(x => x[0]) }] });
+          if (!r || !r.ok) throw new Error((r && r.error) || 'After Effects did not answer');
+          if (r.msgs && r.msgs.length) throw new Error(r.msgs.join(' | '));
+          it.doneMsg = A.plural(scenes.length, 'scene') + (c.out === 'split' ? ' – layer split' : ' – markers set');
+        }
+        run.cancel = null;
+        it.state = 'done'; it.pct = 100; run.ok++;
+      } catch (err) {
+        it.state = err.stopped ? 'stop' : 'err';
+        it.msg = err.message;
+        if (!err.stopped) run.fail++;
+      }
+      redraw(tab);
+    }
+    T.run = null;
+    redraw(tab);
+    A.toast('Scene cut: ' + A.plural(run.ok, 'video') + ' done' + (run.fail ? ' · ' + run.fail + ' failed' : '') + (run.stop ? ' · stopped' : ''), !!run.fail && !run.ok);
+    if (run.ok && c.out === 'clips') L.scanAll();
   }
   function stopRun() {
     if (!T.run) return;
@@ -1277,6 +1378,6 @@
     isOpen: () => T.open,
     sourcesFromAssets: list => list.map(fromAsset).filter(Boolean),
     // for tests
-    _T: T, _SND: SND, _posAt: posAt, _geo: geo, _render: () => sndRender()
+    _T: T, _SND: SND, _posAt: posAt, _geo: geo, _render: () => sndRender(), _scenesFrom: scenesFrom
   };
 })();
