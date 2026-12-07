@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.12.4
+- **Scene cut keeps every audio track:** clips now carry all audio tracks of the video – e.g. RawPrep's AI version, the original and other languages – with their names and languages, in exact and fast mode. Before, only the first track was kept. (After Effects itself plays only the first track of a file; Premiere shows them all.)
+
 ## 1.12.3
 - **Sound in space:** the exported WAV is now exactly as long as the clip (the reverb fades out at the end) – before, the reverb tail was always added, so the WAV was longer. *Length › With the reverb tail* keeps it. In AE the new sound layer gets the same in/out points as the original layer.
 

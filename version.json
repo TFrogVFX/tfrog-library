@@ -1,6 +1,6 @@
 {
-  "version": "1.12.3",
-  "notes": "Sound in space: exported WAV is as long as the clip (reverb faded out), option to keep the reverb tail; the AE layer gets the original's in/out points.",
+  "version": "1.12.4",
+  "notes": "Scene cut keeps every audio track of the video (e.g. RawPrep's AI version, original and other languages) with names and languages – before only the first one.",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "65b478e96708c1a70afcfdcf8199d33b65dda715a8db576c5e631eee1afe7e82",
+      "sha256": "3d3a692325194db47fa245bc7e1e4dfb28eadee580deb07b7e3789047dd985d5",
       "size": 1851
     },
     {
@@ -84,8 +84,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "9990a3165cfb5ecec00846dcebe968c89b0307f83e4c7b420e207e470bfe4f61",
-      "size": 159008
+      "sha256": "57270fc6ca93681c90955bbd4ba4711303fa8800fab074b0bec326deb447217e",
+      "size": 159213
     },
     {
       "path": "js/tools.js",
@@ -94,7 +94,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "1997e00960ac7de36a5b75d0976a9b5bf0266a3059bb0d3b054455a9bf2ba542",
+      "sha256": "24fdd0a7de86042966cacb8fcfa1e6beab0a8509c42564850bd703b9267c1097",
       "size": 43168
     }
   ]

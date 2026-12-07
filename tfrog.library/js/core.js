@@ -2396,6 +2396,7 @@
     /* One file per scene. plan: { ranges: [[first, end), …] the scenes to keep in frames, total }.
        Exact: new H.264 with a keyframe on every cut frame, split by frame number – dropped frames (1-frame scenes)
        become their own pieces and are deleted. Fast: copied, the cuts land on the next keyframe.
+       All audio tracks of the source are kept, with their names and languages.
        Returns { files, removed } – the clips are numbered name_0001 … without gaps. */
     cutScenes(file, plan, opts, onEv) {
       opts = opts || {};
@@ -2424,7 +2425,8 @@
           const enc = () => exact
             ? ['-c:v', 'libx264', '-preset', opts.preset || 'medium', '-crf', String(opts.crf || 16), '-pix_fmt', 'yuv420p'].concat(kf ? ['-force_key_frames', kf] : [], ['-c:a', 'aac', '-b:a', '192k'])
             : ['-c', 'copy'];
-          const args = vs => ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-map', '0:a:0?'].concat(vs, enc(),
+          // every audio track goes along (e.g. RawPrep's AI version + original + other languages), with its name and language
+          const args = vs => ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-map', '0:a?'].concat(vs, enc(),
             ['-f', 'segment', '-segment_list', list, '-segment_list_type', 'csv', '-reset_timestamps', '1', '-segment_start_number', '1'],
             B.length ? ['-segment_frames', B.join(',')] : ['-segment_time', '999999'],
             ['-progress', 'pipe:1', '-nostats', path.join(tmp, 'p_%05d' + ext)]);
