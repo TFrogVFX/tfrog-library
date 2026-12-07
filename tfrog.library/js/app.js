@@ -133,12 +133,17 @@
     return { projectFolder: '', mirror: false, aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead, sequence: !!seq };
   }
   function hostAsset(a, blend) {
-    // added while one of My folders is open: its settings (blend, scale, color) come first
-    const v = S.view.kind === 'coll' ? vfCfg(S.view.id) : {};
-    const lb = L.settings.aeLabels !== false ? (L.info(a).label || v.label || Core.labelId(a.cfg.label)) : 0;
+    // added while one of My folders is open: its settings (blend, scale, color) come first; in a library folder
+    // that sits inside one of My folders, the folder's own settings come first and My folder's fill the gaps
+    const own = a.cfg || {};
+    let v = {}, first = false;
+    if (S.view.kind === 'coll') { v = vfCfg(S.view.id); first = true; }
+    else if (S.view.kind === 'folder') { const id = vfOfFolder(S.view.rootPath, S.view.rel); if (id) v = vfCfg(id); }
+    const pick = k => first ? (v[k] || own[k]) : (own[k] || v[k]);
+    const lb = L.settings.aeLabels !== false ? (L.info(a).label || Core.labelId(pick('label'))) : 0;
     return {
       path: a.path, type: a.type, name: a.name, folder: a.folder, segs: segsFor(a),
-      blend: blend || v.blendMode || a.cfg.blendMode || '', fit: v.fit || a.cfg.fit || L.settings.fit || 'none', label: lb || 0
+      blend: blend || pick('blendMode') || '', fit: pick('fit') || L.settings.fit || 'none', label: lb || 0
     };
   }
 
@@ -498,6 +503,9 @@
     const chain = vChain(root, rel);
     chain.slice(0, -1).forEach(x => { L.settings.expanded[ekey(x.root, x.rel)] = true; });
     L.settings.expanded[ekey(chain[0].root, '')] = true;
+    // inside one of My folders: open those too
+    const id = vfOfFolder(root, rel);
+    if (id) vfChain(id).forEach(c => { c.open = true; });
   }
 
   /* ---- The left bar shows the After Effects structure: a folder dragged onto another one sits inside it here
@@ -537,12 +545,13 @@
     VT.moved.forEach((tk, k) => { if (!VT.into.has(tk)) VT.into.set(tk, []); VT.into.get(tk).push(k); });
     return VT;
   }
-  const vParent = k => { const v = vtree(); return v.moved.get(k) || v.dparent.get(k) || null; };
+  const vParent = k => { if (vfPlaced().has(k)) return null; const v = vtree(); return v.moved.get(k) || v.dparent.get(k) || null; };
   // folders shown inside k: its own subfolders (minus those moved elsewhere) + those moved into it
   function vChildren(k) {
     const v = vtree(), x = v.nodes.get(k);
     if (!x) return [];
-    const out = x.n.children.map(c => fk(x.root, c.rel)).filter(ck => !v.moved.has(ck)).concat(v.into.get(k) || []);
+    const pl = vfPlaced();
+    const out = x.n.children.map(c => fk(x.root, c.rel)).filter(ck => !v.moved.has(ck) && !pl.has(ck)).concat((v.into.get(k) || []).filter(ck => !pl.has(ck)));
     const lbl = ck => { const y = v.nodes.get(ck); return folderLabel(y.root, y.n.rel, y.n.name); };
     return out.sort((a, b) => lbl(a).localeCompare(lbl(b), undefined, { numeric: true, sensitivity: 'base' }));
   }
@@ -579,17 +588,16 @@
     h += special('all', 'All', '◆', L.assets.length);
     h += special('fav', 'Favorites', '★', countKeys(L.settings.favorites));
     h += special('recent', 'Recently used', '↺', countKeys(L.settings.recent));
-    // My folders: folders that exist only in the panel
-    h += '<div class="tn vhead" data-vroot="1" style="padding-left:8px"' + TIP('Folders that exist only in Library – nothing is created or moved on disk. Drag clips onto one; drag a folder onto another to put it inside. Right-click for subfolders and folder settings.') + '><span class="tw"></span><span class="nm">My folders</span></div>';
-    vfKids(null).forEach(c => { h += vfHtml(c, 0); });
-    h += '<div class="tn add" data-act="newVf" style="padding-left:8px"><span class="tw"></span><span class="ic">+</span><span class="nm">New folder</span></div>';
     h += '<div class="sep"></div>';
-    const memo = new Map(), vt = vtree();
+    const memo = new Map(), vt = vtree(), pl = vfPlaced();
+    // My folders (only in Library) stand with the library folders – library folders can go inside them
+    vfKids(null).forEach(c => { h += vfHtml(c, 0, memo); });
     L.roots.forEach(r => {
       if (r.error) {
         h += '<div class="tn root err" data-root="' + esc(r.path) + '" data-rel="" data-broken="1" title="' + esc(r.error) + '" style="padding-left:8px"><span class="tw"></span><span class="ic">!</span><span class="nm">' + esc(r.name) + ' (not reachable)</span></div>';
-      } else if (!vt.moved.has(fk(r.path, ''))) h += nodeHtml(r.path, r.tree, 0, memo);
+      } else if (!vt.moved.has(fk(r.path, '')) && !pl.has(fk(r.path, ''))) h += nodeHtml(r.path, r.tree, 0, memo);
     });
+    h += '<div class="tn add" data-act="newVf" style="padding-left:8px"' + TIP('A folder that exists only in Library – nothing is created on disk. Drag clips or library folders into it.') + '><span class="tw"></span><span class="ic">+</span><span class="nm">New folder (only in Library)</span></div>';
     h += '<div class="tn add" data-act="addLib" style="padding-left:8px"><span class="tw"></span><span class="ic">+</span><span class="nm">Add library folder</span></div>';
     T.innerHTML = h;
   }
@@ -616,13 +624,50 @@
   const vfKids = id => vfs().filter(c => (c.parent || null) === (id || null) && (c.parent ? !!vfGet(c.parent) : true))
     .concat(id ? [] : vfs().filter(c => c.parent && !vfGet(c.parent)));   // a parent that is gone: top level
   function vfDesc(id) { const out = []; const walk = i => vfKids(i).forEach(c => { if (out.indexOf(c) < 0) { out.push(c); walk(c.id); } }); walk(id); return out; }
-  // its clips and those of its subfolders
+  // library folders put into one of My folders: folder key -> its id (a folder is in one at most)
+  function vfPlaced() {
+    const m = new Map(), nodes = vtree().nodes;
+    vfs().forEach(c => (c.folders || []).forEach(k => { if (!m.has(k) && nodes.has(k)) m.set(k, c.id); }));
+    return m;
+  }
+  const vfFolders = c => { const nodes = vtree().nodes, pl = vfPlaced(); return (c.folders || []).filter(k => nodes.has(k) && pl.get(k) === c.id); };
+  // its clips, those of its subfolders and of the library folders inside
   function vfKeys(id) {
     const c = vfGet(id);
     if (!c) return [];
-    const seen = new Set();
-    [c].concat(vfDesc(id)).forEach(x => (x.keys || []).forEach(k => seen.add(k)));
+    const seen = new Set(), fset = new Set();
+    [c].concat(vfDesc(id)).forEach(x => {
+      (x.keys || []).forEach(k => seen.add(k));
+      vfFolders(x).forEach(k => vDescendants(k).forEach(d => fset.add(d)));
+    });
+    if (fset.size) L.assets.forEach(a => { if (fset.has(fk(a.root, a.folder || ''))) seen.add(a.key); });
     return Array.from(seen);
+  }
+  // put library folders into one of My folders (only in Library – on disk and in AE nothing changes)
+  function vfPlace(id, list) {
+    const c = vfGet(id);
+    if (!c) return;
+    const keys = list.map(x => fk(x.root, x.rel));
+    vfs().forEach(o => { if (o.folders) o.folders = o.folders.filter(k => keys.indexOf(k) < 0); });
+    c.folders = (c.folders || []).concat(keys);
+    c.open = true;
+    L.saveSettings();
+    renderTree();
+    const one = list[0];
+    toast((list.length > 1 ? list.length + ' folders' : '“' + folderLabel(one.root, one.rel, diskName(one.root, one.rel)) + '”') + ' → ' + vfChain(id).map(x => x.name).join(' › ') + ' (only in Library)');
+  }
+  // back to their own place in the left bar
+  function vfUnplace(keys) {
+    let n = 0;
+    vfs().forEach(o => { if (o.folders) { const b = o.folders.length; o.folders = o.folders.filter(k => keys.indexOf(k) < 0); n += b - o.folders.length; if (!o.folders.length) delete o.folders; } });
+    if (n) { L.saveSettings(); renderTree(); }
+    return n;
+  }
+  // the one of My folders a library folder is shown in (directly or through the folders above it)
+  function vfOfFolder(root, rel) {
+    const pl = vfPlaced();
+    for (const x of vChain(root, rel)) { const id = pl.get(fk(x.root, x.rel)); if (id) return id; }
+    return null;
   }
   function vfChain(id) { const out = []; for (let c = vfGet(id), g = 0; c && g < 50; c = c.parent ? vfGet(c.parent) : null, g++) out.unshift(c); return out; }
   // blend, scale, color: own settings, else the parent's
@@ -631,16 +676,19 @@
     vfChain(id).forEach(c => { const g = c.cfg || {}; Object.keys(g).forEach(k => { if (g[k]) out[k] = g[k]; }); });
     return out;
   }
-  function vfHtml(c, depth) {
-    const kids = vfKids(c.id), on = S.view.kind === 'coll' && S.view.id === c.id, g = c.cfg || {};
-    const tip = ['Only in Library – no folder on disk'];
+  function vfHtml(c, depth, memo) {
+    const kids = vfKids(c.id), folders = vfFolders(c), on = S.view.kind === 'coll' && S.view.id === c.id, g = c.cfg || {};
+    const tip = ['Only in Library – no folder on disk. Drag clips or library folders into it'];
     if (g.blendMode) tip.push('Blend: ' + g.blendMode);
     if (g.fit && g.fit !== 'none') tip.push('Fit: ' + g.fit);
     const dot = g.label ? '<span class="dot" style="background:' + esc(labelColor(g.label)) + '"></span>' : '';
     let h = '<div class="tn coll vf' + (on ? ' on' : '') + '" data-coll="' + esc(c.id) + '" style="padding-left:' + (8 + depth * 12) + 'px"' + TIP(tip.join(' · ')) + '>' +
-      '<span class="tw' + (c.open ? ' open' : '') + '">' + (kids.length ? '▶' : '') + '</span><span class="ic">▦</span>' + dot +
+      '<span class="tw' + (c.open ? ' open' : '') + '">' + (kids.length || folders.length ? '▶' : '') + '</span><span class="ic">▦</span>' + dot +
       '<span class="nm">' + esc(c.name) + '</span><span class="ct" data-ct="c:' + esc(c.id) + '">' + countKeys(vfKeys(c.id)) + '</span></div>';
-    if (c.open) kids.forEach(k => { h += vfHtml(k, depth + 1); });
+    if (c.open) {
+      kids.forEach(k => { h += vfHtml(k, depth + 1, memo); });
+      folders.forEach(k => { const x = vtree().nodes.get(k); if (x) h += nodeHtml(x.root, x.n, depth + 1, memo || new Map()); });
+    }
     return h;
   }
   function diskPath(root, rel) {
@@ -1534,7 +1582,6 @@
     setView({ kind: 'folder', rootPath: tn.dataset.root, rel: tn.dataset.rel });
   }
   function onTreeContext(e) {
-    if (e.target.closest('.tn[data-vroot]')) { e.preventDefault(); showMenu(e, [{ label: 'New folder …', act: () => newVfAsk(null) }]); return; }
     const cn = e.target.closest('.tn[data-coll]');
     if (cn) {
       e.preventDefault();
@@ -1559,12 +1606,14 @@
       return;
     }
     const dir = nodeDir(tn);
+    const inVf = vfPlaced().get(fk(root, rel));
     const items = [
       { label: 'Open in Explorer', act: () => L.openFolder(dir) },
       { label: 'New subfolder …', act: () => newFolder(dir) },
       { label: 'Add files …', act: () => addFiles(dir) },
       { sep: true },
       { label: 'Folder settings …', hint: 'blend / fit', act: () => folderSettings(root, rel) },
+      ...(inVf ? [{ label: 'Take out of “' + ((vfGet(inVf) || {}).name || '') + '”', hint: 'back to its place', act: () => vfUnplace([fk(root, rel)]) }] : []),
       { label: 'Name in After Effects …', hint: 'only in AE', act: () => renameInAe(root, rel) }
     ];
     const selList = S.fsel.size > 1 && S.fsel.has(fk(root, rel)) ? Array.from(S.fsel).map(fkSplit) : [{ root, rel }];
@@ -2951,7 +3000,10 @@
       const t = treeTarget(e);
       $$('#tree .tn.aedrop').forEach(x => { if (x !== t) x.classList.remove('aedrop'); });
       if (t) t.classList.add('aedrop');
-      d.g.classList.toggle('no', !t);
+      const out = !t && outOfVf(e);
+      d.g.classList.toggle('no', !t && !out);
+      const hint = d.g.querySelector('i');
+      if (hint) hint.textContent = t && t.dataset.coll ? 'only in Library' : out ? 'back to its place' : 'here + in AE, not on disk';
     });
     const end = e => {
       const d = TD.d;
@@ -2964,12 +3016,25 @@
       document.body.classList.remove('treedrag');
       if (d.g) d.g.remove();
       $$('#tree .tn.aedrop').forEach(x => x.classList.remove('aedrop'));
-      if (t) aeMoveFolders(d.list, t.dataset.root, t.dataset.rel);
+      const keys = d.list.map(x => fk(x.root, x.rel));
+      if (t && t.dataset.coll) vfPlace(t.dataset.coll, d.list);
+      else if (t) { vfUnplace(keys); aeMoveFolders(d.list, t.dataset.root, t.dataset.rel); }
+      else if (e && e.type === 'pointerup' && outOfVf(e)) { const n = vfUnplace(keys); if (n) toast('Back to its place in the left bar'); }
     };
     document.addEventListener('pointerup', end);
     document.addEventListener('pointercancel', end);
+    // dropped on free space in the left bar: folders that are in one of My folders go back to their place
+    function outOfVf(e) {
+      if (!TD.d || !TD.d.list.some(x => vfPlaced().has(fk(x.root, x.rel)))) return false;
+      const r = tree.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return false;
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      return !(el && el.closest && el.closest('#tree .tn'));
+    }
     function treeTarget(e) {
       const el = document.elementFromPoint(e.clientX, e.clientY);
+      const vt = el && el.closest ? el.closest('#tree .tn[data-coll]') : null;
+      if (vt) return vt;
       const t = el && el.closest ? el.closest('#tree .tn[data-rel]') : null;
       if (!t || t.dataset.broken) return null;
       // not onto one of the dragged folders or into one of their subfolders (as the left bar shows them)
@@ -2981,11 +3046,16 @@
   // My folders: drag one onto another to put it inside, onto "My folders" for the top level
   function bindVfDrag(tree) {
     let d = null;
+    const TOP = { top: true, classList: { add() {}, remove() {} }, dataset: { vroot: '1' } };
     const target = e => {
+      if (!d) return null;
       const el = document.elementFromPoint(e.clientX, e.clientY);
-      const t = el && el.closest ? el.closest('#tree .tn[data-coll], #tree .tn[data-vroot]') : null;
-      if (!t || !d) return null;
-      if (t.dataset.vroot) return t;
+      const t = el && el.closest ? el.closest('#tree .tn[data-coll]') : null;
+      if (!t) {
+        // free space in the left bar: to the top level
+        const r = tree.getBoundingClientRect(), inTree = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+        return inTree && !(el && el.closest && el.closest('#tree .tn')) && (vfGet(d.id) || {}).parent ? TOP : null;
+      }
       const id = t.dataset.coll;
       if (id === d.id || vfDesc(d.id).some(x => x.id === id)) return null;
       return t;

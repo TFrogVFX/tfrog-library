@@ -1,6 +1,6 @@
 {
-  "version": "1.15.0",
-  "notes": "Colors are After Effects labels (and go to the layers in AE); My folders – folders only in Library, with subfolders and settings; EXR preview layer – pick which render layer the preview shows (global, per folder, per file).",
+  "version": "1.15.1",
+  "notes": "My folders now stand with the library folders, and library folders (e.g. your SFX) can go inside them – only in Library.",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "225441432bb829c15e65f9f9522a50d981405c1056ff11c73012ffc99f07e0ec",
+      "sha256": "44788c958586be2efdb38c0560de43335cb86cfd71d348919e08b78556150e5d",
       "size": 1851
     },
     {
@@ -74,8 +74,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "7c439e251de413de38626e05212a8dc3690ca6ad83b3a2730253056a83f82fdd",
-      "size": 214219
+      "sha256": "e8a89b40fba22021412a892378e558e9f8b9df0994d9a7f32c23649b860e9e62",
+      "size": 218530
     },
     {
       "path": "js/cep.js",
@@ -94,7 +94,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "ec471438fb1c30d35f07e3817c4e3fd0b6e77ab1a9301306abb3263a8a81119b",
+      "sha256": "17a760fe27bf5e35b38876cfa19a03246302d6dbe36bec58ef59c8cc0221227a",
       "size": 51674
     }
   ]

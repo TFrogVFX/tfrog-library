@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.15.1
+- **My folders stand with the library folders** in the left bar, and **library folders can go inside them** – drag e.g. your SFX library into one of them (only in Library: on disk and in After Effects nothing changes). Free space in the left bar or right-click › *Take out of …* puts a folder back in its place.
+
 ## 1.15.0
 - **Colors are After Effects labels:** the panel's colors are AE's 16 label colors, with the colors and names from AE › Preferences › Labels (read every time the panel opens, or ⚙ › After Effects › *Read from AE*). A clip's label – or its folder's – becomes the layer's label in AE when it's added (also the footage in the project panel, Replace, drag & drop and Scene cut). Switch: ⚙ › After Effects › *Colors become layer labels*. The 7 old colors and folder colors move to the closest AE label.
 - **My folders:** folders that exist only in Library (nothing on disk) – with subfolders, colors and their own folder settings (blend, scale, color). Drag clips onto them, drag a folder onto another to nest it. They replace the collections (which become top-level folders).
