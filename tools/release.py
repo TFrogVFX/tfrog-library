@@ -68,6 +68,16 @@ def main():
     with open(MANIFEST, "wb") as f:  # keep the file's own line endings
         f.write(text.encode("utf-8"))
 
+    # the ExtendScript part knows its version, so the panel sees when AE still runs an older one
+    host = os.path.join(EXT, "jsx", "host.jsx")
+    with open(host, "rb") as f:
+        hsrc = f.read().decode("utf-8")
+    hsrc2 = re.sub(r'var TFLIB_HOST_VERSION = "[^"]*";', f'var TFLIB_HOST_VERSION = "{ver}";', hsrc, count=1)
+    if hsrc2 == hsrc and f'"{ver}"' not in hsrc:
+        sys.exit("host.jsx: TFLIB_HOST_VERSION not found")
+    with open(host, "wb") as f:
+        f.write(hsrc2.encode("utf-8"))
+
     files = []
     for dp, dn, fn in os.walk(EXT):
         dn[:] = sorted(d for d in dn if d not in SKIP_DIRS)
