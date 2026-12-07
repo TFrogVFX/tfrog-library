@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.0
+- **Fixed: “one after another” (Ctrl) did nothing** – after an update the panel kept running After Effects’ old copy of its ExtendScript part until AE was restarted. It now loads the new one right away and says so if AE still runs an old one.
+- **Order numbers:** with several assets selected, a small number top right shows the click order – that is the order on the timeline with Ctrl. Ctrl+double-click keeps the order.
+- **Folders inside folders in the left bar:** dragging folders onto another folder now also shows them there (fold it up), not only in AE. The “AE” marks are gone.
+- **Tools** (header › wand, or right-click › Tools): **Upscale** (Fallin Soft/Strong, ShuffleCUGAN) and **Depth map** (Depth Anything V2) with AMVerge’s AI tools – library clips, dropped files or the selected layers in AE; result can replace the layer (same size in the comp) or go above it.
+- **Sound in space:** the 3D sound tool, now inside the panel, in English, for any space (14 rooms/places, 12 sources, 5–100 m, Doppler), **animated** with keyframes or recorded by dragging; export WAV and add it to the comp above the original.
+
 ## 1.8.0
 - **One after another:** hold `Ctrl` while double-clicking, pressing Enter or dropping several assets – they are placed one after another on the timeline (from the playhead) instead of stacked. Right-click › *Add one after another*.
 - **AI: Find similar scenes** (right-click a clip/image) and **search by picture** (drop a picture on the search field or paste one with `Ctrl+V`).

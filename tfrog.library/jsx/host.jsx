@@ -236,8 +236,9 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
+var TFLIB_HOST_VERSION = "1.9.0";
 function tfLib_ping() {
-    return _tfJSON({ ok: true, ae: app.version });
+    return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
 
 function tfLib_maxId() {
@@ -484,4 +485,171 @@ function tfLib_tagged() {
         }
     } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
     return _tfJSON({ ok: true, items: out });
+}
+
+/* ---------- Tools (upscale, depth map, sound in space) ---------- */
+function _tfSrcInfo(it, o) {
+    o.path = String(it.file.fsName);
+    o.name = it.name;
+    o.item = it.id;
+    try { o.w = it.width; o.h = it.height; } catch (e1) {}
+    try { o.video = it.hasVideo; o.audio = it.hasAudio; } catch (e2) {}
+    try { o.dur = it.duration; } catch (e3) {}
+    try { o.still = it.mainSource.isStill; } catch (e4) { o.still = false; }
+    try { o.fps = it.mainSource.conformFrameRate || it.frameRate; } catch (e5) {}
+    return o;
+}
+/* What to work on: the selected layers of the active comp (their files), else footage selected in the Project panel */
+function tfLib_toolSources() {
+    var out = [], comp = _tfActiveComp(), sel, i, L, src, o;
+    try {
+        if (comp) {
+            sel = comp.selectedLayers;
+            for (i = 0; i < sel.length; i++) {
+                L = sel[i];
+                src = null;
+                try { src = L.source; } catch (e1) {}
+                if (!src || !(src instanceof FootageItem)) continue;
+                try { if (!src.file) continue; } catch (e2) { continue; }
+                o = _tfSrcInfo(src, { comp: comp.id, layer: L.index, layerName: L.name });
+                try { o.lid = L.id; } catch (e3) {}
+                out.push(o);
+            }
+        }
+        if (!out.length) {
+            sel = app.project.selection;
+            for (i = 0; i < sel.length; i++) {
+                src = sel[i];
+                if (!(src instanceof FootageItem)) continue;
+                try { if (!src.file) continue; } catch (e4) { continue; }
+                out.push(_tfSrcInfo(src, {}));
+            }
+        }
+    } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
+    return _tfJSON({ ok: true, items: out });
+}
+function _tfItemById(id) {
+    var items = app.project.items, i;
+    try { return app.project.itemByID(id); } catch (e) {}
+    for (i = 1; i <= items.length; i++) { if (items[i].id === id) return items[i]; }
+    return null;
+}
+function _tfFindLayer(s) {
+    var comp, i, L;
+    if (!s || !s.comp) return null;
+    comp = _tfItemById(s.comp);
+    if (!comp || !(comp instanceof CompItem)) return null;
+    if (s.lid !== undefined && s.lid !== null) {
+        for (i = 1; i <= comp.numLayers; i++) { try { if (comp.layer(i).id === s.lid) return comp.layer(i); } catch (e) { break; } }
+    }
+    if (s.layer && s.layer <= comp.numLayers) { L = comp.layer(s.layer); if (L.name === s.layerName) return L; }
+    for (i = 1; i <= comp.numLayers; i++) { if (comp.layer(i).name === s.layerName) return comp.layer(i); }
+    return null;
+}
+// multiply a spatial property (all keyframes or the value) – x/y only, z stays
+function _tfScaleProp(p, k) {
+    var i, v, f = function (a) { var b = [], j; if (typeof a === 'number') return a * k; for (j = 0; j < a.length; j++) b.push(j < 2 ? a[j] * k : a[j]); return b; };
+    if (!p) return;
+    try {
+        if (p.numKeys > 0) { for (i = 1; i <= p.numKeys; i++) p.setValueAtKey(i, f(p.keyValue(i))); }
+        else { v = p.value; p.setValue(f(v)); }
+    } catch (e) {}
+}
+// the new layer where the old one is: same timing, same place (a bigger file is scaled down)
+function _tfMatchLayer(dst, src, ratio) {
+    var tg = ["ADBE Anchor Point", "ADBE Position", "ADBE Scale", "ADBE Rotate Z", "ADBE Orientation", "ADBE Rotate X", "ADBE Rotate Y"], i, sp, dp, animated = false;
+    try { dst.startTime = src.startTime; } catch (e1) {}
+    try { if (src.stretch !== 100) dst.stretch = src.stretch; } catch (e2) {}
+    try { dst.inPoint = src.inPoint; dst.outPoint = src.outPoint; } catch (e3) {}
+    try { if (src.threeDLayer) dst.threeDLayer = true; } catch (e4) {}
+    for (i = 0; i < tg.length; i++) {
+        try { sp = src.property("ADBE Transform Group").property(tg[i]); if (sp && (sp.numKeys > 0 || sp.expressionEnabled)) animated = true; } catch (e5) {}
+    }
+    if (animated) {
+        // follows the original: parented, sitting exactly on it
+        try {
+            dst.parent = src;
+            sp = src.property("ADBE Transform Group").property("ADBE Anchor Point").value;
+            dst.property("ADBE Transform Group").property("ADBE Anchor Point").setValue([sp[0] * ratio, sp[1] * ratio, sp.length > 2 ? sp[2] : 0]);
+            dst.property("ADBE Transform Group").property("ADBE Position").setValue(sp);
+            dst.property("ADBE Transform Group").property("ADBE Scale").setValue([100 / ratio, 100 / ratio, 100]);
+            dst.property("ADBE Transform Group").property("ADBE Rotate Z").setValue(0);
+        } catch (e6) {}
+        return;
+    }
+    for (i = 0; i < tg.length; i++) {
+        try {
+            sp = src.property("ADBE Transform Group").property(tg[i]);
+            dp = dst.property("ADBE Transform Group").property(tg[i]);
+            if (sp && dp) dp.setValue(sp.value);
+        } catch (e7) {}
+    }
+    if (ratio !== 1) {
+        _tfScaleProp(dst.property("ADBE Transform Group").property("ADBE Anchor Point"), ratio);
+        _tfScaleProp(dst.property("ADBE Transform Group").property("ADBE Scale"), 1 / ratio);
+    }
+}
+/* A tool's result into the project: { mode: import|add|replace, kind, items: [{ path, name, src: { comp, layer, lid, layerName, item }, segs }] } */
+function tfLib_toolResult(json) {
+    var p, r = { ok: true, imported: 0, added: 0, replaced: 0, msgs: [] }, map, i, x, it, srcItem, L, comp, nl, ratio, io, f, oldW;
+    try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
+    app.beginUndoGroup("Library: " + (p.kind === 'upscale' ? 'Upscale' : p.kind === 'depth' ? 'Depth map' : 'Sound in space'));
+    try {
+        map = _tfFootageMap();
+        for (i = 0; i < p.items.length; i++) {
+            x = p.items[i];
+            try {
+                f = new File(x.path);
+                if (!f.exists) throw new Error("File not found: " + x.path);
+                srcItem = x.src && x.src.item ? _tfItemById(x.src.item) : null;
+                L = x.src ? _tfFindLayer(x.src) : null;
+                if (map[_tfNorm(x.path)]) it = map[_tfNorm(x.path)][0];
+                else {
+                    io = new ImportOptions(f);
+                    it = app.project.importFile(io);
+                    r.imported++;
+                    // next to the original in the Project panel (or where the library puts it)
+                    try {
+                        if (srcItem) it.parentFolder = srcItem.parentFolder;
+                        else if (x.segs) it.parentFolder = _tfTargetFolder({}, '', x.segs);
+                    } catch (e1) {}
+                }
+                if (p.mode === 'import') continue;
+                if (p.mode === 'replace' && L && p.kind !== 'sound') {
+                    oldW = 0;
+                    try { oldW = L.source.width; } catch (e2) {}
+                    L.replaceSource(it, false);
+                    ratio = (oldW && it.width) ? it.width / oldW : 1;
+                    if (ratio !== 1) {
+                        // bigger file, same size in the comp
+                        _tfScaleProp(L.property("ADBE Transform Group").property("ADBE Anchor Point"), ratio);
+                        _tfScaleProp(L.property("ADBE Transform Group").property("ADBE Scale"), 1 / ratio);
+                    }
+                    r.replaced++;
+                    continue;
+                }
+                // add: above the original layer, else into the active comp at the playhead
+                comp = L ? L.containingComp : _tfActiveComp();
+                if (!comp) { r.msgs.push("No active composition - imported only."); continue; }
+                nl = comp.layers.add(it);
+                if (L) {
+                    nl.moveBefore(L);
+                    ratio = 1;
+                    try { if (L.source.width && it.width) ratio = it.width / L.source.width; } catch (e3) {}
+                    if (p.kind === 'sound') {
+                        try { nl.startTime = L.startTime; } catch (e4) {}
+                        try { L.audioEnabled = false; } catch (e5) {}
+                    } else _tfMatchLayer(nl, L, ratio);
+                } else {
+                    try { nl.startTime = comp.time; } catch (e6) {}
+                }
+                r.added++;
+            } catch (e7) { r.msgs.push(String(x.name || "") + ": " + e7.toString()); }
+        }
+    } catch (e) {
+        r.ok = false;
+        r.error = e.toString();
+    }
+    app.endUndoGroup();
+    return _tfJSON(r);
 }

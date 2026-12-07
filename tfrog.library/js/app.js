@@ -61,6 +61,7 @@
     bindProgress();
     bindPlayer();
     bindTreeDrag();
+    if (window.TFTools) window.TFTools.init(toolApi());
     render();
     if (L.settings.justUpdated) {
       toast('Library updated to v' + L.settings.justUpdated + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : ''));
@@ -71,11 +72,19 @@
     else autoCheckUpdate();
   }
 
+  // the panel's ExtendScript part. Loaded at the top level on purpose: $.evalFile inside a function puts the
+  // functions into that function's scope, so After Effects kept running the version from its start (after updates)
   function loadHost() {
     if (!CEP.available) return;
     const f = jsStr(CEP.extPath + '/jsx/host.jsx');
-    CEP.evalScript('(function(){try{$.evalFile(' + f + ');return "ok";}catch(e){return "ERR " + e.toString() + " (line " + e.line + ")";}})()', res => {
-      if (res !== 'ok') { S.hostError = String(res); toast('Panel script failed to load: ' + res, true); }
+    CEP.evalScript('try { $.evalFile(' + f + '); "ok"; } catch (e) { "ERR " + e.toString() + " (line " + e.line + ")"; }', res => {
+      if (res !== 'ok') { S.hostError = String(res); toast('Panel script failed to load: ' + res, true); return; }
+      jsx('tfLib_ping').then(r => {
+        if (r && r.ok && r.host !== L.version) {
+          S.hostError = 'old panel script ' + (r.host || '?');
+          toast('After Effects still runs the panel script of an older version – restart After Effects once.', true);
+        }
+      });
     });
   }
 
@@ -188,6 +197,7 @@
     $('#btnSide').addEventListener('click', () => { L.settings.sidebarOpen = !L.settings.sidebarOpen; L.saveSettings(); applyPrefs(); });
     $('#btnRefresh').addEventListener('click', () => rescan());
     $('#btnSettings').addEventListener('click', openSettings);
+    $('#btnTools').addEventListener('click', e => { e.stopPropagation(); showMenu(e.currentTarget, toolMenuItems(null)); });
     $('#btnAdd').addEventListener('click', e => { e.stopPropagation(); showMenu(e.currentTarget, addMenuItems()); });
     $('#stRight').addEventListener('click', () => { if (L.update) openUpdate(L.update); else if (!L.ff) ffmpegDialog(); });
 
@@ -386,10 +396,80 @@
     renderTree();
   }
   function expandTo(root, rel) {
-    L.settings.expanded[ekey(root, '')] = true;
-    if (!rel) return;
-    const parts = rel.split('/');
-    for (let i = 1; i < parts.length; i++) L.settings.expanded[ekey(root, parts.slice(0, i).join('/'))] = true;
+    // open every folder above it – as the left bar shows them (folders can sit inside others there)
+    const chain = vChain(root, rel);
+    chain.slice(0, -1).forEach(x => { L.settings.expanded[ekey(x.root, x.rel)] = true; });
+    L.settings.expanded[ekey(chain[0].root, '')] = true;
+  }
+
+  /* ---- The left bar shows the After Effects structure: a folder dragged onto another one sits inside it here
+     and in AE – on disk nothing moves. Computed from the AE structure (⚙ › After Effects). ---- */
+  const VT = { t: null, roots: null, nodes: new Map(), moved: new Map(), into: new Map() };
+  function vtree() {
+    const t = L.settings.importMode === 'custom' ? aeTree() : null;
+    if (VT.t === t && VT.roots === L.roots && VT.nodes.size) return VT;
+    VT.t = t; VT.roots = L.roots;
+    VT.nodes = new Map(); VT.moved = new Map(); VT.into = new Map(); VT.dparent = new Map();
+    eachFolder((r, n, parentRel) => {
+      const k = fk(r.path, n.rel);
+      VT.nodes.set(k, { root: r.path, n });
+      VT.dparent.set(k, parentRel === null ? null : fk(r.path, parentRel));
+    });
+    if (!t || !t.nodes.length) return VT;
+    let ix = IXC.get(t);
+    if (!ix) { ix = treeIndex(t); IXC.set(t, ix); }
+    const own = new Map(); // AE folder id -> the library folder it belongs to
+    VT.nodes.forEach((x, k) => { const nd = ix.bySrc.get(fkey(x.root, x.n.rel)); if (nd && !own.has(nd.id)) own.set(nd.id, k); });
+    VT.nodes.forEach((x, k) => {
+      const nd = ix.bySrc.get(fkey(x.root, x.n.rel));
+      if (!nd || !nd.parent) return;
+      const pk = VT.dparent.get(k);
+      const pnd = pk ? ix.bySrc.get(fkey(VT.nodes.get(pk).root, VT.nodes.get(pk).n.rel)) : null;
+      if (pk && !pnd) return;            // the folder above has no AE folder of its own
+      if (pnd && pnd.id === nd.parent) return;
+      const tk = own.get(nd.parent);
+      if (!tk || tk === k) return;       // inside a folder that only exists in AE: stays where it is here
+      VT.moved.set(k, tk);
+    });
+    // never inside itself
+    VT.moved.forEach((tk, k) => {
+      const seen = new Set([k]);
+      for (let x = tk; x; x = VT.moved.get(x) || VT.dparent.get(x)) { if (seen.has(x)) { VT.moved.delete(k); return; } seen.add(x); }
+    });
+    VT.moved.forEach((tk, k) => { if (!VT.into.has(tk)) VT.into.set(tk, []); VT.into.get(tk).push(k); });
+    return VT;
+  }
+  const vParent = k => { const v = vtree(); return v.moved.get(k) || v.dparent.get(k) || null; };
+  // folders shown inside k: its own subfolders (minus those moved elsewhere) + those moved into it
+  function vChildren(k) {
+    const v = vtree(), x = v.nodes.get(k);
+    if (!x) return [];
+    const out = x.n.children.map(c => fk(x.root, c.rel)).filter(ck => !v.moved.has(ck)).concat(v.into.get(k) || []);
+    const lbl = ck => { const y = v.nodes.get(ck); return folderLabel(y.root, y.n.rel, y.n.name); };
+    return out.sort((a, b) => lbl(a).localeCompare(lbl(b), undefined, { numeric: true, sensitivity: 'base' }));
+  }
+  function vTotal(k, memo) {
+    if (memo.has(k)) return memo.get(k);
+    const x = vtree().nodes.get(k);
+    let t = x ? x.n.assets.length : 0;
+    for (const c of vChildren(k)) t += vTotal(c, memo);
+    memo.set(k, t);
+    return t;
+  }
+  // every folder shown in k (k included)
+  function vDescendants(k, out) {
+    out = out || new Set();
+    if (out.has(k)) return out;
+    out.add(k);
+    vChildren(k).forEach(c => vDescendants(c, out));
+    return out;
+  }
+  // the folders above (root, rel) as the left bar shows them, top first, itself last
+  function vChain(root, rel) {
+    const out = [];
+    const seen = new Set();
+    for (let k = fk(root, rel); k && !seen.has(k); k = vParent(k)) { seen.add(k); out.unshift(fkSplit(k)); }
+    return out.length ? out : [{ root, rel }];
   }
 
   function renderTree() {
@@ -405,21 +485,18 @@
       h += '<div class="tn coll' + (v.kind === 'coll' && v.id === c.id ? ' on' : '') + '" data-coll="' + esc(c.id) + '" style="padding-left:8px"' + TIP('Collection – drag assets here to add them, right-click to rename') + '><span class="tw"></span><span class="ic">▦</span><span class="nm">' + esc(c.name) + '</span><span class="ct" data-ct="c:' + esc(c.id) + '">' + countKeys(c.keys) + '</span></div>';
     });
     h += '<div class="sep"></div>';
+    const memo = new Map(), vt = vtree();
     L.roots.forEach(r => {
       if (r.error) {
         h += '<div class="tn root err" data-root="' + esc(r.path) + '" data-rel="" data-broken="1" title="' + esc(r.error) + '" style="padding-left:8px"><span class="tw"></span><span class="ic">!</span><span class="nm">' + esc(r.name) + ' (not reachable)</span></div>';
-      } else h += nodeHtml(r.path, r.tree, 0);
+      } else if (!vt.moved.has(fk(r.path, ''))) h += nodeHtml(r.path, r.tree, 0, memo);
     });
     h += '<div class="tn add" data-act="addLib" style="padding-left:8px"><span class="tw"></span><span class="ic">+</span><span class="nm">Add library folder</span></div>';
     T.innerHTML = h;
   }
-  function aeMark(root, rel, renamed) {
-    const p = aePlacement(root, rel);
-    if (!p && !renamed) return '';
-    return '<span class="aem" data-tip="' + (p ? 'In After Effects: ' + esc(p) : 'Renamed in After Effects') + ' – on disk: ' + esc(rel ? rel.split('/').pop() : root) + '">AE</span>';
-  }
-  function nodeHtml(root, n, depth) {
+  function nodeHtml(root, n, depth, memo) {
     const lbl = folderLabel(root, n.rel, n.name);
+    const k = fk(root, n.rel), kids = vChildren(k), moved = vtree().moved.has(k);
     const open = isOpen(root, n.rel);
     const on = S.view.kind === 'folder' && S.view.rootPath === root && S.view.rel === n.rel;
     const col = n.cfg && n.cfg.color ? '<span class="dot" style="background:' + esc(n.cfg.color) + '"></span>' : '';
@@ -428,11 +505,15 @@
     if (n.cfg && n.cfg.fit && n.cfg.fit !== 'none') tip.push('Fit: ' + n.cfg.fit);
     const fs = S.fsel.size > 1 && S.fsel.has(fk(root, n.rel));
     let h = '<div class="tn' + (n.rel === '' ? ' root' : '') + (on ? ' on' : '') + (fs ? ' fsel' : '') + '" data-root="' + esc(root) + '" data-rel="' + esc(n.rel) + '" style="padding-left:' + (8 + depth * 12) + 'px"' + (tip.length ? ' title="' + esc(tip.join(' · ')) + '"' : '') + '>' +
-      '<span class="tw' + (open ? ' open' : '') + '">' + (n.children.length ? '▶' : '') + '</span>' +
+      '<span class="tw' + (open ? ' open' : '') + '">' + (kids.length ? '▶' : '') + '</span>' +
       '<span class="ic">' + (n.rel === '' ? '▣' : '▤') + '</span>' + col +
-      '<span class="nm"' + (lbl !== n.name ? ' data-tip="On disk: ' + esc(n.name) + '"' : '') + '>' + esc(lbl) + '</span>' + aeMark(root, n.rel, lbl !== n.name) + '<span class="ct">' + n.total + '</span></div>';
-    if (open) for (const c of n.children) h += nodeHtml(root, c, depth + 1);
+      '<span class="nm"' + (lbl !== n.name || moved ? ' data-tip="On disk: ' + esc(diskPath(root, n.rel)) + '"' : '') + '>' + esc(lbl) + '</span><span class="ct">' + vTotal(k, memo) + '</span></div>';
+    if (open) for (const ck of kids) { const x = vtree().nodes.get(ck); h += nodeHtml(x.root, x.n, depth + 1, memo); }
     return h;
+  }
+  function diskPath(root, rel) {
+    const r = L.roots.find(x => x.path === root);
+    return (r ? r.name : root) + (rel ? ' / ' + rel.split('/').join(' / ') : '');
   }
   function countKeys(keys) { let n = 0; for (const k of keys) if (L.get(k)) n++; return n; }
   function renderTreeCounts() {
@@ -470,8 +551,10 @@
     else if (v.kind === 'recent') base = L.settings.recent.map(k => L.get(k)).filter(Boolean);
     else if (v.kind === 'folder') {
       const rec = subOn(v) || !!S.q;
-      const pre = v.rel + '/';
-      base = L.assets.filter(a => a.root === v.rootPath && (a.folder === v.rel || (rec && (v.rel === '' || a.folder.indexOf(pre) === 0))));
+      if (rec) {
+        const ks = vDescendants(fk(v.rootPath, v.rel));
+        base = L.assets.filter(a => ks.has(fk(a.root, a.folder || '')));
+      } else base = L.assets.filter(a => a.root === v.rootPath && a.folder === v.rel);
     } else base = L.assets;
     if (S.type !== 'all') base = base.filter(a => S.type === 'other' ? (a.type === 'project' || a.type === 'preset') : a.type === S.type);
     if (S.q) {
@@ -582,15 +665,17 @@
   }
   function buildCard(a) {
     const c = document.createElement('div');
-    c.className = 'card t-' + a.type + (S.sel.has(a.key) ? ' sel' : '');
+    const sn = selNum(a.key);
+    c.className = 'card t-' + a.type + (S.sel.has(a.key) ? ' sel' : '') + (sn ? ' num' : '');
     c.dataset.k = a.key;
     c.draggable = false;
     c.innerHTML = '<div class="th"><div class="ph">' + esc(phLabel(a)) + '</div><img alt="" draggable="false">' +
       '<span class="b b-type">' + esc(typeLabel(a)) + '</span><span class="b b-dur"></span>' +
-      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-ae">AE</span><span class="b b-rate"></span></span><span class="b b-fav">★</span>' +
+      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-ae">AE</span><span class="b b-rate"></span></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
       '<button class="pbtn" tabindex="-1">▶</button><div class="aprog"><i></i></div></div>' +
       '<div class="nm">' + esc(a.name) + '</div>';
     c._img = c.querySelector('img');
+    c._num = c.querySelector('.b-num');
     c._img.onerror = () => { c.classList.remove('has'); c.classList.add('noth'); };
     c.addEventListener('mouseenter', () => hoverIn(c));
     c.addEventListener('mouseleave', () => hoverOut(c));
@@ -668,13 +753,11 @@
     if (v.kind === 'fav') { el.innerHTML = '<b>Favorites</b>'; return; }
     if (v.kind === 'recent') { el.innerHTML = '<b>Recently used</b>'; return; }
     if (v.kind === 'coll') { const c = L.settings.collections.find(x => x.id === v.id); el.innerHTML = '<b>▦ ' + esc(c ? c.name : 'Collection') + '</b>'; return; }
-    const r = L.roots.find(x => x.path === v.rootPath);
-    const parts = v.rel ? v.rel.split('/') : [];
-    let h = '', acc = '';
-    const segs = [{ name: r ? folderLabel(r.path, '', r.name) : '?', rel: '' }].concat(parts.map(p => { acc = acc ? acc + '/' + p : p; return { name: folderLabel(v.rootPath, acc, p), rel: acc }; }));
+    let h = '';
+    const segs = vChain(v.rootPath, v.rel).map(x => ({ root: x.root, rel: x.rel, name: folderLabel(x.root, x.rel, diskName(x.root, x.rel)) }));
     segs.forEach((s, i) => {
       if (i) h += ' › ';
-      h += i === segs.length - 1 ? '<b>' + esc(s.name) + '</b>' : '<span data-root="' + esc(v.rootPath) + '" data-rel="' + esc(s.rel) + '">' + esc(s.name) + '</span>';
+      h += i === segs.length - 1 ? '<b>' + esc(s.name) + '</b>' : '<span data-root="' + esc(s.root) + '" data-rel="' + esc(s.rel) + '">' + esc(s.name) + '</span>';
     });
     if (S.aiBack) h = '<span class="back" data-act="aiBack"' + TIP('Back to the AI search “' + S.aiBack.q + '”') + '>← AI results</span> ' + h;
     el.innerHTML = h;
@@ -740,8 +823,27 @@
 
   /* ================= Selection / interaction ================= */
   const cardOf = e => e.target.closest && e.target.closest('.card');
-  function selected() { return S.list.filter(a => S.sel.has(a.key)); }
-  function paintSel() { S.cards.forEach((c, k) => c.classList.toggle('sel', S.sel.has(k))); }
+  // selection in the order it was clicked (that is also the order on the timeline for "one after another")
+  function selected() {
+    if (!S.sel.size) return [];
+    const inList = new Set(S.list.map(a => a.key));
+    return Array.from(S.sel).filter(k => inList.has(k)).map(k => L.get(k)).filter(Boolean);
+  }
+  function selNum(k) {
+    if (S.sel.size < 2 || !S.sel.has(k)) return 0;
+    let i = 0;
+    for (const x of S.sel) { i++; if (x === k) return i; }
+    return 0;
+  }
+  function paintSel() {
+    const order = S.sel.size > 1 ? new Map(Array.from(S.sel).map((k, i) => [k, i + 1])) : null;
+    S.cards.forEach((c, k) => {
+      c.classList.toggle('sel', S.sel.has(k));
+      const n = order ? order.get(k) || 0 : 0;
+      c.classList.toggle('num', !!n);
+      c._num.textContent = n ? String(n) : '';
+    });
+  }
 
   function onGridClick(e) {
     const c = cardOf(e);
@@ -758,7 +860,11 @@
       if (!(e.ctrlKey || e.metaKey)) S.sel.clear();
       if (i0 >= 0 && i1 >= 0) for (let i = Math.min(i0, i1); i <= Math.max(i0, i1); i++) S.sel.add(S.list[i].key);
     } else if (e.ctrlKey || e.metaKey) {
-      if (S.sel.has(k)) S.sel.delete(k); else S.sel.add(k);
+      if (e.detail === 2 && S.selPrev) S.sel = new Set(S.selPrev); // 2nd click of Ctrl+double-click: keep the selection as it was
+      else {
+        S.selPrev = Array.from(S.sel);
+        if (S.sel.has(k)) S.sel.delete(k); else S.sel.add(k);
+      }
       S.anchor = k;
     } else {
       S.sel.clear(); S.sel.add(k); S.anchor = k;
@@ -1137,6 +1243,7 @@
     if (!hasFiles(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
+    if (window.TFTools && window.TFTools.isOpen()) return;
     if (tn) { hiTree(tn); hideDZ(); } else { hiTree(null); showDZ(currentLabel()); }
   }
   async function onDocDrop(e) {
@@ -1144,6 +1251,7 @@
     hideDZ(); hiTree(null);
     if (!hasFiles(e)) return;
     e.preventDefault();
+    if (window.TFTools && window.TFTools.isOpen()) { window.TFTools.onDrop(e); return; }
     if (e.target.closest && e.target.closest('.search')) { searchByPicture(e.dataTransfer); return; }
     const dir = tn ? nodeDir(tn) : currentDir();
     if (!dir) { toast('Pick a folder on the left first.', true); return; }
@@ -1274,6 +1382,7 @@
       items.push({ label: n > 1 ? 'Add ' + n + ' assets to comp' : 'Add to comp', hint: '↵', act: () => insert(list) });
       if (n > 1) items.push({ label: 'Add one after another', hint: 'Ctrl+↵', act: () => insert(list, 'insert', undefined, true) });
       if (n === 1 && /^(video|sequence|image)$/.test(a.type) && L.settings.aiEnabled !== false) items.push({ label: 'Find similar scenes', hint: '✦ AI', act: () => runAiSearch('', { like: a }, 'like ' + a.name) });
+      if (window.TFTools) items.push.apply(items, [{ head: 'Tools' }].concat(toolMenuItems(list).map(x => Object.assign(x, { sub: true }))));
       items.push({ head: 'Add with blend mode' });
       [['screen', 'Screen'], ['add', 'Add'], ['multiply', 'Multiply'], ['overlay', 'Overlay'], ['soft_light', 'Soft Light'], ['normal', 'Normal']]
         .forEach(b => items.push({ label: b[1], sub: true, act: () => insert(list, 'insert', b[0]) }));
@@ -1296,6 +1405,24 @@
     items.push({ label: 'Copy path', act: () => { copyText(list.map(x => x.path).join('\n')); toast('Path copied'); } });
     if (list.some(x => L.thumbable(x))) items.push({ label: 'Rebuild preview', act: () => { list.forEach(x => L.regenerate(x)); list.forEach(x => refreshCard(x.key)); } });
     showMenu(e, items);
+  }
+
+  /* ---- Tools (tools.js): upscale, depth map, sound in space ---- */
+  function toolMenuItems(list) {
+    const vis = list ? list.filter(x => /^(video|image|sequence)$/.test(x.type)) : null;
+    const snd = list ? list.filter(x => L.hasSound(x)) : null;
+    const go = (tab, l) => () => window.TFTools.open(tab, l ? window.TFTools.sourcesFromAssets(l) : null);
+    return [
+      { label: 'Upscale …', hint: list ? '' : 'AI', act: go('upscale', vis), dis: !!list && !vis.length },
+      { label: 'Depth map …', hint: list ? '' : 'AI', act: go('depth', vis), dis: !!list && !vis.length },
+      { label: 'Sound in space …', act: go('sound', snd && snd.slice(0, 1)), dis: !!list && !snd.length }
+    ];
+  }
+  function toolApi() {
+    return {
+      get L() { return L; }, Core, CEP, jsx, toast, esc, plural, fmtDur, showMenu, openModal, selected, segsFor,
+      pickFolder, pickFiles, renderGrid
+    };
   }
 
   function toggleFav(list) {
@@ -2325,7 +2452,6 @@
     S.fanchor = k;
     return false;
   }
-  const insideOf = (a, b) => a.root === b.root && (b.rel === '' || a.rel === b.rel || a.rel.indexOf(b.rel + '/') === 0);
   function bindTreeDrag() {
     const tree = $('#tree');
     tree.addEventListener('pointerdown', e => {
@@ -2347,7 +2473,7 @@
         const g = document.createElement('div');
         g.id = 'tghost';
         const one = d.list[0];
-        g.innerHTML = '▤ ' + esc(d.list.length > 1 ? d.list.length + ' folders' : folderLabel(one.root, one.rel, one.rel ? one.rel.split('/').pop() : d.el.querySelector('.nm').textContent)) + ' <i>only in After Effects</i>';
+        g.innerHTML = '▤ ' + esc(d.list.length > 1 ? d.list.length + ' folders' : folderLabel(one.root, one.rel, one.rel ? one.rel.split('/').pop() : d.el.querySelector('.nm').textContent)) + ' <i>here + in AE, not on disk</i>';
         document.body.appendChild(g);
         d.g = g;
       }
@@ -2376,9 +2502,9 @@
       const el = document.elementFromPoint(e.clientX, e.clientY);
       const t = el && el.closest ? el.closest('#tree .tn[data-rel]') : null;
       if (!t || t.dataset.broken) return null;
-      const tg = { root: t.dataset.root, rel: t.dataset.rel };
-      // not onto one of the dragged folders or into one of their subfolders
-      if (TD.d.list.some(s => insideOf(tg, s))) return null;
+      // not onto one of the dragged folders or into one of their subfolders (as the left bar shows them)
+      const tk = fk(t.dataset.root, t.dataset.rel);
+      if (TD.d.list.some(s => vDescendants(fk(s.root, s.rel)).has(tk))) return null;
       return t;
     }
   }
@@ -2390,7 +2516,7 @@
     const dn = ix.bySrc.get(fkey(droot, drel));
     if (!dn) { toast('That folder has no folder of its own in the AE structure (Settings › After Effects).', true); return; }
     // a selected subfolder of another selected folder moves along with it anyway
-    const top = list.filter(s => !list.some(o => o !== s && insideOf(s, o) && !(o.root === s.root && o.rel === s.rel)));
+    const top = list.filter(s => !list.some(o => o !== s && !(o.root === s.root && o.rel === s.rel) && vDescendants(fk(o.root, o.rel)).has(fk(s.root, s.rel))));
     const done = [], skipped = [];
     for (const s of top) {
       const nm = s.rel ? s.rel.split('/').pop() : (L.roots.find(r => r.path === s.root) || {}).name;
@@ -2413,7 +2539,7 @@
     saveTree(t);
     renderTree();
     const into = nodeChain(t, treeIndex(t), dn).map(x => x.n).join(' › ');
-    toast((done.length > 1 ? done.length + ' folders' : '“' + done[0] + '”') + ' → ' + into + ' in After Effects – on disk nothing changes');
+    toast((done.length > 1 ? done.length + ' folders' : '“' + done[0] + '”') + ' → ' + into + ' (here and in After Effects – on disk nothing changes)');
     if (CEP.available) organizeProject(true);
   }
   function aeMoveFolder(root, rel, droot, drel) { return aeMoveFolders([{ root, rel }], droot, drel); }
@@ -2745,6 +2871,11 @@
     status();
   }
   function onKey(e) {
+    if (window.TFTools && window.TFTools.isOpen()) {
+      if (e.key === 'Escape' && (menuOpen() || modalOpen())) { if (menuOpen()) closeMenu(); else if (!$('#modal')._busy) closeModal(null); return; }
+      if (!modalOpen() && !menuOpen()) window.TFTools.onKey(e);
+      return;
+    }
     const tag = (e.target.tagName || '').toLowerCase();
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
     const mod = e.ctrlKey || e.metaKey;

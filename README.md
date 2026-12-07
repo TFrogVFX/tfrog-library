@@ -77,7 +77,7 @@ Scene cutters like AMVerge save a picture next to every clip (`Show_0001.mp4` + 
 |------------------------------------------|-----------------------------------------------------------------------------------------|
 | **Double-click** / **Enter**             | Adds the asset to the active comp – at the playhead, above the selected layer, with the folder's blend/fit |
 | **Drag** a card out of the panel and let go over After Effects | Added to the active comp at the playhead (same as double-click) |
-| Several assets + hold **`Ctrl`** (double-click, Enter or drag) | One after another on the timeline instead of stacked – each starts where the previous ends |
+| Several assets + hold **`Ctrl`** (double-click, Enter or drag) | One after another on the timeline instead of stacked – each starts where the previous ends, in the order you clicked them (the small numbers top right on the cards) |
 | Right-click                              | Add with Screen/Add/Multiply/…, replace selected layers, import only, favorite, show in Explorer |
 | Hover                                    | Scrub through 10 frames of the clip with the mouse (or play a preview video – ⚙ › *General*) |
 | `Ctrl+F` or `/`                          | Search (names and folders)                                                              |
@@ -103,7 +103,7 @@ Scene cutters like AMVerge save a picture next to every clip (`Show_0001.mp4` + 
 
 **Names only for AE:** right-click a folder › *Name in After Effects …* – the new name shows in the left bar, the breadcrumb and the search too (hover it to see the name on disk). Folders renamed directly in the AE project panel show up the same way as soon as you go back to the panel.
 
-**Drag folders in the left bar** (several with `Ctrl`/`Shift`-click) onto another folder to put them there **in After Effects** – on disk nothing changes. Folders that look different in AE get a small **AE** mark (hover shows where they are in the project); right-click › *Back to library structure in AE* undoes it.
+**Drag folders in the left bar** (several with `Ctrl`/`Shift`-click) onto another folder to put them there – in the left bar and **in After Effects**; on disk nothing changes (hover a folder: *On disk: …*). So you can make a folder “Your Lie in April”, drag all episodes in and fold it up. Drag one back onto its old place, or right-click › *Back to library structure in AE*, to undo it.
 
 **Own structure:** *Edit structure …* (or right-click a library folder › *Name in After Effects …*) shows the folder tree of the project panel. Create folders, rename them, drag them around, delete them – names here are **only for After Effects**, the folders on disk keep their names. Each folder shows which library folder fills it (`← 030_Grunge/010_blackWhiteGrunge`). New library folders appear in it by themselves.
 
@@ -147,6 +147,19 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 
 **Search in several folders:** with ✦ AI on, click **in: all folders ▾** above the results and tick the folders (or *Everything*).
 
+## Tools: Upscale, Depth map, Sound in space
+
+**Tools** in the header (the wand), or right-click assets › *Tools*. Sources: the library selection, files dropped onto the tools window, or **Selected in After Effects** (the selected layers of the active comp, else footage selected in the Project panel).
+
+- **Upscale** – Fallin Soft / Fallin Strong / ShuffleCUGAN, 2× or 4×, file quality and a size limit. Videos, pictures and image sequences.
+- **Depth map** – Depth Anything V2 (Small / Base / Large), grayscale (white = near) or colors, detail.
+- Both run **AMVerge’s AI tools** (`python -m amverge … `) on your graphics card – the same Python and models AMVerge 2 uses, nothing is downloaded twice. In AMVerge 2, turn on its *Upscale* and *Depth map* tools once. Without AMVerge: any Python with PyTorch (⚙ › AI search › Python) and *Install* in the tools window (`pip install amverge[upscale,depth]`).
+- Results go into a subfolder next to the file (*Upscaled*, *Depth maps*), next to it, or a folder you choose. **Then in After Effects:** *Replace the layer* (upscale: the picked layer gets the new file and is scaled so it stays the same size in the comp), *Add above the layer* (depth map: same timing and position), *Import into the project* or nothing.
+
+**Sound in space** – makes a sound come from somewhere in the scene: what plays it (natural, old radio, phone, TV, walkie-talkie, megaphone, through a wall, underwater …), where it is (plan from above + height, 5–100 m, stereo or binaural for headphones, Doppler & delay for moving sounds) and the space around it (small room, bathroom, car, hall, church, street, open field …).
+- **Animate:** tick *Animate position* – every move sets a keyframe at the playhead (like the stopwatch in AE); `K` or ◆ adds one, drag the ◆ under the waveform to retime, right-click/Del removes. **● Record** plays the sound and records how you drag it. *Smooth* or *Linear* between keyframes.
+- *Original* compares with the untouched sound. **Export WAV** (16/24 bit) – and with *Then in AE: Add to the comp*, the new sound goes above the original layer at the same time and the original layer is muted.
+
 ## Listening to sounds
 
 Audio files (WAV, MP3, AIFF, M4A …) and videos with sound get a **▶** on their card (videos: on hover). Click it – or select the card and press **Space** – and it plays in the bar at the bottom: pause, seek, loop, volume. On a playing audio card, click into the waveform to jump there. WAV/MP3 play directly; AIFF/M4A and the sound of videos are converted once by ffmpeg into a small OGG next to the thumbnails.
@@ -184,7 +197,7 @@ Folders with thousands of clips stay fast: only the visible cards exist in the p
 
 - **Panel missing in Window › Extensions:** run the installer again, restart After Effects completely.
 - **"Node.js is not enabled":** broken install – run the installer again.
-- **"Panel script isn't loaded":** ⚙ › *Reload panel*, or restart After Effects.
+- **"Panel script isn't loaded"** or **"still runs the panel script of an older version":** restart After Effects once. (Before 1.9 the panel could keep running the AE-side script of the version After Effects was started with after an update – that's why *one after another* did nothing.)
 - **Nothing happens when dropping:** After Effects needs an active comp (click into the timeline or comp viewer once).
 - **Debugging:** with the panel open, open `http://localhost:8099` in Chrome.
 - **Uninstall:** `uninstall.bat` (or remove it in the ZXP Installer).

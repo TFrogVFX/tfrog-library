@@ -1,0 +1,1106 @@
+/*  Library (tfrog) — tools.js: Upscale and Depth map (AMVerge's AI tools) and Sound in space.
+    Opened from the header (Tools) or by right-clicking assets. Sources: library assets, files dropped
+    from Explorer, or the selected layers of the active comp in After Effects. */
+(function () {
+  'use strict';
+
+  let A = null, L = null, Core = null;
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.prototype.slice.call((r || document).querySelectorAll(s));
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const VIDEO_EXT = /\.(mp4|mov|mkv|webm|avi|m4v|mxf|wmv|flv|mpe?g|ts|m2ts|mts)$/i;
+  const IMG_EXT = /\.(png|jpe?g|tiff?|bmp|webp|exr|tga|dpx|gif)$/i;
+  const AUDIO_EXT = /\.(wav|mp3|m4a|aac|flac|ogg|oga|opus|aif|aiff|wma)$/i;
+
+  const UP_MODELS = [['fallin_soft', 'Fallin Soft – cleanest'], ['fallin_strong', 'Fallin Strong – sharper'], ['shufflecugan', 'ShuffleCUGAN – general purpose']];
+  const SCALES = [['2', '2×'], ['4', '4×']];
+  const QUALITY = [['archival', 'Archival'], ['high', 'High'], ['balanced', 'Balanced'], ['fast', 'Fast']];
+  const FIT = [['', 'No limit'], ['1920x1080', 'Max 1920×1080'], ['2560x1440', 'Max 2560×1440'], ['3840x2160', 'Max 3840×2160']];
+  const DEPTH_MODELS = [['vits', 'Small – fastest'], ['vitb', 'Base'], ['vitl', 'Large – best']];
+  const LOOKS = [['gray', 'Grayscale'], ['color', 'Colors']];
+  const CMAPS = [['inferno', 'Inferno'], ['turbo', 'Turbo'], ['viridis', 'Viridis'], ['plasma', 'Plasma'], ['magma', 'Magma'], ['jet', 'Jet'], ['bone', 'Bone'], ['ocean', 'Ocean']];
+  const DETAIL = [['518', 'Normal'], ['770', 'High'], ['1022', 'Very high (slow)']];
+  const WHERE = [['sub', 'Subfolder next to the file'], ['next', 'Next to the file'], ['custom', 'Choose a folder …']];
+  const AE_DO = {
+    upscale: [['replace', 'Replace the layer (layers from AE)'], ['add', 'Add to the comp'], ['import', 'Import into the project'], ['none', 'Nothing']],
+    depth: [['add', 'Add above the layer'], ['import', 'Import into the project'], ['none', 'Nothing']],
+    sound: [['add', 'Add to the comp (original muted)'], ['import', 'Import into the project'], ['none', 'Nothing']]
+  };
+  const ICON = {
+    up: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6V2h4M14 10v4h-4M2 2l5 5M14 14l-5-5"/></svg>',
+    depth: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 14.2 5 8 8.2 1.8 5z"/><path d="M1.8 8 8 11.2 14.2 8M1.8 11 8 14.2 14.2 11"/></svg>',
+    snd: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="1.6"/><path d="M5.2 5.2a4 4 0 0 0 0 5.6M10.8 5.2a4 4 0 0 1 0 5.6M3.1 3.1a7 7 0 0 0 0 9.8M12.9 3.1a7 7 0 0 1 0 9.8"/></svg>'
+  };
+
+  const T = { open: false, tab: 'upscale', items: { upscale: [], depth: [] }, sel: { upscale: null, depth: null }, run: null, check: null, nid: 1 };
+
+  function O() {
+    const s = L.settings;
+    const d = {
+      up: { model: 'fallin_soft', scale: '2', preset: 'high', fit: '' },
+      depth: { model: 'vits', look: 'gray', cmap: 'inferno', size: '518' },
+      where: 'sub', dir: '', ae: { upscale: 'replace', depth: 'add', sound: 'add' }
+    };
+    const o = s.tools && typeof s.tools === 'object' ? s.tools : (s.tools = {});
+    o.up = Object.assign({}, d.up, o.up);
+    o.depth = Object.assign({}, d.depth, o.depth);
+    o.ae = Object.assign({}, d.ae, o.ae);
+    if (!o.where) o.where = d.where;
+    if (!o.dir) o.dir = '';
+    return o;
+  }
+  const sel = (id, list, v, attrs) => '<select id="' + id + '"' + (attrs || '') + '>' + list.map(o => '<option value="' + esc(o[0]) + '"' + (String(v) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
+  const field = (label, ctl, tip) => '<label class="tf"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><span>' + esc(label) + '</span>' + ctl + '</label>';
+  const fmtT = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return m + ':' + (s % 60).toFixed(1).padStart(4, '0'); };
+
+  /* ================= Overlay ================= */
+  function build() {
+    if ($('#tools')) return;
+    const el = document.createElement('div');
+    el.id = 'tools';
+    el.innerHTML = '<div class="tl-head"><div class="tl-tabs">' +
+      '<button data-tab="upscale">' + ICON.up + 'Upscale</button>' +
+      '<button data-tab="depth">' + ICON.depth + 'Depth map</button>' +
+      '<button data-tab="sound">' + ICON.snd + 'Sound in space</button></div>' +
+      '<button class="ib tl-x" data-tip="Close (Esc)">✕</button></div><div class="tl-body" id="tlBody"></div>';
+    document.body.appendChild(el);
+    el.addEventListener('click', onClick);
+    el.addEventListener('change', onChange);
+    el.addEventListener('contextmenu', e => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
+  }
+  function open(tab, sources) {
+    build();
+    T.open = true;
+    $('#tools').classList.add('on');
+    if (tab) T.tab = tab;
+    render();
+    if (sources && sources.length) addSources(sources, T.tab);
+  }
+  function close() {
+    if (SND.playing) sndPause();
+    T.open = false;
+    const el = $('#tools');
+    if (el) el.classList.remove('on');
+  }
+  function render() {
+    $$('#tools .tl-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === T.tab));
+    if (T.tab === 'sound') { renderSound(); return; }
+    if (SND.playing) sndPause();
+    renderAi();
+  }
+
+  function onClick(e) {
+    const t = e.target;
+    const tb = t.closest('.tl-tabs button');
+    if (tb) { T.tab = tb.dataset.tab; render(); return; }
+    if (t.closest('.tl-x')) { close(); return; }
+    if (T.tab === 'sound') { sndClick(e); return; }
+    const act = t.closest('[data-act]');
+    if (act) { aiAct(act.dataset.act, act, e); return; }
+    const rm = t.closest('[data-rm]');
+    if (rm) { removeItem(+rm.closest('.tl-it').dataset.id); return; }
+    const op = t.closest('[data-open]');
+    if (op) { const it = findItem(+op.closest('.tl-it').dataset.id); if (it && it.out) L.reveal(it.out); return; }
+    const row = t.closest('.tl-it');
+    if (row) { T.sel[T.tab] = +row.dataset.id; drawItems(); drawPreview(); }
+  }
+  function onChange(e) {
+    if (T.tab === 'sound') { sndChange(e); return; }
+    const o = O(), id = e.target.id, v = e.target.value;
+    const map = { tUpModel: ['up', 'model'], tUpScale: ['up', 'scale'], tUpQ: ['up', 'preset'], tUpFit: ['up', 'fit'], tDpModel: ['depth', 'model'], tDpLook: ['depth', 'look'], tDpCmap: ['depth', 'cmap'], tDpSize: ['depth', 'size'] };
+    if (map[id]) { o[map[id][0]][map[id][1]] = v; if (id === 'tDpLook') $('#tDpCmap').disabled = v !== 'color'; drawItems(); }
+    else if (id === 'tWhere') { if (v === 'custom' || v === 'pick') { chooseDir(); return; } o.where = v; }
+    else if (id === 'tAe') o.ae[T.tab] = v;
+    L.saveSettings();
+  }
+  async function chooseDir() {
+    const o = O();
+    const p = await A.pickFolder('Where should the results go?');
+    if (p) { o.dir = p; o.where = 'custom'; }
+    L.saveSettings();
+    render();
+  }
+  function whereOpts() {
+    const o = O();
+    return WHERE.map(w => w[0] === 'custom' && o.dir ? ['custom', 'Folder: ' + Core.path.basename(o.dir)] : w).concat(o.dir ? [['pick', 'Choose another folder …']] : []);
+  }
+
+  /* ================= Upscale / Depth map ================= */
+  async function renderAi() {
+    const o = O(), tab = T.tab, up = tab === 'upscale';
+    const bar = up
+      ? field('Model', sel('tUpModel', UP_MODELS, o.up.model), 'Anime upscalers. Fallin Soft is the safe choice (no oversharpening, removes compression artifacts); Fallin Strong is sharper; ShuffleCUGAN for everything else.') +
+        field('Scale', sel('tUpScale', SCALES, o.up.scale)) +
+        field('File quality', sel('tUpQ', QUALITY, o.up.preset), 'H.264 quality of the result (Archival = biggest files).') +
+        field('Size limit', sel('tUpFit', FIT, o.up.fit), 'Scales the result down if it would be bigger.')
+      : field('Model', sel('tDpModel', DEPTH_MODELS, o.depth.model), 'Depth Anything V2. Small is fast, Large has the most detail (1.3 GB download the first time).') +
+        field('Look', sel('tDpLook', LOOKS, o.depth.look), 'Grayscale: white = near, black = far – what effects like Displacement Map or Camera Lens Blur expect.') +
+        field('Colors', sel('tDpCmap', CMAPS, o.depth.cmap, o.depth.look !== 'color' ? ' disabled' : '')) +
+        field('Detail', sel('tDpSize', DETAIL, o.depth.size), 'Size the model looks at. Higher = finer edges, slower.');
+    const common = field('Save to', sel('tWhere', whereOpts(), o.where === 'custom' && !o.dir ? 'sub' : o.where), 'Subfolder: "' + (up ? 'Upscaled' : 'Depth maps') + '" next to each file. Results in a library folder show up in the library too.') +
+      field('Then in After Effects', sel('tAe', AE_DO[tab], o.ae[tab]), up ? 'Replace: the layer you picked in AE gets the upscaled file – scaled so it stays the same size in the comp.' : 'Add: the depth map goes right above the layer, same timing and position.');
+    $('#tlBody').innerHTML =
+      '<div class="tl-main"><div class="tl-prev" id="tlPrev"></div><div class="tl-list" id="tlList"></div></div>' +
+      '<div class="tl-note" id="tlNote"></div>' +
+      '<div class="tl-bar"><div class="tl-fields">' + bar + common + '</div>' +
+      '<div class="tl-go"><span class="tl-stat" id="tlStat"></span>' +
+      '<button class="btn" data-act="add">Add …</button>' +
+      '<button class="btn pri" data-act="start" id="tlStart">' + (up ? 'Upscale' : 'Make depth maps') + '</button></div></div>';
+    drawItems();
+    drawPreview();
+    drawStart();
+    const tab0 = T.tab;
+    const st = await checkEngine();
+    if (T.tab === tab0) drawNote(st);
+  }
+  async function checkEngine(force) {
+    if (!T.check || force) T.check = L.toolsCheck(force);
+    return T.check;
+  }
+  function drawNote(st) {
+    const el = $('#tlNote');
+    if (!el) return;
+    const tab = T.tab;
+    if (st && st.ok && st[tab]) {
+      el.className = 'tl-note ok';
+      el.innerHTML = 'Runs with ' + (st.source === 'amverge' ? 'AMVerge\'s AI tools' : 'amverge ' + esc(st.amverge || '')) + ' on your graphics card · models are downloaded the first time and shared with AMVerge.';
+      return;
+    }
+    el.className = 'tl-note warn';
+    if (!st || st.error === 'nopython') {
+      el.innerHTML = '<b>Needs AMVerge’s AI tools.</b> Install <b>AMVerge 2</b> and turn on its <i>Upscale</i> and <i>Depth map</i> tools once – the panel uses them from there. ' +
+        'Or pick any Python with PyTorch in ⚙ › AI search › Python. <button class="btn sm" data-act="recheck">Check again</button>';
+      return;
+    }
+    const miss = !st.amverge ? 'the amverge package' : tab === 'upscale' ? 'the Upscale parts (spandrel)' : 'the Depth map parts (torchvision)';
+    el.innerHTML = '<b>' + esc(st.python) + '</b> is missing ' + miss + (st.error ? ' (' + esc(st.error) + ')' : '') + '. ' +
+      (st.source === 'amverge' ? 'Turn on the <i>' + (tab === 'upscale' ? 'Upscale' : 'Depth map') + '</i> tool in AMVerge 2 once, or install it here: ' : '') +
+      '<button class="btn sm" data-act="install">Install (pip install amverge[upscale,depth])</button> <button class="btn sm" data-act="recheck">Check again</button>';
+  }
+  function findItem(id) { return T.items.upscale.concat(T.items.depth).find(x => x.id === id); }
+  function srcInfo(s) {
+    const p = [];
+    if (s.w) p.push(s.w + '×' + s.h);
+    if (s.type === 'sequence' && s.seq) p.push(s.seq.count ? s.seq.count + ' frames' : 'sequence');
+    else if (s.dur) p.push(A.fmtDur(s.dur));
+    if (s.ae) p.push('AE layer “' + s.ae.layerName + '”');
+    return p.join(' · ');
+  }
+  function outInfo(s) {
+    const o = O();
+    if (T.tab !== 'upscale' || !s.w) return '';
+    let w = s.w * +o.up.scale, h = s.h * +o.up.scale;
+    if (o.up.fit) { const f = o.up.fit.split('x').map(Number); const k = Math.min(1, f[0] / w, f[1] / h); w = Math.round(w * k); h = Math.round(h * k); }
+    return ' → ' + w + '×' + h;
+  }
+  function drawItems() {
+    const el = $('#tlList');
+    if (!el) return;
+    const list = T.items[T.tab];
+    const nSel = A.selected().filter(a => /^(video|image|sequence)$/.test(a.type)).length;
+    if (!list.length) {
+      el.innerHTML = '<div class="tl-drop"><div class="tl-dic">' + (T.tab === 'upscale' ? ICON.up : ICON.depth) + '</div><b>Drop videos or pictures here</b>' +
+        '<span>or take them from</span><div class="tl-src">' +
+        '<button class="btn" data-act="fromLib"' + (nSel ? '' : ' disabled') + '>Library selection' + (nSel ? ' (' + nSel + ')' : '') + '</button>' +
+        '<button class="btn" data-act="fromAe"' + (A.CEP.available ? '' : ' disabled') + '>Selected in After Effects</button>' +
+        '<button class="btn" data-act="files">Choose files …</button></div></div>';
+      return;
+    }
+    el.innerHTML = list.map(it => {
+      const s = it.src, th = it.thumb ? '<img src="' + esc(it.thumb) + '" alt="">' : '<i>' + esc((s.type === 'sequence' ? 'SEQ' : (Core.path.basename(s.path).split('.').pop() || '').toUpperCase())) + '</i>';
+      let st = '';
+      if (it.state === 'run') st = '<span class="tl-pg"><i style="width:' + (it.pct || 0) + '%"></i></span><small>' + esc(it.msg || '') + '</small>';
+      else if (it.state === 'done') st = '<small class="ok">✓ Done</small> <button class="btn sm" data-open>Show</button>';
+      else if (it.state === 'err') st = '<small class="err" title="' + esc(it.msg) + '">✕ ' + esc(it.msg) + '</small>';
+      else if (it.state === 'stop') st = '<small>Stopped</small>';
+      else st = '<small>Waiting</small>';
+      return '<div class="tl-it' + (T.sel[T.tab] === it.id ? ' on' : '') + ' s-' + it.state + '" data-id="' + it.id + '"><span class="tl-th">' + th + '</span>' +
+        '<span class="tl-nm"><b>' + esc(s.name) + '</b><small>' + esc(srcInfo(s) + outInfo(s)) + '</small></span>' +
+        '<span class="tl-st">' + st + '</span>' + (it.state === 'run' ? '' : '<button class="btn x" data-rm title="Remove">×</button>') + '</div>';
+    }).join('');
+  }
+  function drawPreview() {
+    const el = $('#tlPrev');
+    if (!el) return;
+    const list = T.items[T.tab];
+    let it = list.find(x => x.id === T.sel[T.tab]) || list.find(x => x.state === 'run') || list[0];
+    if (T.run && T.run.tab === T.tab && T.run.item) it = T.run.item;
+    if (!it) { el.classList.remove('on'); el.innerHTML = ''; return; }
+    el.classList.add('on');
+    const img = it.live || it.thumb;
+    el.innerHTML = img ? '<img src="' + esc(img) + '" alt="">' : '<span>' + esc(it.src.name) + '</span>';
+    if (it.live) el.insertAdjacentHTML('beforeend', '<em>live</em>');
+  }
+  function drawStart() {
+    const b = $('#tlStart');
+    if (!b) return;
+    const running = T.run && T.run.tab === T.tab;
+    b.textContent = running ? 'Stop' : (T.tab === 'upscale' ? 'Upscale' : 'Make depth maps');
+    b.classList.toggle('stop', !!running);
+    const st = $('#tlStat');
+    if (st) {
+      const list = T.items[T.tab], done = list.filter(x => x.state === 'done').length;
+      st.textContent = running ? (done + 1) + ' / ' + list.length : list.length ? A.plural(list.length, 'clip') + (done ? ' · ' + done + ' done' : '') : '';
+    }
+  }
+
+  async function aiAct(act, el, e) {
+    if (act === 'start') { if (T.run && T.run.tab === T.tab) stopRun(); else startRun(T.tab); return; }
+    if (act === 'fromLib') { addSources(A.selected().map(a => fromAsset(a)).filter(Boolean), T.tab); return; }
+    if (act === 'fromAe') { addSources(await fromAe(), T.tab); return; }
+    if (act === 'files') { addSources((await A.pickFiles('Videos or pictures')).map(fromPath).filter(Boolean), T.tab); return; }
+    if (act === 'add') {
+      const nSel = A.selected().filter(a => /^(video|image|sequence)$/.test(a.type)).length;
+      A.showMenu(el, [
+        { label: 'Library selection' + (nSel ? ' (' + nSel + ')' : ''), dis: !nSel, act: () => aiAct('fromLib') },
+        { label: 'Selected in After Effects', dis: !A.CEP.available, act: () => aiAct('fromAe') },
+        { label: 'Choose files …', act: () => aiAct('files') },
+        { sep: true },
+        { label: 'Remove finished', act: () => { T.items[T.tab] = T.items[T.tab].filter(x => x.state !== 'done'); drawItems(); drawPreview(); drawStart(); } },
+        { label: 'Remove all', dis: !!T.run, act: () => { T.items[T.tab] = []; drawItems(); drawPreview(); drawStart(); } }
+      ]);
+      return;
+    }
+    if (act === 'recheck') { drawNote(await checkEngine(true)); return; }
+    if (act === 'install') { installTools(); return; }
+  }
+  async function installTools() {
+    const el = $('#tlNote');
+    el.className = 'tl-note';
+    el.innerHTML = 'Installing … <span class="mono" id="tlInst"></span>';
+    try {
+      await L.toolsInstall(l => { const x = $('#tlInst'); if (x) x.textContent = l.slice(0, 120); });
+      A.toast('Tools installed');
+    } catch (err) { A.toast('Install failed: ' + err.message, true); }
+    drawNote(await checkEngine(true));
+  }
+
+  /* ---- sources ---- */
+  function fromAsset(a) {
+    if (!/^(video|image|sequence|audio)$/.test(a.type)) return null;
+    const m = L.meta(a) || {}, t = L.thumbFor(a);
+    return {
+      src: { path: a.path, type: a.type, name: a.name, w: m.w, h: m.h, dur: m.dur, fps: m.fps, seq: a.seq, asset: a.key, segs: A.segsFor(a), audio: L.hasSound(a) },
+      thumb: t ? Core.fileUrl(t.path) + '?v=' + t.v : ''
+    };
+  }
+  function fromPath(p) {
+    const name = Core.path.basename(p).replace(/\.[^.]+$/, '');
+    const a = L.get(Core.normKey(p));
+    if (a) return fromAsset(a);
+    const type = VIDEO_EXT.test(p) ? 'video' : IMG_EXT.test(p) ? 'image' : AUDIO_EXT.test(p) ? 'audio' : null;
+    if (!type) return null;
+    return { src: { path: p, type, name, audio: type === 'audio' || type === 'video' }, thumb: type === 'image' && !/\.(exr|dpx|tga|tiff?)$/i.test(p) ? Core.fileUrl(p) : '' };
+  }
+  async function fromAe() {
+    const r = await A.jsx('tfLib_toolSources');
+    if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return []; }
+    if (!r.items.length) { A.toast('Select layers in the active comp (or footage in the Project panel) first.', true); return []; }
+    return r.items.map(x => {
+      let type = x.still ? 'image' : (IMG_EXT.test(x.path) ? 'sequence' : (x.video ? 'video' : 'audio'));
+      let seq = null;
+      if (type === 'sequence') {
+        const m = /^(.*?)(\d+)(\.[^.]+)$/.exec(Core.path.basename(x.path));
+        if (!m) type = 'image';
+        else seq = { start: parseInt(m[2], 10), pad: m[2].length, ext: m[3].slice(1), pattern: Core.path.join(Core.path.dirname(x.path), m[1].replace(/%/g, '%%') + '%0' + m[2].length + 'd' + m[3]) };
+      }
+      const a = L.get(Core.normKey(x.path));
+      const f = a ? fromAsset(a) : null;
+      return {
+        src: Object.assign({ path: x.path, type, name: x.name.replace(/\.[^.]+$/, ''), w: x.w, h: x.h, dur: x.dur, fps: x.fps, seq, audio: !!x.audio }, f ? { asset: f.src.asset, segs: f.src.segs } : {}, x.comp ? { ae: { comp: x.comp, layer: x.layer, lid: x.lid, layerName: x.layerName, item: x.item } } : { ae: { item: x.item } }),
+        thumb: f ? f.thumb : ''
+      };
+    });
+  }
+  function addSources(list, tab) {
+    if (tab === 'sound') { if (list && list[0]) sndLoad(list.find(x => x.src.audio) || list[0]); return; }
+    const ok = (list || []).filter(x => x && /^(video|image|sequence)$/.test(x.src.type));
+    if (list && list.length && !ok.length) { A.toast('Only videos, pictures and image sequences.', true); return; }
+    const have = new Set(T.items[tab].filter(x => x.state !== 'done').map(x => x.src.path + '|' + (x.src.ae ? x.src.ae.layer + '/' + x.src.ae.comp : '')));
+    let n = 0;
+    ok.forEach(x => {
+      const k = x.src.path + '|' + (x.src.ae ? x.src.ae.layer + '/' + x.src.ae.comp : '');
+      if (have.has(k)) return;
+      have.add(k);
+      T.items[tab].push({ id: T.nid++, src: x.src, thumb: x.thumb, state: 'wait', pct: 0, msg: '' });
+      n++;
+    });
+    if (!n && ok.length) A.toast('Already in the list.');
+    if (T.tab === tab) { drawItems(); drawPreview(); drawStart(); }
+  }
+  function removeItem(id) {
+    const tab = T.tab;
+    T.items[tab] = T.items[tab].filter(x => x.id !== id || x.state === 'run');
+    drawItems(); drawPreview(); drawStart();
+  }
+  function onDrop(e) {
+    const files = Array.prototype.slice.call((e.dataTransfer && e.dataTransfer.files) || []).map(f => f.path).filter(Boolean);
+    if (!files.length) return;
+    const list = files.map(fromPath).filter(Boolean);
+    if (T.tab === 'sound') { const s = list.find(x => x.src.audio); if (s) sndLoad(s); else A.toast('No sound in that file.', true); return; }
+    addSources(list, T.tab);
+  }
+
+  /* ---- running ---- */
+  function cliArgs(tab) {
+    const o = O();
+    if (tab === 'upscale') {
+      const a = ['--model', o.up.model, '--scale', String(o.up.scale), '--preset', o.up.preset];
+      if (o.up.fit) { const f = o.up.fit.split('x'); a.push('--fit-w', f[0], '--fit-h', f[1]); }
+      return a;
+    }
+    const a = ['--encoder', o.depth.model, '--input-size', String(o.depth.size), '--pred-only'];
+    if (o.depth.look === 'color') a.push('--colormap', o.depth.cmap); else a.push('--grayscale');
+    return a;
+  }
+  async function startRun(tab) {
+    if (T.run) { A.toast('Another tool is still running.', true); return; }
+    const todo = T.items[tab].filter(x => x.state !== 'done');
+    if (!todo.length) { A.toast(T.items[tab].length ? 'Everything is done – add more clips.' : 'Add clips first.', true); return; }
+    const st = await checkEngine();
+    if (!st || !st.ok || !st[tab]) { drawNote(st); A.toast('The AI tools aren\'t set up yet – see the note above.', true); return; }
+    const o = O();
+    const run = T.run = { tab, stop: false, cancel: null, item: null, ok: 0, fail: 0 };
+    todo.forEach(x => { x.state = 'wait'; x.msg = ''; x.pct = 0; x.live = ''; });
+    drawStart();
+    for (const it of todo) {
+      if (run.stop) break;
+      run.item = it;
+      it.state = 'run'; it.pct = 0; it.msg = 'Preparing …';
+      redraw(tab);
+      let tmp = null;
+      try {
+        const target = await L.toolTarget(it.src, tab, { where: o.where, dir: o.dir, suffix: tab === 'upscale' ? '_up' + o.up.scale + 'x' : '_depth' });
+        const prep = await L.toolInput(it.src, L.toolsTmp());
+        tmp = prep.tmp;
+        if (run.stop) throw Object.assign(new Error('Stopped'), { stopped: true });
+        const vid = it.src.type === 'image' ? target.replace(/\.png$/i, '') + '.tmp.mp4' : target;
+        it.msg = 'Starting …';
+        redraw(tab);
+        const job = L.toolRun(tab, prep.input, vid, cliArgs(tab), ev => {
+          if (ev.preview) { it.live = Core.fileUrl(ev.preview) + '?t=' + Date.now(); if (T.tab === tab) drawPreview(); return; }
+          it.pct = ev.pct; it.msg = /^Saved:/.test(ev.msg) ? 'Saving …' : ev.msg;
+          if (T.tab === tab) { const row = $('#tlList .tl-it[data-id="' + it.id + '"]'); if (row) { const b = $('.tl-pg i', row), m = $('.tl-st small', row); if (b) b.style.width = it.pct + '%'; if (m) m.textContent = it.msg; } }
+        });
+        run.cancel = job.cancel;
+        await job.promise;
+        run.cancel = null;
+        it.out = it.src.type === 'image' ? await L.toolFrame(vid, target) : target;
+        it.state = 'done'; it.pct = 100; run.ok++;
+        await toAe(tab, [it]);
+      } catch (err) {
+        it.state = err.stopped ? 'stop' : 'err';
+        it.msg = err.message;
+        if (!err.stopped) run.fail++;
+      } finally {
+        if (tmp) L.removeFile(tmp);
+      }
+      redraw(tab);
+    }
+    T.run = null;
+    redraw(tab);
+    A.toast((tab === 'upscale' ? 'Upscale' : 'Depth maps') + ': ' + A.plural(run.ok, 'clip') + ' done' + (run.fail ? ' · ' + run.fail + ' failed' : '') + (run.stop ? ' · stopped' : ''), !!run.fail && !run.ok);
+    if (run.ok) L.scanAll();
+  }
+  function stopRun() {
+    if (!T.run) return;
+    T.run.stop = true;
+    if (T.run.cancel) T.run.cancel();
+  }
+  function redraw(tab) { if (T.open && T.tab === tab) { drawItems(); drawPreview(); drawStart(); } }
+
+  // the result into After Effects (import / add above the layer / replace the layer's footage)
+  async function toAe(kind, items) {
+    const mode = O().ae[kind];
+    if (mode === 'none' || !A.CEP.available) return;
+    const r = await A.jsx('tfLib_toolResult', { mode, kind, items: items.map(it => ({ path: it.out, name: Core.path.basename(it.out).replace(/\.[^.]+$/, ''), src: it.src.ae || null, segs: it.src.segs || null })) });
+    if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return; }
+    if (r.msgs && r.msgs.length) A.toast(r.msgs.join(' | '), true);
+  }
+
+  /* ================= Sound in space ================= */
+  // presets: what plays the sound, and the space it is in
+  const SPEAKERS = {
+    'Natural': { hp: 20, lp: 20000, pkF: 1000, pkG: 0, drive: 0, comp: 0, noise: 0, mono: false },
+    'Old radio': { hp: 450, lp: 3200, pkF: 1500, pkG: 6, drive: 35, comp: 60, noise: 20, mono: true },
+    'Pocket radio': { hp: 300, lp: 4500, pkF: 1800, pkG: 4, drive: 20, comp: 50, noise: 10, mono: true },
+    'Phone call': { hp: 400, lp: 3200, pkF: 1200, pkG: 7, drive: 25, comp: 70, noise: 5, mono: true },
+    'Smartphone': { hp: 550, lp: 9000, pkF: 2500, pkG: 5, drive: 10, comp: 45, noise: 0, mono: true },
+    'Laptop': { hp: 250, lp: 11000, pkF: 3000, pkG: 3, drive: 5, comp: 40, noise: 0, mono: false },
+    'TV': { hp: 150, lp: 7500, pkF: 2500, pkG: 3, drive: 8, comp: 40, noise: 0, mono: true },
+    'Walkie-talkie': { hp: 600, lp: 2600, pkF: 1800, pkG: 10, drive: 65, comp: 85, noise: 30, mono: true },
+    'Megaphone': { hp: 700, lp: 4000, pkF: 2000, pkG: 9, drive: 55, comp: 75, noise: 5, mono: true },
+    'Gramophone': { hp: 500, lp: 4000, pkF: 1400, pkG: 6, drive: 15, comp: 30, noise: 45, mono: true },
+    'Through a wall': { hp: 20, lp: 500, pkF: 400, pkG: 3, drive: 0, comp: 20, noise: 0, mono: true },
+    'Underwater': { hp: 20, lp: 750, pkF: 400, pkG: 5, drive: 0, comp: 35, noise: 4, mono: true }
+  };
+  const ROOMS = {
+    'Dry': { rt: 0.2, damp: 50, pre: 0, wet: 0 },
+    'Small room': { rt: 0.4, damp: 60, pre: 4, wet: 22 },
+    'Living room': { rt: 0.5, damp: 70, pre: 6, wet: 20 },
+    'Office': { rt: 0.6, damp: 55, pre: 8, wet: 18 },
+    'Bathroom': { rt: 1.1, damp: 20, pre: 5, wet: 38 },
+    'Car': { rt: 0.15, damp: 80, pre: 1, wet: 15 },
+    'Hallway': { rt: 1.4, damp: 40, pre: 15, wet: 34 },
+    'Stairwell': { rt: 1.8, damp: 25, pre: 12, wet: 40 },
+    'Concert hall': { rt: 2.2, damp: 45, pre: 28, wet: 36 },
+    'Church': { rt: 3.4, damp: 40, pre: 35, wet: 45 },
+    'Warehouse': { rt: 2.4, damp: 30, pre: 30, wet: 40 },
+    'Cave': { rt: 2.8, damp: 55, pre: 40, wet: 50 },
+    'Street': { rt: 0.6, damp: 60, pre: 18, wet: 12 },
+    'Open field': { rt: 0.3, damp: 75, pre: 25, wet: 5 }
+  };
+  const F = {
+    hz: v => v >= 1000 ? (v / 1000).toFixed(1) + ' kHz' : Math.round(v) + ' Hz',
+    db: v => (v > 0.0001 ? '+' : '') + v.toFixed(1) + ' dB', pc: v => Math.round(v) + ' %', s: v => v.toFixed(2) + ' s', ms: v => Math.round(v) + ' ms',
+    m: v => (v > 0.0001 ? '+' : '') + v.toFixed(1) + ' m'
+  };
+  const P = {
+    hp: { l: 'Low cut', min: 20, max: 1200, log: 1, f: 'hz', g: 'r' },
+    lp: { l: 'High cut', min: 300, max: 20000, log: 1, f: 'hz', g: 'r' },
+    pkF: { l: 'Mid frequency', min: 400, max: 5000, log: 1, f: 'hz', g: 'r' },
+    pkG: { l: 'Mid boost', min: -6, max: 12, step: 0.5, f: 'db', g: 'r' },
+    drive: { l: 'Distortion', min: 0, max: 100, step: 1, f: 'pc', g: 'r' },
+    comp: { l: 'Compression', min: 0, max: 100, step: 1, f: 'pc', g: 'r' },
+    noise: { l: 'Hiss & crackle', min: 0, max: 100, step: 1, f: 'pc', g: 'r' },
+    pan: { l: 'Stereo width', min: 0, max: 100, step: 1, f: 'pc', g: 'p', only: 'st' },
+    dist: { l: 'Quieter with distance', min: 0, max: 100, step: 1, f: 'pc', g: 'p' },
+    air: { l: 'Air (duller far away)', min: 0, max: 100, step: 1, f: 'pc', g: 'p' },
+    rt: { l: 'Reverb time (RT60)', min: 0.1, max: 4, step: 0.05, f: 's', g: 'h' },
+    damp: { l: 'High damping', min: 0, max: 100, step: 1, f: 'pc', g: 'h' },
+    pre: { l: 'Pre-delay', min: 0, max: 80, step: 1, f: 'ms', g: 'h' },
+    wet: { l: 'Reverb amount', min: 0, max: 100, step: 1, f: 'pc', g: 'h' },
+    vol: { l: 'Volume', min: -24, max: 12, step: 0.5, f: 'db', g: 'o' }
+  };
+  const RANGES = [['5', '5 m'], ['10', '10 m'], ['25', '25 m'], ['50', '50 m'], ['100', '100 m']];
+  const SDEF = Object.assign({}, SPEAKERS['Natural'], ROOMS['Small room'], {
+    x: 1.5, y: 1.5, h: 0, pan: 70, dist: 60, air: 40, vol: 0, mode: 'st', loop: true, bits: 24, range: 10, doppler: true,
+    sp: 'Natural', rm: 'Small room', animate: false, smooth: true, keys: []
+  });
+  const SND = { S: null, ctx: null, ch: null, buf: null, src: null, nsrc: null, startAt: 0, off: 0, playing: false, peaks: null, file: null, rec: false, recLast: -1, selKey: -1, busy: false, irT: 0, raf: 0, drag: null };
+
+  function SS() {
+    if (SND.S) return SND.S;
+    const o = O().snd || {};
+    const S = Object.assign({}, SDEF);
+    for (const k in SDEF) if (typeof o[k] === typeof SDEF[k] && k !== 'keys') S[k] = o[k];
+    S.keys = [];
+    SND.S = S;
+    return S;
+  }
+  let sndSaveT = 0;
+  function sndSave() {
+    clearTimeout(sndSaveT);
+    sndSaveT = setTimeout(() => { const S = SS(), c = {}; for (const k in SDEF) if (k !== 'keys') c[k] = S[k]; O().snd = c; L.saveSettings(); }, 400);
+  }
+
+  /* ---- DSP: speaker → distance/air → direction → room ---- */
+  const rng = s => () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  function geo(o) {
+    const hd = Math.hypot(o.x, o.y), d = Math.max(0.5, Math.hypot(hd, o.h)), az = Math.atan2(o.x, o.y), el = Math.atan2(o.h, hd), se = Math.sin(el);
+    const gain = Math.pow(1 / d, o.dist / 100), behind = Math.max(0, -Math.cos(az)) * Math.cos(el);
+    return {
+      d, az, el, up: Math.max(0, se), dn: Math.max(0, -se), gain, db: 20 * Math.log10(gain),
+      air: 20000 * Math.exp(-d * 0.045 * o.air / 100), rearF: 20000 * Math.pow(0.25, behind),
+      pan: Math.sin(az) * Math.cos(el) * o.pan / 100
+    };
+  }
+  const curves = {};
+  function curve(dr) {
+    const k = 1 + dr * 29, key = Math.round(k * 10);
+    if (curves[key]) return curves[key];
+    const n = 2048, c = new Float32Array(n), m = Math.pow(k, 0.6);
+    for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; c[i] = Math.tanh(k * x) / m; }
+    return (curves[key] = c);
+  }
+  function makeIR(c, rt, damp) {
+    const sr = c.sampleRate, len = Math.max(0.12, rt * 1.25) * sr | 0, b = c.createBuffer(2, len, sr), dm = damp / 100, er = 0.006 + Math.min(0.05, rt * 0.03);
+    for (let chn = 0; chn < 2; chn++) {
+      const d = b.getChannelData(chn), r = rng(11 + chn * 97), f0 = 16000 - 11000 * dm, k = (1 + dm * 5) / rt * 1.5;
+      let y = 0;
+      for (let i = 0; i < len; i++) { const t = i / sr, fc = Math.max(300, f0 * Math.exp(-t * k)), a = 1 - Math.exp(-2 * Math.PI * fc / sr); y += a * ((r() * 2 - 1) - y); d[i] = y * Math.exp(-6.9 * t / rt) * Math.min(1, t / 0.006); }
+      for (let j = 0; j < 10; j++) { const t = 0.002 + r() * er, i = t * sr | 0; if (i < len) d[i] += (r() < 0.5 ? -1 : 1) * (0.3 + r() * 0.6) * Math.exp(-6.9 * t / rt); }
+    }
+    return b;
+  }
+  function makeNoise(c) {
+    const sr = c.sampleRate, n = sr * 6 | 0, b = c.createBuffer(1, n, sr), d = b.getChannelData(0), r = rng(7);
+    let p = 0, cr = 0;
+    for (let i = 0; i < n; i++) { const w = r() * 2 - 1; p = 0.97 * p + 0.03 * w; if (r() < 6 / sr) cr = (0.1 + r() * 0.9) * (r() < 0.5 ? -1 : 1); d[i] = (w * 0.35 + p * 1.2 + cr) * 0.5; cr *= 0.86; }
+    return b;
+  }
+  function buildChain(c) {
+    const g = () => c.createGain(), bq = (t, q) => { const f = c.createBiquadFilter(); f.type = t; f.Q.value = q; return f; };
+    const n = {
+      in: g(), dop: c.createDelay(1), mono: g(), noiseG: g(), hp: bq('highpass', 0.54), hp2: bq('highpass', 1.31), lp: bq('lowpass', 0.54), lp2: bq('lowpass', 1.31),
+      pk: bq('peaking', 0.9), ws: c.createWaveShaper(), comp: c.createDynamicsCompressor(), dist: g(), air: bq('lowpass', 0.707), rear: bq('lowpass', 0.707),
+      elUp: bq('peaking', 1.2), elDn: bq('highshelf', 0.707), stP: c.createStereoPanner(), stG: g(), hr: c.createPanner(), hrG: g(),
+      send: g(), pre: c.createDelay(0.2), conv: c.createConvolver(), wet: g(), mix: g(), lim: c.createDynamicsCompressor(), out: g()
+    };
+    n.mono.channelCountMode = 'explicit'; n.mono.channelInterpretation = 'speakers'; n.ws.oversample = '4x';
+    n.comp.knee.value = 12; n.comp.attack.value = 0.004; n.comp.release.value = 0.18;
+    n.lim.threshold.value = -1.5; n.lim.knee.value = 0; n.lim.ratio.value = 20; n.lim.attack.value = 0.002; n.lim.release.value = 0.12;
+    n.hr.panningModel = 'HRTF'; n.hr.distanceModel = 'linear'; n.hr.rolloffFactor = 0;
+    n.elUp.frequency.value = 8000; n.elDn.frequency.value = 3500;
+    const line = (...a) => a.reduce((x, y) => (x.connect(y), y));
+    line(n.in, n.dop, n.mono, n.hp, n.hp2, n.lp, n.lp2, n.pk, n.ws, n.comp, n.dist, n.air, n.rear, n.elUp, n.elDn, n.stP, n.stG, n.mix);
+    n.noiseG.connect(n.hp);
+    line(n.elDn, n.hr, n.hrG, n.mix);
+    line(n.comp, n.send, n.pre, n.conv, n.wet, n.mix);
+    line(n.mix, n.lim, n.out);
+    let lastDrive = -1;
+    // how: 'set' (now), 'live' (glide while playing) or a time (automation for the export)
+    n.apply = (o, how) => {
+      const ny = c.sampleRate / 2 - 100;
+      const set = (p, v) => {
+        if (how === 'live') p.setTargetAtTime(v, c.currentTime, 0.03);
+        else if (typeof how === 'number') p.linearRampToValueAtTime(v, how);
+        else p.value = v;
+      };
+      if (typeof how !== 'number') {
+        n.mono.channelCount = o.mono ? 1 : 2;
+        const hp = Math.min(o.hp, ny), lp = Math.min(o.lp, ny);
+        set(n.hp.frequency, hp); set(n.hp2.frequency, hp); set(n.lp.frequency, lp); set(n.lp2.frequency, lp);
+        set(n.pk.frequency, o.pkF); set(n.pk.gain, o.pkG);
+        if (o.drive !== lastDrive) { n.ws.curve = o.drive > 0 ? curve(o.drive / 100) : null; lastDrive = o.drive; }
+        const a = o.comp / 100; set(n.comp.threshold, -40 * a); set(n.comp.ratio, 1 + 7 * a);
+        set(n.noiseG.gain, Math.pow(o.noise / 100, 2) * 0.25);
+        set(n.pre.delayTime, o.pre / 1000); set(n.wet.gain, o.wet / 100 * 0.9); set(n.out.gain, Math.pow(10, o.vol / 20));
+      }
+      // what changes with the position (animated)
+      const q = geo(o), bin = o.mode === 'bin';
+      set(n.dop.delayTime, o.doppler ? Math.min(0.99, q.d / 343) : 0);
+      set(n.dist.gain, q.gain); set(n.air.frequency, Math.min(ny, q.air)); set(n.rear.frequency, bin ? ny : Math.min(ny, q.rearF));
+      const ek = bin ? 0.5 : 1; set(n.elUp.gain, 9 * q.up * ek); set(n.elDn.gain, -9 * q.dn * ek);
+      set(n.stP.pan, q.pan); set(n.stG.gain, bin ? 0 : 1); set(n.hrG.gain, bin ? 1 : 0);
+      let x = o.x, y = o.h, z = -o.y;
+      if (Math.hypot(x, y, z) < 0.05) z = -0.05;
+      if (n.hr.positionX) { set(n.hr.positionX, x); set(n.hr.positionY, y); set(n.hr.positionZ, z); }
+      else n.hr.setPosition(x, y, z);
+    };
+    return n;
+  }
+
+  /* ---- animation: position keyframes { t, x, y, h } ---- */
+  function posAt(t) {
+    const S = SS(), K = S.keys;
+    if (!S.animate || !K.length) return { x: S.x, y: S.y, h: S.h };
+    if (t <= K[0].t) return { x: K[0].x, y: K[0].y, h: K[0].h };
+    const n = K.length - 1;
+    if (t >= K[n].t) return { x: K[n].x, y: K[n].y, h: K[n].h };
+    let i = 0;
+    while (i < n && K[i + 1].t < t) i++;
+    const a = K[i], b = K[i + 1], u = (t - a.t) / Math.max(1e-6, b.t - a.t);
+    if (!S.smooth) return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, h: a.h + (b.h - a.h) * u };
+    // Catmull-Rom through the keys (smooth curves, passes every key)
+    const p0 = K[Math.max(0, i - 1)], p3 = K[Math.min(n, i + 2)];
+    const cr = (k) => {
+      const m1 = (b[k] - p0[k]) / Math.max(1e-6, b.t - p0.t) * (b.t - a.t), m2 = (p3[k] - a[k]) / Math.max(1e-6, p3.t - a.t) * (b.t - a.t);
+      const u2 = u * u, u3 = u2 * u;
+      return (2 * u3 - 3 * u2 + 1) * a[k] + (u3 - 2 * u2 + u) * m1 + (-2 * u3 + 3 * u2) * b[k] + (u3 - u2) * m2;
+    };
+    return { x: cr('x'), y: cr('y'), h: cr('h') };
+  }
+  const stateAt = t => Object.assign({}, SS(), posAt(t));
+  function setKey(t, p) {
+    const S = SS(), K = S.keys, fr = 1 / 30;
+    const i = K.findIndex(k => Math.abs(k.t - t) < fr);
+    const k = { t: Math.max(0, t), x: p.x, y: p.y, h: p.h };
+    if (i >= 0) K[i] = Object.assign(K[i], { x: p.x, y: p.y, h: p.h });
+    else { K.push(k); K.sort((a, b) => a.t - b.t); }
+    SND.selKey = K.findIndex(x => Math.abs(x.t - t) < fr);
+  }
+
+  /* ---- playback ---- */
+  function sndEnsure() {
+    if (SND.ctx) return;
+    const C = window.AudioContext || window.webkitAudioContext;
+    SND.ctx = new C();
+    SND.ch = buildChain(SND.ctx);
+    SND.mainG = SND.ctx.createGain(); SND.bypG = SND.ctx.createGain(); SND.bypG.gain.value = 0;
+    SND.ch.out.connect(SND.mainG); SND.mainG.connect(SND.ctx.destination); SND.bypG.connect(SND.ctx.destination);
+    SND.ch.conv.buffer = makeIR(SND.ctx, SS().rt, SS().damp);
+    SND.ch.apply(stateAt(SND.off), 'set');
+    SND.noise = makeNoise(SND.ctx);
+  }
+  const sndPos = () => {
+    if (!SND.buf) return 0;
+    if (!SND.playing) return SND.off;
+    let p = SND.ctx.currentTime - SND.startAt;
+    if (SS().loop) p %= SND.buf.duration;
+    return Math.max(0, Math.min(p, SND.buf.duration));
+  };
+  function sndStopNodes() {
+    SND.playing = false;
+    for (const s of [SND.src, SND.nsrc]) if (s) { s.onended = null; try { s.stop(); } catch (e) { /* ignore */ } }
+    SND.src = SND.nsrc = null;
+    cancelAnimationFrame(SND.raf);
+  }
+  function sndPlay() {
+    if (!SND.buf) return;
+    sndEnsure();
+    SND.ctx.resume();
+    const c = SND.ctx;
+    SND.src = c.createBufferSource(); SND.src.buffer = SND.buf; SND.src.loop = SS().loop;
+    SND.src.connect(SND.ch.in); SND.src.connect(SND.bypG);
+    SND.nsrc = c.createBufferSource(); SND.nsrc.buffer = SND.noise; SND.nsrc.loop = true; SND.nsrc.connect(SND.ch.noiseG);
+    const t = c.currentTime + 0.03, o = SND.off >= SND.buf.duration - 0.01 ? 0 : SND.off;
+    SND.ch.apply(stateAt(o), 'set');
+    SND.src.start(t, o); SND.nsrc.start(t); SND.startAt = t - o; SND.playing = true;
+    SND.src.onended = () => { if (SND.playing) { sndStopNodes(); SND.off = 0; sndUi(); } };
+    sndUi();
+    sndTick();
+  }
+  function sndPause() { SND.off = sndPos(); sndStopNodes(); SND.rec = false; sndUi(); }
+  function sndSeek(t) { const was = SND.playing; if (was) sndStopNodes(); SND.off = Math.max(0, Math.min(t, SND.buf ? SND.buf.duration : 0)); if (was) sndPlay(); else { if (SND.ch) SND.ch.apply(stateAt(SND.off), 'set'); sndUi(); sndMap(); } }
+  function setAB(on) {
+    SND.ab = on;
+    if (!SND.ctx) return;
+    const t = SND.ctx.currentTime;
+    SND.mainG.gain.setTargetAtTime(on ? 0 : 1, t, 0.02);
+    SND.bypG.gain.setTargetAtTime(on ? 1 : 0, t, 0.02);
+  }
+  function sndTick() {
+    const S = SS();
+    if (SND.buf) {
+      const p = sndPos(), f = p / SND.buf.duration * 100;
+      const pl = $('#snPlayed'), ph = $('#snPh'), tm = $('#snTime');
+      if (pl) pl.style.width = f + '%';
+      if (ph) ph.style.left = 'calc(' + f + '% - 1px)';
+      if (tm) tm.textContent = fmtT(p) + ' / ' + fmtT(SND.buf.duration);
+      if (SND.playing) {
+        // recording: the dragged position becomes keyframes while it plays
+        if (SND.rec && SND.drag && S.animate) {
+          if (p < SND.recLast) SND.recLast = -1; // looped
+          if (SND.recLast < 0 || p - SND.recLast >= 1 / 15) {
+            const from = SND.recLast < 0 ? p - 1e-3 : SND.recLast;
+            S.keys = S.keys.filter(k => !(k.t > from && k.t <= p + 1e-4)); // the new movement replaces what was there
+            S.keys.push({ t: p, x: S.x, y: S.y, h: S.h });
+            S.keys.sort((a, b) => a.t - b.t);
+            SND.recLast = p;
+            sndKeys();
+          }
+        } else if (SND.rec) SND.recLast = -1;
+        if (S.animate && S.keys.length && !(SND.rec && SND.drag)) SND.ch.apply(stateAt(p), 'live');
+        sndMap(p);
+      }
+    }
+    if (SND.playing) SND.raf = requestAnimationFrame(sndTick);
+  }
+
+  /* ---- loading ---- */
+  async function sndLoad(x) {
+    if (!x || !x.src) return;
+    if (!x.src.audio) { A.toast('“' + x.src.name + '” has no sound.', true); return; }
+    sndEnsure();
+    if (SND.playing) sndPause();
+    sndStatus('Loading ' + x.src.name + ' …');
+    try {
+      const w = await L.toolWav(x.src.path, L.toolsTmp());
+      const b = await SND.ctx.decodeAudioData(L.readFileBuf(w.path));
+      if (w.tmp) L.removeFile(w.tmp);
+      SND.buf = b; SND.off = 0; SND.file = x.src; SND.peaks = peaksOf(b);
+      SS().keys = []; SND.selKey = -1;
+      sndStatus('');
+      if (T.tab === 'sound') renderSound();
+    } catch (e) { sndStatus(''); A.toast('Could not load the sound: ' + e.message, true); }
+  }
+  function peaksOf(b) {
+    const N = 1600, d0 = b.getChannelData(0), d1 = b.numberOfChannels > 1 ? b.getChannelData(1) : d0, st = Math.max(1, Math.floor(b.length / N)), p = new Float32Array(N * 2);
+    let mx = 1e-6;
+    for (let i = 0; i < N; i++) {
+      let lo = 0, hi = 0;
+      for (let j = i * st, e = Math.min(b.length, j + st); j < e; j++) { const v = (d0[j] + d1[j]) * 0.5; if (v < lo) lo = v; if (v > hi) hi = v; }
+      p[2 * i] = lo; p[2 * i + 1] = hi; mx = Math.max(mx, -lo, hi);
+    }
+    for (let i = 0; i < p.length; i++) p[i] /= mx;
+    return p;
+  }
+  function sndStatus(t) { const el = $('#snStatus'); if (el) el.textContent = t; }
+
+  /* ---- export ---- */
+  async function sndRender() {
+    const S = SS(), buf = SND.buf, sr = buf.sampleRate;
+    const tail = S.wet > 0 ? Math.min(6, S.rt * 1.3 + S.pre / 1000 + 0.1) : 0.1;
+    const oc = new OfflineAudioContext(2, Math.ceil((buf.duration + tail) * sr), sr);
+    const c2 = buildChain(oc);
+    c2.conv.buffer = makeIR(oc, S.rt, S.damp);
+    c2.apply(stateAt(0), 'set');
+    if (S.animate && S.keys.length) {
+      c2.apply(stateAt(0), 0); // start of the automation
+      const dt = 1 / 60;
+      for (let t = dt; t <= buf.duration + dt; t += dt) c2.apply(stateAt(t), t);
+    }
+    c2.out.connect(oc.destination);
+    const s = oc.createBufferSource(); s.buffer = buf; s.connect(c2.in); s.start(0);
+    if (S.noise > 0) {
+      const n = oc.createBufferSource(); n.buffer = makeNoise(oc); n.loop = true; n.connect(c2.noiseG); n.start(0); n.stop(buf.duration);
+    }
+    return oc.startRendering();
+  }
+  function encodeWav(a, bits) {
+    const nc = a.numberOfChannels, n = a.length, by = bits / 8, bl = nc * by, out = new ArrayBuffer(44 + n * bl), v = new DataView(out);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + n * bl, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, nc, true);
+    v.setUint32(24, a.sampleRate, true); v.setUint32(28, a.sampleRate * bl, true); v.setUint16(32, bl, true); v.setUint16(34, bits, true); w(36, 'data'); v.setUint32(40, n * bl, true);
+    const cs = []; for (let i = 0; i < nc; i++) cs.push(a.getChannelData(i));
+    let o = 44;
+    for (let i = 0; i < n; i++) for (let ch = 0; ch < nc; ch++) {
+      const s = Math.max(-1, Math.min(1, cs[ch][i]));
+      if (bits === 16) { v.setInt16(o, s < 0 ? s * 32768 : s * 32767, true); o += 2; }
+      else { const x = Math.round(s < 0 ? s * 8388608 : s * 8388607); v.setUint8(o, x & 255); v.setUint8(o + 1, x >> 8 & 255); v.setUint8(o + 2, x >> 16 & 255); o += 3; }
+    }
+    return out;
+  }
+  async function sndExport() {
+    if (!SND.buf || SND.busy) return;
+    SND.busy = true; sndUi(); sndStatus('Rendering …');
+    try {
+      const S = SS(), o = O();
+      const r = await sndRender();
+      let pk = 1e-9;
+      for (let c = 0; c < 2; c++) { const d = r.getChannelData(c); for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > pk) pk = a; } }
+      const target = await L.toolTarget(Object.assign({}, SND.file, { type: 'audio' }), 'sound', { where: o.where, dir: o.dir, suffix: '_space' });
+      L.writeFileSync(target, encodeWav(r, S.bits));
+      SND.lastOut = target;
+      sndStatus('Saved ' + Core.path.basename(target) + ' · ' + r.duration.toFixed(1) + ' s · ' + S.bits + ' bit · peak ' + F.db(20 * Math.log10(pk)) + 'FS');
+      await toAe('sound', [{ out: target, src: SND.file }]);
+      A.toast('Saved: ' + Core.path.basename(target));
+    } catch (e) { sndStatus(''); A.toast('Export failed: ' + ((e && e.message) || e), true); }
+    finally { SND.busy = false; sndUi(); }
+  }
+
+  /* ---- UI ---- */
+  const toS = (k, v) => { const p = P[k]; return p.log ? Math.round(1000 * Math.log(v / p.min) / Math.log(p.max / p.min)) : v; };
+  const fromS = (k, s) => { const p = P[k]; if (!p.log) return +s; const v = p.min * Math.pow(p.max / p.min, s / 1000), r = v < 1000 ? 5 : 50; return Math.round(v / r) * r; };
+  const rows = g => Object.keys(P).filter(k => P[k].g === g).map(k => {
+    const p = P[k];
+    return '<div class="sn-row" id="snr-' + k + '"><label for="sn-' + k + '">' + esc(p.l) + (p.only ? '<small>stereo only</small>' : '') + '</label><output id="sno-' + k + '"></output>' +
+      '<input id="sn-' + k + '" type="range" data-k="' + k + '" min="' + (p.log ? 0 : p.min) + '" max="' + (p.log ? 1000 : p.max) + '" step="' + (p.log ? 1 : p.step) + '"></div>';
+  }).join('');
+  function renderSound() {
+    const S = SS(), o = O(), f = SND.file;
+    $('#tlBody').innerHTML =
+      '<div class="spc">' +
+      '<div class="sn-deck">' +
+      '<div class="sn-src"><span class="sn-fn" id="snFile">' + (f ? '<b>' + esc(f.name) + '</b> · ' + SND.buf.duration.toFixed(1) + ' s · ' + SND.buf.sampleRate + ' Hz' : 'No sound loaded – drop an audio or video file here, or take it from') + '</span>' +
+      '<button class="btn sm" data-sa="fromLib">Library selection</button><button class="btn sm" data-sa="fromAe"' + (A.CEP.available ? '' : ' disabled') + '>After Effects</button><button class="btn sm" data-sa="file">File …</button></div>' +
+      '<div class="sn-tr"><button class="btn pri" id="snPlay" data-sa="play"' + (f ? '' : ' disabled') + '>▶ Play</button>' +
+      '<button class="btn tg' + (S.loop ? ' on' : '') + '" data-sa="loop" data-tip="Loop">⟲</button>' +
+      '<button class="btn tg' + (SND.ab ? ' on' : '') + '" data-sa="ab" data-tip="Hear the original without effects">Original</button>' +
+      '<span class="sn-time mono" id="snTime">0:00.0 / 0:00.0</span><span class="sp"></span>' +
+      '<span class="sn-st" id="snStatus"></span>' +
+      '<button class="btn pri" id="snExp" data-sa="export"' + (f ? '' : ' disabled') + '>Export WAV</button></div>' +
+      '<div class="sn-wave" id="snWave"><canvas id="snCv"></canvas><div class="sn-played" id="snPlayed"></div><div class="sn-ph" id="snPh"></div></div>' +
+      '<div class="sn-keys" id="snKeys"></div>' +
+      '<div class="sn-anim"><label class="schk" data-tip="Like the stopwatch in After Effects: moving the sound sets a keyframe at the playhead."><input type="checkbox" id="snAnim"' + (S.animate ? ' checked' : '') + '><span>Animate position</span></label>' +
+      '<button class="btn sm" data-sa="key" data-tip="Keyframe at the playhead (K)">◆ Key</button>' +
+      '<button class="btn sm tg' + (SND.rec ? ' on rec' : '') + '" data-sa="rec" data-tip="Plays the sound – drag it on the plan and the movement is recorded as keyframes">● Record</button>' +
+      '<select id="snInterp" data-tip="How it moves between keyframes"><option value="1"' + (S.smooth ? ' selected' : '') + '>Smooth</option><option value="0"' + (S.smooth ? '' : ' selected') + '>Linear</option></select>' +
+      '<button class="btn sm" data-sa="delkey" data-tip="Delete the selected keyframe (Del)">Delete key</button>' +
+      '<button class="btn sm" data-sa="clearkeys">Clear all</button><span class="sn-kn" id="snKn"></span></div>' +
+      '</div>' +
+      '<div class="sn-main"><div class="sn-stage">' +
+      '<div class="sn-plans"><div class="sn-fig" id="snFig"><svg id="snMap" tabindex="0"></svg></div><div class="sn-hfig" id="snHfig"><svg id="snH" tabindex="0"></svg></div></div>' +
+      '<div class="sn-read" id="snRead"></div>' +
+      '<p class="hint">Seen from above: up is the front (where the camera looks), you are in the middle. Drag the speaker; the bar on the right is the height. Arrow keys move it 10 cm (Shift: 50 cm).</p></div>' +
+      '<div class="sn-ctl" id="snCtl">' +
+      '<section class="sn-grp"><h4>What plays it <label class="schk"><input type="checkbox" id="snMono"' + (S.mono ? ' checked' : '') + '><span>Mono</span></label></h4><div class="sn-chips" id="snSp">' + Object.keys(SPEAKERS).map(n => '<button data-sp="' + esc(n) + '">' + esc(n) + '</button>').join('') + '</div>' + rows('r') + '</section>' +
+      '<section class="sn-grp"><h4>Position</h4><div class="sn-seg"><button data-mode="st">Stereo</button><button data-mode="bin">Binaural (headphones)</button></div><p class="hint" id="snMnote"></p>' +
+      '<div class="sn-line"><label>Plan size</label>' + sel('snRange', RANGES, String(S.range)) + '<label class="schk" data-tip="Moving sounds change pitch, like a passing car; far sounds arrive later."><input type="checkbox" id="snDop"' + (S.doppler ? ' checked' : '') + '><span>Doppler &amp; delay</span></label></div>' +
+      rows('p') + '</section>' +
+      '<section class="sn-grp"><h4>Space</h4><div class="sn-chips" id="snRm">' + Object.keys(ROOMS).map(n => '<button data-rm="' + esc(n) + '">' + esc(n) + '</button>').join('') + '</div>' + rows('h') + '</section>' +
+      '<section class="sn-grp"><h4>Output</h4>' + rows('o') +
+      '<div class="sn-line"><label>WAV</label>' + sel('snBits', [['16', '16 bit'], ['24', '24 bit']], String(S.bits)) + '</div>' +
+      '<div class="sn-line"><label>Save to</label>' + sel('tWhere', whereOpts(), o.where === 'custom' && !o.dir ? 'sub' : o.where) + '</div>' +
+      '<div class="sn-line"><label>Then in AE</label>' + sel('tAe', AE_DO.sound, o.ae.sound) + '</div></section>' +
+      '</div></div></div>';
+    sndSync();
+    sndUi();
+    sndWave();
+    sndKeys();
+    bindSndPointers();
+  }
+  function sndSync() {
+    const S = SS();
+    for (const k in P) {
+      const i = $('#sn-' + k);
+      if (!i) continue;
+      i.value = toS(k, S[k]);
+      $('#sno-' + k).textContent = F[P[k].f](S[k]);
+      const off = P[k].only && P[k].only !== S.mode;
+      $('#snr-' + k).classList.toggle('off', !!off);
+      i.disabled = !!off;
+    }
+    $$('#snSp button').forEach(b => b.classList.toggle('on', b.dataset.sp === S.sp));
+    $$('#snRm button').forEach(b => b.classList.toggle('on', b.dataset.rm === S.rm));
+    $$('.sn-seg button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));
+    const mn = $('#snMnote');
+    if (mn) mn.textContent = S.mode === 'bin' ? 'Real 3D direction (HRTF) – front/back and up/down too. Use headphones.' : 'Left/right in the stereo image; height and behind through the sound color. Works on speakers and headphones.';
+    sndRead(); sndMap(); sndH();
+  }
+  function sndUi() {
+    const b = $('#snPlay');
+    if (b) { b.textContent = SND.playing ? '❚❚ Pause' : '▶ Play'; b.disabled = !SND.buf; }
+    const e = $('#snExp');
+    if (e) e.disabled = !SND.buf || SND.busy;
+    const fg = $('#snFig');
+    if (fg) fg.classList.toggle('playing', SND.playing);
+    const r = $('[data-sa="rec"]');
+    if (r) r.classList.toggle('on', !!SND.rec);
+    sndTick();
+  }
+  function changed(k) {
+    sndSave();
+    if (!SND.ch) return;
+    SND.ch.apply(stateAt(sndPos()), SND.playing ? 'live' : 'set');
+    if (k === 'rt' || k === 'damp' || k === 'all') { clearTimeout(SND.irT); SND.irT = setTimeout(() => { if (SND.ch) SND.ch.conv.buffer = makeIR(SND.ctx, SS().rt, SS().damp); }, 140); }
+  }
+  function sndChange(e) {
+    const S = SS(), t = e.target, id = t.id;
+    if (t.dataset.k) return; // range inputs: 'input' event
+    if (id === 'snAnim') {
+      S.animate = t.checked;
+      if (S.animate && !S.keys.length) setKey(sndPos(), { x: S.x, y: S.y, h: S.h });
+      sndKeys(); sndMap(); changed('pos');
+    } else if (id === 'snInterp') { S.smooth = t.value === '1'; sndMap(); changed('pos'); }
+    else if (id === 'snMono') { S.mono = t.checked; S.sp = ''; sndSync(); changed('mono'); }
+    else if (id === 'snRange') { S.range = +t.value; clampPos(); sndSync(); changed('pos'); }
+    else if (id === 'snDop') { S.doppler = t.checked; changed('pos'); }
+    else if (id === 'snBits') { S.bits = +t.value; sndSave(); }
+    else if (id === 'tWhere') { if (t.value === 'custom' || t.value === 'pick') { chooseDir(); return; } O().where = t.value; L.saveSettings(); }
+    else if (id === 'tAe') { O().ae.sound = t.value; L.saveSettings(); }
+  }
+  function clampPos() {
+    const S = SS(), R = S.range, d = Math.hypot(S.x, S.y);
+    if (d > R) { S.x *= R / d; S.y *= R / d; }
+    const HR = hRange();
+    S.h = Math.max(-HR, Math.min(HR, S.h));
+  }
+  const hRange = () => Math.max(3, Math.min(20, SS().range / 2));
+  async function sndClick(e) {
+    const S = SS(), b = e.target.closest('button');
+    if (!b) return;
+    const d = b.dataset;
+    if (d.sp) { Object.assign(S, SPEAKERS[d.sp]); S.sp = d.sp; const m = $('#snMono'); if (m) m.checked = S.mono; sndSync(); changed('all'); return; }
+    if (d.rm) { Object.assign(S, ROOMS[d.rm]); S.rm = d.rm; sndSync(); changed('all'); return; }
+    if (d.mode) { S.mode = d.mode; sndSync(); changed('mode'); return; }
+    const a = d.sa;
+    if (!a) return;
+    if (a === 'play') { SND.playing ? sndPause() : sndPlay(); }
+    else if (a === 'loop') { S.loop = !S.loop; b.classList.toggle('on', S.loop); sndSave(); if (SND.playing) { SND.off = sndPos(); sndStopNodes(); sndPlay(); } }
+    else if (a === 'ab') { setAB(!SND.ab); b.classList.toggle('on', !!SND.ab); }
+    else if (a === 'export') sndExport();
+    else if (a === 'fromLib') { const s = A.selected().map(fromAsset).filter(x => x && x.src.audio); if (s.length) sndLoad(s[0]); else A.toast('Select an audio file or a video with sound in the library first.', true); }
+    else if (a === 'fromAe') { const s = (await fromAe()).filter(x => x.src.audio); if (s.length) sndLoad(s[0]); else A.toast('The selected layer has no sound.', true); }
+    else if (a === 'file') { const p = await A.pickFiles('Audio or video file'); const x = p && p[0] ? fromPath(p[0]) : null; if (x) sndLoad(x); }
+    else if (a === 'key') { addKeyNow(); }
+    else if (a === 'rec') {
+      if (!SND.buf) return;
+      SND.rec = !SND.rec;
+      if (SND.rec) {
+        if (!S.animate) { S.animate = true; const c = $('#snAnim'); if (c) c.checked = true; }
+        SND.recLast = -1;
+        if (!SND.playing) sndPlay();
+        A.toast('Recording – drag the speaker on the plan while it plays. Click Record again to stop.');
+      }
+      sndUi();
+    }
+    else if (a === 'delkey') { if (SND.selKey >= 0) { S.keys.splice(SND.selKey, 1); SND.selKey = -1; afterKeys(); } }
+    else if (a === 'clearkeys') { S.keys = []; SND.selKey = -1; afterKeys(); }
+  }
+  function addKeyNow() {
+    const S = SS();
+    if (!S.animate) { S.animate = true; const c = $('#snAnim'); if (c) c.checked = true; }
+    const p = posAt(sndPos());
+    setKey(sndPos(), p);
+    afterKeys();
+  }
+  function afterKeys() { sndKeys(); sndMap(); changed('pos'); }
+  function sndRead() {
+    const el = $('#snRead');
+    if (!el) return;
+    const q = geo(stateAt(sndPos())), deg = Math.round(q.az * 180 / Math.PI), a = Math.abs(deg);
+    const fb = a < 88 ? 'front ' : a > 92 ? 'back ' : '', sd = a < 3 || a > 177 ? '' : deg > 0 ? 'right' : 'left';
+    const ed = Math.round(q.el * 180 / Math.PI), hz = Math.abs(ed) < 1 ? 'ear level' : Math.abs(ed) + '° ' + (ed > 0 ? 'above' : 'below');
+    el.innerHTML = '<span>Direction <b>' + a + '° ' + fb + sd + '</b></span><span>Height <b>' + hz + '</b></span><span>Distance <b>' + q.d.toFixed(1) + ' m</b></span><span>Level <b>' + F.db(q.db) + '</b></span>';
+  }
+
+  /* ---- waveform + keyframe row ---- */
+  function sndWave() {
+    const cv = $('#snCv');
+    if (!cv) return;
+    const W = cv.clientWidth, H = cv.clientHeight, dp = window.devicePixelRatio || 1;
+    if (!W) return;
+    cv.width = W * dp; cv.height = H * dp;
+    const g = cv.getContext('2d');
+    g.scale(dp, dp); g.clearRect(0, 0, W, H);
+    if (!SND.peaks) return;
+    g.fillStyle = getComputedStyle(document.body).getPropertyValue('--mut') || '#888';
+    const N = SND.peaks.length / 2, cy = H / 2, s = H * 0.44;
+    for (let x = 0; x < W; x++) { const i = Math.min(N - 1, Math.floor(x / W * N)), lo = SND.peaks[2 * i], hi = SND.peaks[2 * i + 1]; g.fillRect(x, cy - hi * s, 1, Math.max(1, (hi - lo) * s)); }
+  }
+  function sndKeys() {
+    const el = $('#snKeys'), S = SS();
+    if (!el) return;
+    const D = SND.buf ? SND.buf.duration : 1;
+    el.classList.toggle('dis', !S.animate);
+    el.innerHTML = S.keys.map((k, i) => '<i class="' + (i === SND.selKey ? 'on' : '') + '" data-ki="' + i + '" style="left:' + (k.t / D * 100) + '%" title="' + fmtT(k.t) + '"></i>').join('');
+    const kn = $('#snKn');
+    if (kn) kn.textContent = S.animate ? A.plural(S.keys.length, 'keyframe') : '';
+  }
+  function bindSndPointers() {
+    const wave = $('#snWave'), keys = $('#snKeys'), svg = $('#snMap'), hs = $('#snH');
+    wave.addEventListener('pointerdown', e => {
+      if (!SND.buf) return;
+      const r = wave.getBoundingClientRect();
+      const seekX = ev => sndSeek(Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * SND.buf.duration);
+      seekX(e);
+      const mv = ev => { if (!SND.playing) seekX(ev); };
+      const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+    });
+    keys.addEventListener('pointerdown', e => {
+      const k = e.target.closest('[data-ki]');
+      if (!k || !SND.buf) return;
+      e.preventDefault();
+      const S = SS(), i = +k.dataset.ki, key = S.keys[i], r = keys.getBoundingClientRect();
+      SND.selKey = i;
+      sndSeek(key.t);
+      let moved = false;
+      const mv = ev => {
+        moved = true;
+        key.t = Math.max(0, Math.min(SND.buf.duration, (ev.clientX - r.left) / r.width * SND.buf.duration));
+        S.keys.sort((a, b) => a.t - b.t);
+        SND.selKey = S.keys.indexOf(key);
+        sndKeys(); sndMap();
+      };
+      const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); if (moved) { sndSeek(key.t); changed('pos'); } sndKeys(); };
+      window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+    });
+    keys.addEventListener('contextmenu', e => {
+      const k = e.target.closest('[data-ki]');
+      if (!k) return;
+      e.preventDefault();
+      SS().keys.splice(+k.dataset.ki, 1); SND.selKey = -1; afterKeys();
+    });
+    // plan from above
+    const fromPt = ev => { const r = svg.getBoundingClientRect(); place((ev.clientX - r.left - SND.M.cx) / SND.M.sc, (SND.M.cy - (ev.clientY - r.top)) / SND.M.sc); };
+    svg.addEventListener('pointerdown', e => { SND.drag = 'map'; svg.setPointerCapture(e.pointerId); fromPt(e); });
+    svg.addEventListener('pointermove', e => { if (SND.drag === 'map') fromPt(e); });
+    const stop = () => { if (SND.drag) { SND.drag = null; changed('pos'); } };
+    svg.addEventListener('pointerup', stop); svg.addEventListener('pointercancel', stop);
+    svg.addEventListener('keydown', e => {
+      const st = e.shiftKey ? 0.5 : 0.1, m = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, st], ArrowDown: [0, -st] }[e.key];
+      if (m) { e.preventDefault(); const p = posAt(sndPos()); place(p.x + m[0], p.y + m[1]); }
+    });
+    const fromH = ev => { const r = hs.getBoundingClientRect(); setH((SND.HM.cy - (ev.clientY - r.top)) / SND.HM.sc); };
+    hs.addEventListener('pointerdown', e => { SND.drag = 'h'; hs.setPointerCapture(e.pointerId); fromH(e); });
+    hs.addEventListener('pointermove', e => { if (SND.drag === 'h') fromH(e); });
+    hs.addEventListener('pointerup', stop); hs.addEventListener('pointercancel', stop);
+    hs.addEventListener('keydown', e => { const st = e.shiftKey ? 0.5 : 0.1, m = { ArrowUp: st, ArrowDown: -st }[e.key]; if (m) { e.preventDefault(); setH(posAt(sndPos()).h + m); } });
+    if (!SND.ro) {
+      SND.ro = new ResizeObserver(() => { if (T.open && T.tab === 'sound') { sndWave(); sndMap(); sndH(); } });
+    }
+    SND.ro.disconnect();
+    [svg, hs, $('#snCv')].forEach(x => SND.ro.observe(x));
+  }
+  // a new position: static, or a keyframe at the playhead when animating
+  function moveTo(p) {
+    const S = SS();
+    S.x = p.x; S.y = p.y; S.h = p.h;
+    if (S.animate && !(SND.rec && SND.playing)) { setKey(sndPos(), p); sndKeys(); }
+    sndRead(); sndMap(); sndH();
+    if (SND.ch) SND.ch.apply(Object.assign({}, S, p), SND.playing ? 'live' : 'set');
+  }
+  function place(x, y) {
+    const S = SS(), R = S.range, d = Math.hypot(x, y);
+    if (d > R) { x *= R / d; y *= R / d; }
+    if (Math.hypot(x, y) < 0.2) { x = 0; y = 0.2; }
+    const q = R > 20 ? 10 : 20;
+    moveTo({ x: Math.round(x * q) / q, y: Math.round(y * q) / q, h: posAt(sndPos()).h });
+  }
+  function setH(h) {
+    const HR = hRange(), p = posAt(sndPos());
+    moveTo({ x: p.x, y: p.y, h: Math.round(Math.max(-HR, Math.min(HR, h)) * 20) / 20 });
+  }
+  const RINGS = { 5: [1, 2, 3, 5], 10: [1, 2, 5, 10], 25: [5, 10, 25], 50: [10, 25, 50], 100: [10, 25, 50, 100] };
+  function sndMap(tNow) {
+    const svg = $('#snMap');
+    if (!svg) return;
+    const S = SS(), W = svg.clientWidth, H = svg.clientHeight;
+    if (!W) return;
+    const RG = S.range, sc = (Math.min(W, H) / 2 - 22) / RG, cx = W / 2, cy = H / 2, X = m => cx + m * sc, Y = m => cy - m * sc;
+    SND.M = { cx, cy, sc };
+    let s = '';
+    const step = RG <= 10 ? 1 : RG <= 25 ? 5 : 10;
+    for (let i = -RG; i <= RG + 1e-6; i += step) s += '<line class="gr" x1="' + X(i) + '" y1="' + Y(-RG) + '" x2="' + X(i) + '" y2="' + Y(RG) + '"/><line class="gr" x1="' + X(-RG) + '" y1="' + Y(i) + '" x2="' + X(RG) + '" y2="' + Y(i) + '"/>';
+    for (const r of RINGS[RG] || [RG]) s += '<circle class="ring" cx="' + cx + '" cy="' + cy + '" r="' + r * sc + '"/>' + (r * sc > 34 ? '<text class="rl" x="' + (cx - r * sc * 0.707 - 4) + '" y="' + (cy + r * sc * 0.707 + 12) + '" text-anchor="end">' + r + ' m</text>' : '');
+    s += '<text class="ax" x="' + cx + '" y="14" text-anchor="middle">front</text><text class="ax" x="' + cx + '" y="' + (H - 5) + '" text-anchor="middle">back</text><text class="ax" x="6" y="' + (cy - 6) + '">left</text><text class="ax" x="' + (W - 6) + '" y="' + (cy - 6) + '" text-anchor="end">right</text>';
+    // the path of the animation
+    if (S.animate && S.keys.length > 1 && SND.buf) {
+      const pts = [], D = SND.buf.duration, K = S.keys, t0 = K[0].t, t1 = K[K.length - 1].t;
+      for (let i = 0; i <= 120; i++) { const p = posAt(t0 + (t1 - t0) * i / 120); pts.push(X(p.x).toFixed(1) + ',' + Y(p.y).toFixed(1)); }
+      s += '<polyline class="path" points="' + pts.join(' ') + '"/>';
+      K.forEach((k, i) => { s += '<rect class="kd' + (i === SND.selKey ? ' on' : '') + '" x="' + (X(k.x) - 3.5) + '" y="' + (Y(k.y) - 3.5) + '" width="7" height="7" transform="rotate(45 ' + X(k.x) + ' ' + Y(k.y) + ')"/>'; });
+      void D;
+    }
+    const p = posAt(tNow !== undefined ? tNow : sndPos());
+    const rx = X(p.x), ry = Y(p.y);
+    s += '<line class="ray" x1="' + cx + '" y1="' + cy + '" x2="' + rx + '" y2="' + ry + '"/>';
+    s += '<g transform="translate(' + cx + ' ' + cy + ')"><rect class="ear" x="-15" y="-4" width="4" height="8" rx="2"/><rect class="ear" x="11" y="-4" width="4" height="8" rx="2"/><path class="head" d="M0 -19 L6 -9 L-6 -9 Z"/><circle class="head" r="11"/></g>';
+    if (Math.abs(p.h) >= 0.05) s += '<text class="rl" x="' + rx + '" y="' + (ry - 26 < 20 ? ry + 30 : ry - 26) + '" text-anchor="middle">' + F.m(p.h) + '</text>';
+    s += '<g transform="translate(' + rx + ' ' + ry + ')"><circle class="pulse" r="14"/><circle class="pulse b" r="14"/><rect class="body" x="-16" y="-11" width="32" height="22" rx="5"/><circle class="grille" cx="-6" cy="0" r="6"/><line class="dial" x1="4" y1="-4" x2="12" y2="-4"/><line class="dial" x1="4" y1="0" x2="12" y2="0"/><line class="dial" x1="4" y1="4" x2="9" y2="4"/></g>';
+    svg.innerHTML = s;
+    if (tNow !== undefined) { sndRead(); sndH(tNow); }
+  }
+  function sndH(tNow) {
+    const hs = $('#snH');
+    if (!hs) return;
+    const W = hs.clientWidth, H = hs.clientHeight;
+    if (!W) return;
+    const HR = hRange(), sc = (H / 2 - 30) / HR, cy = H / 2, Y = m => cy - m * sc, hx = W * 0.3, rx = W * 0.66;
+    const p = posAt(tNow !== undefined ? tNow : sndPos()), ry = Y(p.h);
+    SND.HM = { cy, sc };
+    let s = '';
+    const st = HR <= 3 ? 1 : HR <= 10 ? 2 : 5;
+    for (let i = -HR; i <= HR + 1e-6; i += st) { const v = Math.round(i); s += '<line class="' + (v ? 'gr' : 'zero') + '" x1="0" y1="' + Y(v) + '" x2="' + W + '" y2="' + Y(v) + '"/>' + (v ? '<text class="rl" x="3" y="' + (Y(v) - 3) + '">' + (v > 0 ? '+' : '') + v + '</text>' : ''); }
+    s += '<text class="ax" x="' + (W / 2) + '" y="14" text-anchor="middle">up</text><text class="ax" x="' + (W / 2) + '" y="' + (H - 5) + '" text-anchor="middle">down</text>';
+    s += '<line class="ray" x1="' + hx + '" y1="' + cy + '" x2="' + rx + '" y2="' + ry + '"/><circle class="head" cx="' + hx + '" cy="' + cy + '" r="7"/>';
+    s += '<g transform="translate(' + rx + ' ' + ry + ')"><rect class="body" x="-11" y="-8" width="22" height="16" rx="4"/><circle class="grille" cx="-4" cy="0" r="4"/></g>';
+    hs.innerHTML = s;
+  }
+  function sndInput(e) {
+    const k = e.target.dataset && e.target.dataset.k;
+    if (!k || T.tab !== 'sound' || !e.target.closest('#tools')) return;
+    const S = SS();
+    S[k] = fromS(k, e.target.value);
+    if (P[k].g === 'r') { S.sp = ''; $$('#snSp button').forEach(b => b.classList.remove('on')); }
+    if (P[k].g === 'h') { S.rm = ''; $$('#snRm button').forEach(b => b.classList.remove('on')); }
+    $('#sno-' + k).textContent = F[P[k].f](S[k]);
+    if (P[k].g === 'p') { sndRead(); sndMap(); }
+    changed(k);
+  }
+
+  function onKey(e) {
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (e.key === 'Escape') { close(); return; }
+    if (tag === 'input' && e.target.type === 'text' || tag === 'textarea') return;
+    if (T.tab !== 'sound') return;
+    if (e.key === ' ' && tag !== 'button' && tag !== 'select') { e.preventDefault(); if (SND.buf) (SND.playing ? sndPause() : sndPlay()); }
+    else if ((e.key === 'k' || e.key === 'K') && SND.buf) addKeyNow();
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && SND.selKey >= 0 && tag !== 'select') { SS().keys.splice(SND.selKey, 1); SND.selKey = -1; afterKeys(); }
+  }
+
+  window.TFTools = {
+    init(api) {
+      A = api; L = api.L; Core = api.Core;
+      document.addEventListener('input', sndInput);
+    },
+    open, close, onDrop, onKey,
+    isOpen: () => T.open,
+    sourcesFromAssets: list => list.map(fromAsset).filter(Boolean),
+    // for tests
+    _T: T, _SND: SND, _posAt: posAt, _geo: geo, _render: () => sndRender()
+  };
+})();

@@ -1846,6 +1846,149 @@
       return v;
     }
     aiModel() { return String(this.settings.aiModel || AI_MODEL).trim(); }
+
+    /* ---------- Tools: upscale + depth maps with AMVerge's AI tools (python -m amverge … --ipc) ----------
+       The same Python AMVerge 2 uses for its Upscale/Depth tools, so models are shared (no second download). */
+    toolsPython() {
+      if (this.settings.toolsPython) return { python: this.settings.toolsPython, source: 'custom' };
+      const e = this.aiEnv();
+      return e ? { python: e.python, source: e.source } : null;
+    }
+    // { ok, python, source, amverge: version, upscale, depth, error }
+    async toolsCheck(force) {
+      const env = this.toolsPython();
+      if (!env) return { ok: false, error: 'nopython' };
+      const c = this._toolC;
+      if (!force && c && c.python === env.python && Date.now() - c.t < 120000) return c.v;
+      const code = 'import json,importlib.util as u\n' +
+        'f=lambda m: u.find_spec(m) is not None\n' +
+        'v=None\n' +
+        'try:\n import importlib.metadata as md; v=md.version("amverge")\nexcept Exception: pass\n' +
+        'print(json.dumps({"amverge": (v or "?") if f("amverge") else None, "torch": f("torch"), "cv2": f("cv2"), "spandrel": f("spandrel"), "torchvision": f("torchvision")}))';
+      const r = await run(env.python, ['-c', code], 60000);
+      let j = null;
+      try { j = JSON.parse(String(r.out).trim().split(/\r?\n/).pop()); } catch (e) { /* ignore */ }
+      const v = j ? {
+        ok: !!(j.amverge && j.torch && j.cv2), python: env.python, source: env.source, amverge: j.amverge,
+        upscale: !!(j.amverge && j.torch && j.cv2 && j.spandrel), depth: !!(j.amverge && j.torch && j.cv2 && j.torchvision)
+      } : { ok: false, python: env.python, source: env.source, error: lastLine(r.err) || 'Python did not start' };
+      this._toolC = { python: env.python, t: Date.now(), v };
+      return v;
+    }
+    // pip install amverge's upscale + depth parts into that Python (when AMVerge 2 isn't there)
+    toolsInstall(onLine) {
+      const env = this.toolsPython();
+      if (!env) return Promise.reject(new Error('No Python set'));
+      return new Promise((resolve, reject) => {
+        const p = cp.spawn(env.python, ['-m', 'pip', 'install', '--upgrade', 'amverge[upscale,depth]'], { windowsHide: true, env: Object.assign({}, process.env, { PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' }) });
+        let tail = '';
+        const on = d => { String(d).split(/\r?\n/).forEach(l => { if (l.trim()) { tail = (tail + '\n' + l).slice(-2000); if (onLine) onLine(l); } }); };
+        p.stdout.on('data', on); p.stderr.on('data', on);
+        p.on('error', e => reject(e));
+        p.on('close', code => { this._toolC = null; if (code === 0) resolve(); else reject(new Error(lastLine(tail))); });
+      });
+    }
+    // where a tool's result goes: subfolder next to the file ('sub'), next to it ('next') or a chosen folder ('custom')
+    async toolTarget(src, kind, opt) {
+      const sub = { upscale: 'Upscaled', depth: 'Depth maps', sound: 'Spatial audio' }[kind] || 'Tools';
+      const dir = opt.where === 'custom' && opt.dir ? opt.dir : opt.where === 'next' ? path.dirname(src.path) : path.join(path.dirname(src.path), sub);
+      await fsp.mkdir(dir, { recursive: true });
+      let base = src.name || stem(path.basename(src.path));
+      if (src.type === 'sequence') base = base.replace(/[_.\- ]+$/, '') || 'sequence';
+      const ext = kind === 'sound' ? '.wav' : src.type === 'image' ? '.png' : '.mp4';
+      return uniquePath(dir, safeName(base + (opt.suffix || '')) + ext);
+    }
+    // images and image sequences become a lossless video first (the AMVerge tools read videos)
+    async toolInput(src, tmpDir) {
+      if (src.type === 'video') return { input: src.path, tmp: null };
+      if (!this.ff) throw new Error('ffmpeg is needed for pictures and image sequences');
+      await fsp.mkdir(tmpDir, { recursive: true });
+      const out = path.join(tmpDir, 'in-' + Date.now().toString(36) + '.mkv');
+      let inp, ext;
+      if (src.type === 'sequence') {
+        ext = String(src.seq.ext || '').toLowerCase();
+        inp = ['-f', 'image2', '-framerate', String(src.fps || 24), '-start_number', String(src.seq.start)].concat(trc(ext), ['-i', src.seq.pattern]);
+      } else {
+        ext = path.extname(src.path).slice(1).toLowerCase();
+        inp = trc(ext).concat(['-i', src.path, '-frames:v', '1']);
+      }
+      const lf = lin(ext);
+      const args = PRE.concat(inp, lf ? ['-vf', lf.replace(/,$/, '')] : [], ['-an', '-c:v', 'ffv1', '-pix_fmt', 'bgr0', out]);
+      const r = await run(this.ff.path, args, 30 * 60000);
+      if (r.code !== 0 || !exists(out)) throw new Error('Could not prepare the input: ' + lastLine(r.err));
+      return { input: out, tmp: out };
+    }
+    // one run of the AMVerge CLI. onEv({ pct, msg } | { preview }) – returns { promise, cancel }
+    toolRun(kind, input, output, args, onEv) {
+      let child = null, cancelled = false;
+      const promise = (async () => {
+        const env = this.toolsPython();
+        if (!env) throw new Error('No Python for the tools');
+        const cmd = kind === 'depth' ? 'depth-map' : 'upscale';
+        const e = Object.assign({}, process.env, { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' });
+        if (this.ff) { const k = Object.keys(e).find(x => x.toUpperCase() === 'PATH') || 'PATH'; e[k] = path.dirname(this.ff.path) + path.delimiter + (e[k] || ''); }
+        await fsp.mkdir(path.dirname(output), { recursive: true });
+        const tmpOut = output + '.part.mp4';
+        try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ }
+        return new Promise((resolve, reject) => {
+          child = cp.spawn(env.python, ['-m', 'amverge', cmd, input, '--output', tmpOut, '--ipc'].concat(args || []), { windowsHide: true, env: e });
+          let buf = '', tail = '';
+          const line = l => {
+            if (!l.trim()) return;
+            let m = /^PROGRESS\|(\d+)\|(.*)$/.exec(l);
+            if (m) { if (onEv) onEv({ pct: +m[1], msg: m[2] }); if (/^Error:/.test(m[2])) tail += '\n' + m[2]; return; }
+            m = /^PREVIEW_FRAME\|[^|]*\|(.*)\|\d+\s*$/.exec(l);
+            if (m) { if (onEv) onEv({ preview: m[1] }); return; }
+            tail = (tail + '\n' + l).slice(-3000);
+          };
+          const feed = d => { buf += d; let i; while ((i = buf.search(/\r?\n/)) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1).replace(/^\n/, ''); } };
+          child.stderr.on('data', feed);
+          child.stdout.on('data', d => { tail = (tail + String(d)).slice(-3000); });
+          child.on('error', err => reject(err));
+          child.on('close', code => {
+            if (buf) line(buf);
+            if (cancelled) { try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ } reject(Object.assign(new Error('Stopped'), { stopped: true })); return; }
+            if (code === 0 && exists(tmpOut)) {
+              try { fs.renameSync(tmpOut, output); } catch (x) { reject(x); return; }
+              resolve(output);
+              return;
+            }
+            try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ }
+            const msg = String(tail).split(/\r?\n/).map(x => x.trim()).filter(x => x && !/^\s*(Traceback|File ")/.test(x)).pop() || ('exit code ' + code);
+            reject(new Error(msg.replace(/^Error:\s*/, '').slice(0, 300)));
+          });
+        });
+      })();
+      const cancel = () => {
+        cancelled = true;
+        if (!child || !child.pid) return;
+        if (IS_WIN) { try { cp.spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {}); } catch (x) { /* ignore */ } }
+        else { try { child.kill('SIGTERM'); } catch (x) { /* ignore */ } }
+      };
+      return { promise, cancel };
+    }
+    // a picture comes back from the video the tool made
+    async toolFrame(video, png) {
+      const r = await run(this.ff.path, PRE.concat(['-i', video, '-frames:v', '1', png]), 120000);
+      if (r.code !== 0 || !exists(png)) throw new Error('Could not save the picture: ' + lastLine(r.err));
+      try { fs.unlinkSync(video); } catch (e) { /* ignore */ }
+      return png;
+    }
+    // sound of a clip as WAV for "Sound in space" (the panel's audio engine reads WAV)
+    async toolWav(src, tmpDir) {
+      const ext = path.extname(src).slice(1).toLowerCase();
+      if (ext === 'wav') return { path: src, tmp: null };
+      if (!this.ff) throw new Error('ffmpeg is needed to read this file');
+      await fsp.mkdir(tmpDir, { recursive: true });
+      const out = path.join(tmpDir, 'snd-' + Date.now().toString(36) + '.wav');
+      const r = await run(this.ff.path, PRE.concat(['-i', src, '-vn', '-c:a', 'pcm_s24le', out]), 10 * 60000);
+      if (r.code !== 0 || !exists(out)) throw new Error(/does not contain any stream|matches no streams/i.test(r.err) ? 'This file has no sound' : 'Could not read the sound: ' + lastLine(r.err));
+      return { path: out, tmp: out };
+    }
+    toolsTmp() { return path.join(os.tmpdir(), 'tfrog-library-tools'); }
+    writeFileSync(p, buf) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, Buffer.from(buf)); }
+    readFileBuf(p) { const b = fs.readFileSync(p); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
+    removeFile(p) { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } }
     _aiTouch() {
       clearTimeout(this._aiIdle);
       const min = parseInt(this.settings.aiIdleMinutes, 10);

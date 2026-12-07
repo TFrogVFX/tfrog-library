@@ -1,6 +1,6 @@
 {
-  "version": "1.8.0",
-  "notes": "Ctrl = one after another on the timeline, AI: similar scenes + search by picture, filter buttons (Unused + your own), AE badge for what is in the project, ratings/labels/tags/collections",
+  "version": "1.9.0",
+  "notes": "Fixed Ctrl 'one after another' (old AE script after updates), order numbers on selected cards, folders inside folders in the left bar, Tools: Upscale + Depth map (AMVerge AI) and Sound in space (animated)",
   "files": [
     {
       "path": ".debug",
@@ -9,12 +9,12 @@
     },
     {
       "path": "index.html",
-      "sha256": "734973241f8167e687a9dd044d31350503e4f7be98a34a906a31106aa7f096fe",
-      "size": 3820
+      "sha256": "5578e5819b9aa8064b1b7a9268d47d58df118a34a3a53da46a7eed68cc107a45",
+      "size": 4171
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "d2f7e4f3afe4d344e7cba1f3aa7bf634b2ae09a59e7e29885aefd9f4ea99c642",
+      "sha256": "ac2846bfa94921ca84adee760681571968242c91aef243f6d691f642a2116327",
       "size": 1849
     },
     {
@@ -24,8 +24,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "cf4ba7651d3372230d4f51abdfc54e0c48e1e70ba0567f282d1b5455bab0e772",
-      "size": 30040
+      "sha256": "5008270cf2e9a9f750c1ebacc8d71e9139baa4e83c52b389facb16e164cb50de",
+      "size": 40438
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -59,8 +59,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "dc4929beb6db78ab27688e04a95cfa52521a68e4c266a968e42a522eeda8c0d4",
-      "size": 166779
+      "sha256": "aa14375d350631f8d7ee78faac6e69124a30affa9a30ffc091b360194e36b917",
+      "size": 173434
     },
     {
       "path": "js/cep.js",
@@ -69,13 +69,18 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "3ca9b32ce4f40d2a495a1c14eec3d3b075193753761dddc1e790eb62f3aa7ac6",
-      "size": 108693
+      "sha256": "b3546936bb6445eb7a8d861cd5c157e62a1beacdb194e1031b541c58b067a21a",
+      "size": 117978
+    },
+    {
+      "path": "js/tools.js",
+      "sha256": "9647fc89f2dfafd2185fc356ec81b392f9fe0747aa6a568e2f0095d949adb998",
+      "size": 67479
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "c3b7e797e5d322d036fd8f4cdabe9936dfd55768564283352ed0ed500a6328b8",
-      "size": 19271
+      "sha256": "9d0acc7886bae7d5ba5d4d016a943c8292a49bc024f52522a1ca3b67f10422e6",
+      "size": 27794
     }
   ]
 }
