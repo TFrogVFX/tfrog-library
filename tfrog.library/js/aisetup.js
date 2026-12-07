@@ -18,7 +18,8 @@
     ['depth:vitl', 'Depth map – Large (best)', '1.3 GB', false],
     ['upscale:fallin_soft', 'Upscale – Fallin Soft', '6 MB', true],
     ['upscale:fallin_strong', 'Upscale – Fallin Strong', '6 MB', true],
-    ['upscale:shufflecugan', 'Upscale – ShuffleCUGAN', '6 MB', true]
+    ['upscale:shufflecugan', 'Upscale – ShuffleCUGAN', '6 MB', true],
+    ['vfi:gmfss', 'Slow motion – GMFSS Fortuna + RIFE 4.6', '100 MB', true]
   ];
   const STEPS = [['gpu', 'Graphics card'], ['uv', 'Installer (uv)'], ['python', 'Python 3.12'], ['torch', 'PyTorch for the graphics card (≈ 2.5 GB)'], ['packs', 'AI parts: search, upscale, depth map, scene cut'], ['ffprobe', 'ffprobe']];
 
@@ -32,7 +33,7 @@
     const amv = env && env.source === 'amverge';
     const root = own ? own.root : L.aiRoot();
     const body =
-      '<p>Installs everything the AI features need into <b>one folder</b> – Python, PyTorch for your graphics card and the AI parts for <b>AI search, Upscale, Depth map and Scene cut</b>. Independent of AMVerge and of any other Python on the PC. Nothing is changed outside that folder.</p>' +
+      '<p>Installs everything the AI features need into <b>one folder</b> – Python, PyTorch for your graphics card and the AI parts for <b>AI search, Upscale, Depth map, Scene cut and Slow motion</b>. Independent of AMVerge and of any other Python on the PC. Nothing is changed outside that folder.</p>' +
       (amv ? '<p class="hint">AMVerge 2 is installed – the panel can already use its AI. Install this only to be independent of AMVerge (it is used instead of AMVerge’s afterwards).</p>' : '') +
       (own ? '<p class="hint ok">Already installed in this folder – running it again repairs it and adds the models you tick.</p>' : '') +
       '<div class="fr"><label>Graphics card</label><span id="aiGpu" class="hint">checking …</span></div>' +
@@ -46,7 +47,7 @@
     }], md => {
       md.querySelector('.dlg').classList.add('wide');
       const total = () => {
-        const sz = { siglip: 4.5, 'depth:vits': 0.1, 'depth:vitb': 0.39, 'depth:vitl': 1.34 };
+        const sz = { siglip: 4.5, 'depth:vits': 0.1, 'depth:vitb': 0.39, 'depth:vitl': 1.34, 'vfi:gmfss': 0.11 };
         let t = 3.3; // python + torch + packages
         $$('[data-m]', md).forEach(x => { if (x.checked) t += sz[x.dataset.m] || 0.006; });
         $('#aiTotal', md).textContent = t.toFixed(1) + ' GB';

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.16.0
+- **Slow motion** (Tools, AI): frame interpolation made for anime – 2×/4×/8× slow motion or smoother motion at a higher frame rate (24 → 60 …). *Best for anime – GMFSS Fortuna* or *Fast – RIFE 4.6*, one download the first time (≈ 100 MB, from the MIT-licensed vsgmfss_fortuna package – only its network code and weights).
+  - Anime on twos/threes: repeated drawings are found and only the real changes are interpolated, with the right in-between times; holds stay still. Never across a scene cut (TransNetV2 + picture comparison).
+  - In / Out in the preview (keys `I` / `O`, or type the times) – layers from AE bring the part seen in the comp. **Test 2 s** first, plays as slow as AE will.
+  - ProRes 422 HQ or H.264. In After Effects: *Replace the layer* with Time Stretch – it starts on the same frame and runs on as slow motion – or *Add above the layer* (same label).
+- **Scene packs:** right-click clips, a folder or one of My folders › *Create scene pack …* – one `.scenepack` file with the clips, their tags, ratings, labels, audio track names, thumbnails and (optionally) the AI search index; *Smaller* turns the videos into H.264 while packing. Drop a pack on the panel (or *Import scene pack …*): preview, then it is unpacked into a folder you pick – thumbnails and AI search ready right away. A short note about the material goes into every pack.
+- **Left bar:** *+ New folder (only in Library)* and *+ Add library folder* sit right under *Recently used* – what they make is still listed below with the other folders.
+- **Color correct:** the *this frame only* entry is gone – it always measures 10 frames over the visible part of the layer.
+
 ## 1.15.2
 - **Label colors changed in AE › Preferences › Labels now really arrive** – AE stores them as raw bytes, which weren't read right (Library fell back to AE's default colors). They are also read again whenever you click back into the panel, so a change shows up right away.
 - The **Dark + lime** look is gone – the panel always takes After Effects' own colors and font.

@@ -9,6 +9,9 @@ Hugging Face cache (HF_HOME) - the same places AMVerge uses, so nothing is downl
   python library_models.py download <id> [--force]
   python library_models.py delete <id>
   python library_models.py check
+
+Slow motion (vfi:gmfss): GMFSS Fortuna + RIFE 4.6 from the vsgmfss_fortuna wheel on PyPI (MIT) - only its
+network code and weights are unpacked into TFROG_VFI_DIR, nothing is installed (it is a VapourSynth plugin).
 """
 import hashlib
 import importlib.util
@@ -226,8 +229,111 @@ def upscale_entries():
     return out
 
 
+# ---------- slow motion: GMFSS Fortuna + RIFE 4.6 ----------
+VFI = {
+    "pkg": "vsgmfss_fortuna",
+    "version": "1.0.0",
+    "url": "https://files.pythonhosted.org/packages/b3/85/e358dc27ea7167df25cbfc79a2d98b6ce3aaaf31b107ee83374125521b40/vsgmfss_fortuna-1.0.0-py3-none-any.whl",
+    "json": "https://pypi.org/pypi/vsgmfss-fortuna/1.0.0/json",
+    "sha256": "b46909bc313bf569e106c791abf040bcdd8c1a9d5127b334caf3dd6ed9e86237",
+    "size": 102596686,
+    "need": ["GMFSS.py", "IFNet_HDv3.py", "gmflow/gmflow.py", "models/rife.pkl", "models/flownet.pkl", "models/feat_union.pkl",
+             "models/metric_union.pkl", "models/fusionnet_union.pkl"],
+}
+
+
+def vfi_dir():
+    d = os.environ.get("TFROG_VFI_DIR")
+    if d:
+        return d
+    base = cfg_dir() or os.path.join(os.path.expanduser("~"), ".cache", "library-for-after-effects")
+    return os.path.join(base, "vfi")
+
+
+def vfi_entry():
+    d = os.path.join(vfi_dir(), VFI["pkg"])
+    e = {"id": "vfi:gmfss", "group": "Slow motion", "name": "GMFSS Fortuna + RIFE 4.6", "size": VFI["size"],
+         "note": "anime frame interpolation · vsgmfss_fortuna %s (MIT)" % VFI["version"], "path": d, "installed": False}
+    if all(os.path.isfile(os.path.join(d, f)) for f in VFI["need"]):
+        e["installed"] = True
+        e["disk"] = dir_size(d)
+    if not has("torch"):
+        e["missing"] = "torch"
+    return e
+
+
+def _open_url(url):
+    """the system's certificates first (Windows: its certificate store), else certifi's"""
+    import ssl
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "Library-for-After-Effects"})
+    try:
+        return urllib.request.urlopen(req, timeout=60, context=ssl.create_default_context())
+    except Exception as ex:  # noqa: BLE001
+        if "CERTIFICATE" not in str(ex).upper():
+            raise
+        import certifi
+        return urllib.request.urlopen(req, timeout=60, context=ssl.create_default_context(cafile=certifi.where()))
+
+
+def download_vfi(force):
+    import zipfile
+    root = vfi_dir()
+    os.makedirs(root, exist_ok=True)
+    dst = os.path.join(root, VFI["pkg"])
+    if force and os.path.isdir(dst):
+        shutil.rmtree(dst, ignore_errors=True)
+    whl = os.path.join(root, "download.whl.part")
+    url = VFI["url"]
+    try:
+        _open_url(url).close()
+    except Exception:  # noqa: BLE001 - the file moved: ask PyPI where it is now (same checksum)
+        with _open_url(VFI["json"]) as r:
+            j = json.loads(r.read().decode("utf-8"))
+        url = next(u["url"] for u in j["urls"] if u["digests"]["sha256"] == VFI["sha256"])
+    h = hashlib.sha256()
+    got = 0
+    last = 0
+    with _open_url(url) as r, open(whl, "wb") as f:
+        total = int(r.headers.get("Content-Length") or VFI["size"])
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            f.write(b)
+            h.update(b)
+            got += len(b)
+            if time.time() - last > 0.3:
+                last = time.time()
+                emit(got * 95.0 / max(1, total), "Downloading the slow motion models … %d / %d MB" % (got >> 20, total >> 20))
+    if h.hexdigest() != VFI["sha256"]:
+        os.remove(whl)
+        raise RuntimeError("the download is damaged (checksum) - try again")
+    emit(96, "Unpacking …")
+    tmp = dst + ".part"
+    shutil.rmtree(tmp, ignore_errors=True)
+    with zipfile.ZipFile(whl) as z:
+        for n in z.namelist():
+            lic = n.endswith("/licenses/LICENSE")
+            if not (n.startswith(VFI["pkg"] + "/") or lic) or n.endswith("/") or ".." in n:
+                continue
+            rel = "LICENSE" if lic else n[len(VFI["pkg"]) + 1:]
+            if rel == "__init__.py" or rel == "softsplat.py":
+                continue  # the VapourSynth / CuPy parts are not used
+            p = os.path.join(tmp, *rel.split("/"))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with z.open(n) as fi, open(p, "wb") as fo:
+                shutil.copyfileobj(fi, fo)
+    with open(os.path.join(tmp, "library.json"), "w", encoding="utf-8") as f:
+        json.dump({"package": VFI["pkg"], "version": VFI["version"], "sha256": VFI["sha256"], "source": url}, f)
+    shutil.rmtree(dst, ignore_errors=True)
+    os.replace(tmp, dst)
+    os.remove(whl)
+    emit(100, "Slow motion models ready")
+
+
 def all_models():
-    return [siglip_entry(), transnet_entry()] + depth_entries() + upscale_entries()
+    return [siglip_entry(), transnet_entry()] + depth_entries() + upscale_entries() + [vfi_entry()]
 
 
 def public(e):
@@ -307,6 +413,8 @@ def download(mid, force):
     if mid == "transnet":
         emit(100, "TransNetV2 comes with its package")
         return
+    if mid == "vfi:gmfss":
+        return download_vfi(force)
     if e.get("_pairs") and not force and not e.get("installed"):
         return copy_from(e["_pairs"], e["name"])
     cb = lambda p, m: emit(p, m)  # noqa: E731
@@ -341,6 +449,10 @@ def delete(mid):
     if mid == "transnet":
         raise RuntimeError("TransNetV2 is part of its package - it goes with the AI environment")
     p = e.get("path")
+    if mid == "vfi:gmfss":
+        if p and os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+        return
     if mid == "siglip":
         if p and os.path.isdir(p):
             shutil.rmtree(p, ignore_errors=True)

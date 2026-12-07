@@ -322,7 +322,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.15.2";
+var TFLIB_HOST_VERSION = "1.16.0";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -651,6 +651,8 @@ function tfLib_toolSources() {
                 try { if (!src.file) continue; } catch (e2) { continue; }
                 o = _tfSrcInfo(src, { comp: comp.id, layer: L.index, layerName: L.name });
                 try { o.lid = L.id; } catch (e3) {}
+                // the part of the file the layer shows (slow motion renders only that part)
+                try { o.lin = L.inPoint; o.lout = L.outPoint; o.lst = L.startTime; o.lsx = L.stretch; o.remap = !!L.timeRemapEnabled; o.cfps = comp.frameRate; } catch (e6) {}
                 out.push(o);
             }
         }
@@ -813,6 +815,92 @@ function tfLib_toolResult(json) {
                 }
                 if (p.kind === 'upscale' && !nl.parent) _tfCenter(nl, comp, it);
                 r.added++;
+            } catch (e7) { r.msgs.push(String(x.name || "") + ": " + e7.toString()); }
+        }
+    } catch (e) {
+        r.ok = false;
+        r.error = e.toString();
+    }
+    app.endUndoGroup();
+    return _tfJSON(r);
+}
+
+/* ---------- Slow motion: the interpolated clip into the comp ----------
+   { mode: replace|add|import, items: [{ path, name, src, segs, k: stretch factor (4 = 4x slow motion, 1 = smoother only),
+     a: second of the original where the file starts, dur: its length in seconds, fps }] }
+   Replace / add: the clip starts where the layer starts and shows the same frame there - with slow motion it
+   then runs k times longer (Time Stretch k x 100 %). */
+function _tfSlowTiming(L, x) {
+    var st = L.stretch, s0 = L.startTime, I = L.inPoint, O = L.outPoint, srcI, srcO, from, to, ns, cFrom, a = x.a || 0, b = (x.a || 0) + (x.dur || 0);
+    if (!st || st < 0) return null;
+    srcI = (I - s0) * 100 / st;
+    srcO = (O - s0) * 100 / st;
+    from = Math.max(srcI, a);
+    to = Math.min(srcO, b);
+    if (to <= from) { from = a; to = b; }
+    ns = st * (x.k || 1);
+    cFrom = I + (from - srcI) * st / 100;
+    return { stretch: ns, start: cFrom - (from - a) * ns / 100, inP: cFrom, outP: cFrom + (to - from) * ns / 100 };
+}
+function _tfSlowApply(nl, tm) {
+    if (!tm) return;
+    nl.stretch = tm.stretch;
+    nl.startTime = tm.start;
+    // out before in when the layer moves right (an in point after the out point is refused)
+    if (tm.inP >= nl.outPoint) { nl.outPoint = tm.outP; nl.inPoint = tm.inP; }
+    else { nl.inPoint = tm.inP; nl.outPoint = tm.outP; }
+}
+function tfLib_slowmoResult(json) {
+    var p, r = { ok: true, imported: 0, added: 0, replaced: 0, msgs: [] }, map, i, x, f, it, io, srcItem, L, comp, nl, tm;
+    try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
+    app.beginUndoGroup("Library: Slow motion");
+    try {
+        map = _tfFootageMap();
+        for (i = 0; i < p.items.length; i++) {
+            x = p.items[i];
+            try {
+                f = new File(x.path);
+                if (!f.exists) throw new Error("File not found: " + x.path);
+                srcItem = x.src && x.src.item ? _tfItemById(x.src.item) : null;
+                L = x.src ? _tfFindLayer(x.src) : null;
+                if (map[_tfNorm(x.path)]) it = map[_tfNorm(x.path)][0];
+                else {
+                    io = new ImportOptions(f);
+                    it = app.project.importFile(io);
+                    r.imported++;
+                    try {
+                        if (srcItem) it.parentFolder = srcItem.parentFolder;
+                        else if (x.segs) it.parentFolder = _tfTargetFolder({}, '', x.segs);
+                    } catch (e1) {}
+                }
+                if (p.mode === 'import') continue;
+                if (L && (p.mode === 'replace' || p.mode === 'add')) {
+                    comp = L.containingComp;
+                    tm = L.timeRemapEnabled ? null : _tfSlowTiming(L, x);
+                    if (p.mode === 'replace') {
+                        L.replaceSource(it, false);
+                        nl = L;
+                        r.replaced++;
+                    } else {
+                        nl = comp.layers.add(it);
+                        nl.moveBefore(L);
+                        _tfMatchLayer(nl, L, 1);
+                        try { nl.label = L.label; } catch (e2) {}
+                        r.added++;
+                    }
+                    if (tm) _tfSlowApply(nl, tm);
+                    else r.msgs.push(L.name + ": Time Remap is on (or the layer runs backwards) - the timing is left as it is");
+                    // slowed-down sound is no use - the clip itself has none in slow motion
+                    if ((x.k || 1) !== 1) { try { nl.audioEnabled = false; } catch (e3) {} }
+                } else {
+                    comp = _tfActiveComp();
+                    if (!comp) { r.msgs.push("No active composition - imported only."); continue; }
+                    nl = comp.layers.add(it);
+                    if ((x.k || 1) !== 1) { try { nl.stretch = 100 * x.k; } catch (e4) {} }
+                    try { nl.startTime = comp.time; } catch (e5) {}
+                    r.added++;
+                }
+                if ((x.k || 1) === 1 && x.fps && comp && comp.frameRate < x.fps - 0.5) r.cfps = comp.frameRate;
             } catch (e7) { r.msgs.push(String(x.name || "") + ": " + e7.toString()); }
         }
     } catch (e) {

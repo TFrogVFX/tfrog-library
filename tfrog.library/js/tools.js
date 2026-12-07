@@ -1,4 +1,5 @@
-/*  Library (tfrog) — tools.js: Upscale and Depth map (AMVerge's AI tools) and Sound in space.
+/*  Library (tfrog) — tools.js: Upscale and Depth map (AMVerge's AI tools), Scene cut, Slow motion (AI frame
+    interpolation for anime) and Sound in space.
     Opened from the header (Tools) or by right-clicking assets. Sources: library assets, files dropped
     from Explorer, or the selected layers of the active comp in After Effects. */
 (function () {
@@ -24,14 +25,25 @@
   const AE_DO = {
     upscale: [['replace', 'Replace the layer (layers from AE)'], ['add', 'Add to the comp'], ['import', 'Import into the project'], ['none', 'Nothing']],
     depth: [['add', 'Add above the layer'], ['import', 'Import into the project'], ['none', 'Nothing']],
-    sound: [['add', 'Add to the comp (original muted)'], ['import', 'Import into the project'], ['none', 'Nothing']]
+    sound: [['add', 'Add to the comp (original muted)'], ['import', 'Import into the project'], ['none', 'Nothing']],
+    slowmo: [['replace', 'Replace the layer (layers from AE)'], ['add', 'Add above the layer'], ['import', 'Import into the project'], ['none', 'Nothing']]
   };
   const ICON = {
     up: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6V2h4M14 10v4h-4M2 2l5 5M14 14l-5-5"/></svg>',
     depth: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 14.2 5 8 8.2 1.8 5z"/><path d="M1.8 8 8 11.2 14.2 8M1.8 11 8 14.2 14.2 11"/></svg>',
     snd: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="1.6"/><path d="M5.2 5.2a4 4 0 0 0 0 5.6M10.8 5.2a4 4 0 0 1 0 5.6M3.1 3.1a7 7 0 0 0 0 9.8M12.9 3.1a7 7 0 0 1 0 9.8"/></svg>',
-    cut: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.5 10.6 12 2M10.5 10.6 4 2"/></svg>'
+    cut: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.5 10.6 12 2M10.5 10.6 4 2"/></svg>',
+    slow: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="11.5" cy="8" r="3"/><circle cx="6" cy="8" r="2.2" opacity=".6"/><circle cx="2.2" cy="8" r="1.4" opacity=".35"/></svg>'
   };
+  // slow motion (AI frame interpolation for anime)
+  const SM_MODEL = [['gmfss', 'Best for anime – GMFSS Fortuna'], ['rife', 'Fast – RIFE 4.6']];
+  const SM_MODE = [['slow', 'Slow motion'], ['fps', 'Smoother – more frames per second']];
+  const SM_FACTOR = [['2', '2× slower'], ['4', '4× slower'], ['8', '8× slower']];
+  const SM_FPS = [['30', '30 fps'], ['48', '48 fps'], ['50', '50 fps'], ['60', '60 fps'], ['120', '120 fps']];
+  const SM_DUP = [['3', 'Skip them (anime)'], ['6', 'Skip them – grainy video'], ['0', 'Off – every frame is new']];
+  const SM_CODEC = [['prores', 'ProRes 422 HQ (.mov)'], ['h264', 'H.264 (.mp4)']];
+  const SM_SCALE = [['1', 'Full'], ['0.5', 'Lower – 4K or little GPU memory']];
+  const SM_TEST = 2;  // seconds the test renders
   // scene cut
   const SC_METHOD = [['ai', 'AI – TransNetV2 (like AMVerge)'], ['ffmpeg', 'Simple – no AI (ffmpeg)']];
   const SC_TH = [['0.3', 'More cuts'], ['0.5', 'Normal'], ['0.7', 'Fewer cuts']];
@@ -43,7 +55,7 @@
   const SC_AE = [['none', 'Nothing'], ['import', 'Import into the project'], ['place', 'Put them where the scenes are']];
   const SC_STEP = { detect: 'Finding cuts', cut: 'Cutting clips', ae: 'Into After Effects' };
 
-  const T = { open: false, tab: 'upscale', items: { upscale: [], depth: [], scenes: [] }, sel: { upscale: null, depth: null, scenes: null }, run: null, check: null, nid: 1 };
+  const T = { open: false, tab: 'upscale', items: { upscale: [], depth: [], scenes: [], slowmo: [] }, sel: { upscale: null, depth: null, scenes: null, slowmo: null }, run: null, check: null, nid: 1 };
 
   function O() {
     const s = L.settings;
@@ -51,11 +63,12 @@
       up: { model: 'fallin_soft', scale: '2', preset: 'high', fit: '' },
       depth: { model: 'vits', look: 'gray', cmap: 'inferno', size: '518' },
       sc: { method: 'ai', th: '0.5', min: '0.25', one: 'del', out: 'clips', cut: 'exact', where: 'sub', dir: '', flat: 'sub', ae: 'none' },
-      where: 'sub', dir: '', ae: { upscale: 'replace', depth: 'add', sound: 'add' }
+      sm: { model: 'gmfss', mode: 'slow', factor: '4', fps: '60', dup: '3', codec: 'prores', scale: '1' },
+      where: 'sub', dir: '', ae: { upscale: 'replace', depth: 'add', sound: 'add', slowmo: 'replace' }
     };
     const o = s.tools && typeof s.tools === 'object' ? s.tools : (s.tools = {});
     // filled up in place: the objects stay the same, so a reference kept across an await still works
-    ['up', 'depth', 'sc', 'ae'].forEach(k => {
+    ['up', 'depth', 'sc', 'sm', 'ae'].forEach(k => {
       if (!o[k] || typeof o[k] !== 'object') o[k] = {};
       Object.keys(d[k]).forEach(x => { if (o[k][x] === undefined) o[k][x] = d[k][x]; });
     });
@@ -102,6 +115,7 @@
       '<button data-tab="upscale">' + ICON.up + 'Upscale</button>' +
       '<button data-tab="depth">' + ICON.depth + 'Depth map</button>' +
       '<button data-tab="scenes">' + ICON.cut + 'Scene cut</button>' +
+      '<button data-tab="slowmo">' + ICON.slow + 'Slow motion</button>' +
       '<button data-tab="sound">' + ICON.snd + 'Sound in space</button></div>' +
       '<button class="ib tl-x" data-tip="Close (Esc)">✕</button></div><div class="tl-body" id="tlBody"></div>';
     document.body.appendChild(el);
@@ -120,6 +134,7 @@
   }
   function close() {
     if (SND.playing) sndPause();
+    smVideoOff();
     T.open = false;
     const el = $('#tools');
     if (el) el.classList.remove('on');
@@ -128,6 +143,7 @@
     $$('#tools .tl-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === T.tab));
     if (T.tab === 'sound') { renderSound(); return; }
     if (SND.playing) sndPause();
+    if (T.tab !== 'slowmo') smVideoOff();
     renderAi();
   }
 
@@ -144,13 +160,15 @@
     const op = t.closest('[data-open]');
     if (op) { const it = findItem(+op.closest('.tl-it').dataset.id); if (it && it.out) L.reveal(it.out); return; }
     const row = t.closest('.tl-it');
-    if (row) { T.sel[T.tab] = +row.dataset.id; drawItems(); drawPreview(); }
+    if (row) { if (T.sel[T.tab] !== +row.dataset.id) { T.sel[T.tab] = +row.dataset.id; drawItems(); drawPreview(); } }
   }
   function onChange(e) {
     if (T.tab === 'sound') { sndChange(e); return; }
     const o = O(), id = e.target.id, v = e.target.value;
     const map = { tUpModel: ['up', 'model'], tUpScale: ['up', 'scale'], tUpQ: ['up', 'preset'], tUpFit: ['up', 'fit'], tDpModel: ['depth', 'model'], tDpLook: ['depth', 'look'], tDpCmap: ['depth', 'cmap'], tDpSize: ['depth', 'size'],
-      tScMethod: ['sc', 'method'], tScTh: ['sc', 'th'], tScMin: ['sc', 'min'], tScOne: ['sc', 'one'], tScOut: ['sc', 'out'], tScCut: ['sc', 'cut'], tScFlat: ['sc', 'flat'], tScAe: ['sc', 'ae'] };
+      tScMethod: ['sc', 'method'], tScTh: ['sc', 'th'], tScMin: ['sc', 'min'], tScOne: ['sc', 'one'], tScOut: ['sc', 'out'], tScCut: ['sc', 'cut'], tScFlat: ['sc', 'flat'], tScAe: ['sc', 'ae'],
+      tSmModel: ['sm', 'model'], tSmMode: ['sm', 'mode'], tSmFactor: ['sm', 'factor'], tSmFps: ['sm', 'fps'], tSmDup: ['sm', 'dup'], tSmCodec: ['sm', 'codec'], tSmScale: ['sm', 'scale'] };
+    if (id === 'smInT' || id === 'smOutT') { smTyped(id, v); return; }
     if (id === 'tScWhere') {
       const c = o.sc;
       if (v === 'pick') { chooseDir().then(p => { if (p) { c.where = 'dir'; c.dir = p; } L.saveSettings(); render(); }); return; }
@@ -166,6 +184,8 @@
       if (id === 'tScOut') { L.saveSettings(); render(); return; }
       if (id === 'tScMethod') { $('#tScTh').disabled = false; checkEngine().then(drawNote); }
       if (id === 'tUpModel') { L.saveSettings(); render(); return; }
+      if (id === 'tSmMode') { L.saveSettings(); render(); return; }
+      if (/^tSm(Factor|Fps)$/.test(id)) { const it = smItem(); if (it) it.test = null; L.saveSettings(); drawItems(); drawPreview(); return; }
       drawItems();
     }
     else if (id === 'tWhere') {
@@ -194,8 +214,16 @@
 
   /* ================= Upscale / Depth map ================= */
   async function renderAi() {
-    const o = O(), tab = T.tab, up = tab === 'upscale', sc = tab === 'scenes';
-    const bar = sc
+    const o = O(), tab = T.tab, up = tab === 'upscale', sc = tab === 'scenes', sm = tab === 'slowmo';
+    const bar = sm
+      ? field('Model', sel('tSmModel', smModelOpts(), o.sm.model), 'GMFSS Fortuna: made for anime – the cleanest lines and the fewest warped faces, slower. RIFE 4.6: fast, good for most shots. Both come in one download (≈ 100 MB) the first time.') +
+        field('Make', sel('tSmMode', SM_MODE, o.sm.mode), 'Slow motion: the clip gets 2–8× the frames. In After Effects it is stretched (Time Stretch) so it runs that much slower – without stutter. Smoother: same speed, more frames per second (24 → 60) – the comp needs that frame rate too.') +
+        (o.sm.mode === 'fps' ? field('Frame rate', sel('tSmFps', SM_FPS, o.sm.fps), 'A 23.976 fps video becomes 59.94 (not 60) and so on – the NTSC rates stay NTSC. The sound stays in the file.')
+          : field('Speed', sel('tSmFactor', SM_FACTOR, o.sm.factor), 'How much slower. The file has the same length, with 2–8× the frames – After Effects stretches the layer (Time Stretch 200–800 %).')) +
+        field('Repeated drawings', sel('tSmDup', SM_DUP, o.sm.dup), 'Anime is mostly drawn “on twos or threes”: a drawing stays for 2–3 frames. Interpolating that as it is keeps the stutter – so repeated drawings are found and only the real changes are interpolated. A drawing that stays longer is a hold and stays still. Grainy video: for film grain or noise that changes every frame.') +
+        field('Motion detail', sel('tSmScale', SM_SCALE, o.sm.scale), 'How fine the motion is measured. Lower: for 4K, or if the graphics card runs out of memory.') +
+        field('File', sel('tSmCodec', SM_CODEC, o.sm.codec), 'ProRes 422 HQ: best for editing in After Effects (big files). H.264: small files.')
+      : sc
       ? field('Find cuts with', sel('tScMethod', SC_METHOD, o.sc.method), 'AI: TransNetV2, the scene detection AMVerge uses – sees real cuts, ignores flashes and camera moves. Simple: ffmpeg compares the pictures – no AI needed, but misses soft cuts and splits at flashes.') +
         field('Sensitivity', sel('tScTh', SC_TH, o.sc.th), 'More cuts: also finds cuts in dark or similar-looking scenes. Fewer: only clear cuts.') +
         field('1-frame scenes', sel('tScOne', SC_ONE, o.sc.one), 'Scenes that are only one frame long (flashes, a frame left over at a cut): Delete – no clip / the piece is removed from the layer. Keep – they stay as their own scene.') +
@@ -214,8 +242,10 @@
         field('Look', sel('tDpLook', LOOKS, o.depth.look), 'Grayscale: white = near, black = far – what effects like Displacement Map or Camera Lens Blur expect.') +
         field('Colors', sel('tDpCmap', CMAPS, o.depth.cmap, o.depth.look !== 'color' ? ' disabled' : '')) +
         field('Detail', sel('tDpSize', DETAIL, o.depth.size), 'Size the model looks at. Higher = finer edges, slower.');
-    const common = sc ? '' : field('Save to', sel('tWhere', whereOpts(), whereVal()), 'Subfolder: "' + (up ? 'Upscaled' : 'Depth maps') + '" next to each file. Folders you choose stay in the list. Results in a library folder show up in the library too.' + (o.where === 'custom' && o.dir ? ' Now: ' + o.dir : '')) +
-      field('Then in After Effects', sel('tAe', AE_DO[tab], o.ae[tab]), up ? 'Replace: the layer you picked in AE gets the upscaled file – scaled so it stays the same size in the comp, with its anchor point in the middle of the clip and the clip in the middle of the comp.' : 'Add: the depth map goes right above the layer, same timing and position.');
+    const common = sc ? '' : field('Save to', sel('tWhere', whereOpts(), whereVal()), 'Subfolder: "' + (up ? 'Upscaled' : sm ? 'Slow motion' : 'Depth maps') + '" next to each file. Folders you choose stay in the list. Results in a library folder show up in the library too.' + (o.where === 'custom' && o.dir ? ' Now: ' + o.dir : '')) +
+      field('Then in After Effects', sel('tAe', AE_DO[tab], o.ae[tab]), up ? 'Replace: the layer you picked in AE gets the upscaled file – scaled so it stays the same size in the comp, with its anchor point in the middle of the clip and the clip in the middle of the comp.'
+        : sm ? 'Replace: the layer gets the new clip – it starts where the layer starts, on the same frame, and runs on as slow motion (Time Stretch). Only the part of the layer you see in the comp is rendered. Add: the same, as a new layer above (same label).'
+          : 'Add: the depth map goes right above the layer, same timing and position.');
     $('#tlBody').innerHTML =
       '<div class="tl-main"><div class="tl-prev" id="tlPrev"></div><div class="tl-list" id="tlList"></div></div>' +
       '<div class="tl-note" id="tlNote"></div>' +
@@ -228,6 +258,7 @@
     drawStart();
     const tab0 = T.tab;
     if (!sc && !T.models) loadModels().then(() => { if (T.open && T.tab === tab0 && !T.run) render(); });
+    if (sm) bindSmVideo();
     const st = await checkEngine();
     if (T.tab === tab0) drawNote(st);
   }
@@ -249,7 +280,14 @@
       return [k, st + (nice[k] || m.name) + tail];
     });
   }
+  // both models come in one download – ✓ when it is there
+  function smModelOpts() {
+    const m = (T.models || []).find(x => x.id === 'vfi:gmfss');
+    const tail = !m ? '' : m.installed ? '' : m.missing ? ' – needs ' + m.missing : ' (downloads first)';
+    return SM_MODEL.map(x => [x[0], (m && m.installed ? '✓ ' : '') + x[1] + tail]);
+  }
   function modelInfo(tab) {
+    if (tab === 'slowmo') return (T.models || []).find(m => m.id === 'vfi:gmfss') || null;
     const o = O(), id = tab === 'upscale' ? 'upscale:' + o.up.model : 'depth:' + o.depth.model;
     return (T.models || []).find(m => m.id === id) || null;
   }
@@ -263,12 +301,20 @@
     if (!T.check || force) T.check = L.toolsCheck(force);
     return T.check;
   }
-  const startLabel = () => T.tab === 'upscale' ? 'Upscale' : T.tab === 'scenes' ? 'Cut into scenes' : 'Make depth maps';
+  const startLabel = () => T.tab === 'upscale' ? 'Upscale' : T.tab === 'scenes' ? 'Cut into scenes' : T.tab === 'slowmo' ? (O().sm.mode === 'fps' ? 'Make it smoother' : 'Make slow motion') : 'Make depth maps';
   function drawNote(st) {
     const el = $('#tlNote');
     if (!el) return;
     const tab = T.tab;
     if (tab === 'scenes' && O().sc.method === 'ffmpeg') { el.className = 'tl-note'; el.innerHTML = 'Simple mode works with ffmpeg alone – no AI needed.'; return; }
+    if (tab === 'slowmo' && st && st.torch) {
+      const m = modelInfo('slowmo');
+      el.className = 'tl-note ok';
+      el.innerHTML = 'Runs with ' + (st.source === 'amverge' ? 'AMVerge\'s AI (PyTorch)' : st.source === 'own' ? 'the panel\'s own AI' : 'your Python') + ' on the graphics card · ' +
+        (m && m.installed ? 'GMFSS Fortuna + RIFE 4.6 are there' : 'GMFSS Fortuna + RIFE 4.6 are downloaded the first time (≈ 100 MB)') +
+        ' · never across a scene cut · fast moves, smears and impact frames can show artifacts – <b>Test ' + SM_TEST + ' s</b> first.';
+      return;
+    }
     if (st && st.ok && st[tab]) {
       el.className = 'tl-note ok';
       el.innerHTML = 'Runs with ' + (st.source === 'amverge' ? 'AMVerge\'s AI tools' : st.source === 'own' ? 'the panel\'s own AI' : 'amverge ' + esc(st.amverge || '')) + ' on your graphics card · models are downloaded the first time' + (st.source === 'own' ? ' (⚙ › Updates).' : ' and shared with AMVerge.');
@@ -280,12 +326,12 @@
         '<button class="btn sm" data-act="recheck">Check again</button>';
       return;
     }
-    const miss = !st.amverge ? 'the amverge package' : tab === 'upscale' ? 'the Upscale parts (spandrel)' : tab === 'scenes' ? 'the scene detection (transnetv2-pytorch)' : 'the Depth map parts (torchvision)';
+    const miss = tab === 'slowmo' ? 'PyTorch' : !st.amverge ? 'the amverge package' : tab === 'upscale' ? 'the Upscale parts (spandrel)' : tab === 'scenes' ? 'the scene detection (transnetv2-pytorch)' : 'the Depth map parts (torchvision)';
     el.innerHTML = '<b>' + esc(st.python) + '</b> is missing ' + miss + (st.error ? ' (' + esc(st.error) + ')' : '') + '. ' +
       (st.source === 'amverge' ? 'Turn on the <i>' + (tab === 'upscale' ? 'Upscale' : 'Depth map') + '</i> tool in AMVerge 2 once, or install it here: ' : '') +
       (st.source === 'own' ? '<button class="btn sm" data-act="installai">Repair: Install AI …</button>' : '<button class="btn sm" data-act="install">Install (pip install amverge[upscale,depth,ml])</button>') + ' <button class="btn sm" data-act="installai">Install own AI …</button> <button class="btn sm" data-act="recheck">Check again</button>';
   }
-  function findItem(id) { return T.items.upscale.concat(T.items.depth, T.items.scenes).find(x => x.id === id); }
+  function findItem(id) { return T.items.upscale.concat(T.items.depth, T.items.scenes, T.items.slowmo).find(x => x.id === id); }
   function srcInfo(s) {
     const p = [];
     if (s.w) p.push(s.w + '×' + s.h);
@@ -294,8 +340,13 @@
     if (s.ae) p.push('AE layer “' + s.ae.layerName + '”');
     return p.join(' · ');
   }
-  function outInfo(s) {
+  function outInfo(s, it) {
     const o = O();
+    if (T.tab === 'slowmo') {
+      const r = it && it.rng;
+      const part = r ? ' · part ' + fmtT(r.a) + '–' + fmtT(r.b) : '';
+      return part + (o.sm.mode === 'fps' ? ' → ' + o.sm.fps + ' fps' : ' → ' + o.sm.factor + '× slower');
+    }
     if (T.tab !== 'upscale' || !s.w) return '';
     let w = s.w * +upScale(), h = s.h * +upScale();
     if (o.up.fit) { const f = o.up.fit.split('x').map(Number); const k = Math.min(1, f[0] / w, f[1] / h); w = Math.round(w * k); h = Math.round(h * k); }
@@ -307,7 +358,7 @@
     const list = T.items[T.tab];
     const nSel = A.selected().filter(a => /^(video|image|sequence)$/.test(a.type)).length;
     if (!list.length) {
-      el.innerHTML = '<div class="tl-drop"><div class="tl-dic">' + (T.tab === 'upscale' ? ICON.up : T.tab === 'scenes' ? ICON.cut : ICON.depth) + '</div><b>' + (T.tab === 'scenes' ? 'Drop videos (episodes) here' : 'Drop videos or pictures here') + '</b>' +
+      el.innerHTML = '<div class="tl-drop"><div class="tl-dic">' + (T.tab === 'upscale' ? ICON.up : T.tab === 'scenes' ? ICON.cut : T.tab === 'slowmo' ? ICON.slow : ICON.depth) + '</div><b>' + (T.tab === 'scenes' ? 'Drop videos (episodes) here' : T.tab === 'slowmo' ? 'Drop clips here' : 'Drop videos or pictures here') + '</b>' +
         '<span>or take them from</span><div class="tl-src">' +
         '<button class="btn" data-act="fromLib"' + (nSel ? '' : ' disabled') + '>Library selection' + (nSel ? ' (' + nSel + ')' : '') + '</button>' +
         '<button class="btn" data-act="fromAe"' + (A.CEP.available ? '' : ' disabled') + '>Selected in After Effects</button>' +
@@ -323,13 +374,14 @@
       else if (it.state === 'stop') st = '<small>Stopped</small>';
       else st = '<small>Waiting</small>';
       return '<div class="tl-it' + (T.sel[T.tab] === it.id ? ' on' : '') + ' s-' + it.state + '" data-id="' + it.id + '"><span class="tl-th">' + th + '</span>' +
-        '<span class="tl-nm"><b>' + esc(s.name) + '</b><small>' + esc(srcInfo(s) + outInfo(s)) + '</small></span>' +
+        '<span class="tl-nm"><b>' + esc(s.name) + '</b><small>' + esc(srcInfo(s) + outInfo(s, it)) + '</small></span>' +
         '<span class="tl-st">' + st + '</span>' + (it.state === 'run' ? '' : '<button class="btn x" data-rm title="Remove">×</button>') + '</div>';
     }).join('');
   }
   function drawPreview() {
     const el = $('#tlPrev');
     if (!el) return;
+    if (T.tab === 'slowmo') { smPreview(el); return; }
     const list = T.items[T.tab];
     let it = list.find(x => x.id === T.sel[T.tab]) || list.find(x => x.state === 'run') || list[0];
     if (T.run && T.run.tab === T.tab && T.run.item) it = T.run.item;
@@ -371,6 +423,7 @@
       return;
     }
     if (act === 'recheck') { drawNote(await checkEngine(true)); return; }
+    if (/^sm/.test(act)) { smAct(act); return; }
     if (act === 'install') { installTools(); return; }
     if (act === 'installai') { if (A.installAi) A.installAi(); return; }
   }
@@ -417,22 +470,23 @@
       const a = L.get(Core.normKey(x.path));
       const f = a ? fromAsset(a) : null;
       return {
-        src: Object.assign({ path: x.path, type, name: x.name.replace(/\.[^.]+$/, ''), w: x.w, h: x.h, dur: x.dur, fps: x.fps, seq, audio: !!x.audio }, f ? { asset: f.src.asset, segs: f.src.segs } : {}, x.comp ? { ae: { comp: x.comp, layer: x.layer, lid: x.lid, layerName: x.layerName, item: x.item } } : { ae: { item: x.item } }),
+        src: Object.assign({ path: x.path, type, name: x.name.replace(/\.[^.]+$/, ''), w: x.w, h: x.h, dur: x.dur, fps: x.fps, seq, audio: !!x.audio }, f ? { asset: f.src.asset, segs: f.src.segs } : {},
+          x.comp ? { ae: { comp: x.comp, layer: x.layer, lid: x.lid, layerName: x.layerName, item: x.item, lin: x.lin, lout: x.lout, lst: x.lst, lsx: x.lsx, remap: x.remap, cfps: x.cfps } } : { ae: { item: x.item } }),
         thumb: f ? f.thumb : ''
       };
     });
   }
   function addSources(list, tab) {
     if (tab === 'sound') { if (list && list[0]) sndLoad(list.find(x => x.src.audio) || list[0]); return; }
-    const ok = (list || []).filter(x => x && (tab === 'scenes' ? x.src.type === 'video' : /^(video|image|sequence)$/.test(x.src.type)));
-    if (list && list.length && !ok.length) { A.toast(tab === 'scenes' ? 'Only videos.' : 'Only videos, pictures and image sequences.', true); return; }
+    const ok = (list || []).filter(x => x && (tab === 'scenes' ? x.src.type === 'video' : tab === 'slowmo' ? /^(video|sequence)$/.test(x.src.type) : /^(video|image|sequence)$/.test(x.src.type)));
+    if (list && list.length && !ok.length) { A.toast(tab === 'scenes' ? 'Only videos.' : tab === 'slowmo' ? 'Only videos and image sequences.' : 'Only videos, pictures and image sequences.', true); return; }
     const have = new Set(T.items[tab].filter(x => x.state !== 'done').map(x => x.src.path + '|' + (x.src.ae ? x.src.ae.layer + '/' + x.src.ae.comp : '')));
     let n = 0;
     ok.forEach(x => {
       const k = x.src.path + '|' + (x.src.ae ? x.src.ae.layer + '/' + x.src.ae.comp : '');
       if (have.has(k)) return;
       have.add(k);
-      T.items[tab].push({ id: T.nid++, src: x.src, thumb: x.thumb, state: 'wait', pct: 0, msg: '' });
+      T.items[tab].push({ id: T.nid++, src: x.src, thumb: x.thumb, state: 'wait', pct: 0, msg: '', rng: tab === 'slowmo' ? layerRange(x.src) : null });
       n++;
     });
     if (!n && ok.length) A.toast('Already in the list.');
@@ -466,6 +520,7 @@
   async function startRun(tab) {
     if (T.run) { A.toast('Another tool is still running.', true); return; }
     if (tab === 'scenes') { runScenes(); return; }
+    if (tab === 'slowmo') { runSlowmo(); return; }
     const todo = T.items[tab].filter(x => x.state !== 'done');
     if (!todo.length) { A.toast(T.items[tab].length ? 'Everything is done – add more clips.' : 'Add clips first.', true); return; }
     const st = await checkEngine();
@@ -689,6 +744,7 @@
     if (run.ok && clips) L.scanAll();
   }
   function stopRun() {
+    T.items.slowmo.forEach(x => { if (x.testJob) x.testJob.cancel(); });
     if (!T.run) return;
     T.run.stop = true;
     if (T.run.cancel) T.run.cancel();
@@ -702,6 +758,241 @@
     const r = await A.jsx('tfLib_toolResult', { mode, kind, tail: extra && extra.tail || 0, items: items.map(it => ({ path: it.out, name: Core.path.basename(it.out).replace(/\.[^.]+$/, ''), src: it.src.ae || null, segs: it.src.segs || null })) });
     if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return; }
     if (r.msgs && r.msgs.length) A.toast(r.msgs.join(' | '), true);
+  }
+
+  /* ================= Slow motion (AI frame interpolation for anime) ================= */
+  const smItem = () => { const l = T.items.slowmo; return l.find(x => x.id === T.sel.slowmo) || l[0] || null; };
+  const smOpts = () => { const c = O().sm; return { model: c.model, mode: c.mode, factor: +c.factor, fps: +c.fps, dup: +c.dup, codec: c.codec, scale: +c.scale, cuts: 'auto' }; };
+  const num = v => (+v).toFixed(3).replace(/\.?0+$/, '');
+  // seconds: "12.5", "1:02.5" – '' = not set
+  const parseT = v => { v = String(v || '').trim().replace(',', '.'); if (!v) return null; const p = v.split(':').map(Number); return p.some(x => isNaN(x)) ? NaN : p.reduce((t, x) => t * 60 + x, 0); };
+  // the part of an AE layer that is seen in the comp (seconds of its file) – null: the whole clip
+  function layerRange(src) {
+    const a = src.ae;
+    if (!a || a.lin === undefined || a.remap || !(a.lsx > 0)) return null;
+    const dur = src.dur || 0;
+    const x = Math.max(0, (a.lin - a.lst) * 100 / a.lsx);
+    let y = (a.lout - a.lst) * 100 / a.lsx;
+    if (dur) y = Math.min(dur, y);
+    if (!(y > x) || (x <= 0.01 && dur && y >= dur - 0.01)) return null;
+    return { a: x, b: y, layer: true };
+  }
+  function smInfo(res) {
+    return 'Frames ' + res.in + ' → ' + res.out + ' · ' + res.keys + ' drawings' + (res.dups ? ' (' + res.dups + ' repeats skipped)' : '') +
+      (res.cuts ? ' · ' + A.plural(res.cuts, 'cut') : '') + (res.device === 'cpu' ? ' · on the CPU' : '') + ' · ' + fmtClock(res.secs);
+  }
+  // the preview: the clip to set In / Out on (or the test result) – while it runs: the live picture
+  function smPreview(el) {
+    const run = T.run && T.run.tab === 'slowmo' ? T.run.item : null;
+    const it = run || smItem();
+    T.smShown = it;
+    if (!it) { smVideoOff(); el.classList.remove('on'); el.innerHTML = ''; return; }
+    el.classList.add('on');
+    if (run) {
+      smVideoOff();
+      el.innerHTML = it.live ? '<img src="' + esc(it.live) + '" alt=""><em>live</em>' : it.thumb ? '<img src="' + esc(it.thumb) + '" alt="">' : '<span>' + esc(it.src.name) + '</span>';
+      return;
+    }
+    const view = it.test && it.view === 'test' ? 'test' : 'src';
+    const url = view === 'test' ? Core.fileUrl(it.test.path) + '?t=' + it.test.t : it.src.type === 'video' ? Core.fileUrl(it.src.path) : '';
+    const r = it.rng, k = it.test && it.test.mode === 'slow' ? it.test.factor : 1;
+    el.innerHTML = '<div class="sm-pv"><div class="sm-stage">' +
+      (url ? '<video id="smV" src="' + esc(url) + '" muted loop playsinline' + (view === 'src' ? ' controls' : ' autoplay') + '></video>' : '') +
+      (it.thumb ? '<img id="smImg" src="' + esc(it.thumb) + '" alt=""' + (url ? ' hidden' : '') + '>' : url ? '' : '<span>' + esc(it.src.name) + '</span>') +
+      (view === 'test' ? '<em>test · ' + (k > 1 ? 'plays ' + k + '× slower – like in AE' : esc(it.test.fps) + ' fps') + '</em>' : '') + '</div>' +
+      '<div class="sm-bar">' +
+      (view === 'src'
+        ? '<button class="btn sm" data-act="smIn" data-tip="The part starts at the frame shown (key I)">In</button>' +
+          '<input type="text" id="smInT" class="sm-t" value="' + (r ? fmtT(r.a) : '') + '" placeholder="start" data-tip="Start of the part – seconds or m:ss.s">' +
+          '<span class="sm-dash">–</span>' +
+          '<input type="text" id="smOutT" class="sm-t" value="' + (r && r.b ? fmtT(r.b) : '') + '" placeholder="end" data-tip="End of the part – seconds or m:ss.s">' +
+          '<button class="btn sm" data-act="smOut" data-tip="The part ends at the frame shown (key O)">Out</button>' +
+          '<button class="btn sm" data-act="smAll"' + (r ? '' : ' disabled') + ' data-tip="Render the whole clip">Whole clip</button>'
+        : '<span class="sm-info">' + esc(it.test.info || '') + '</span>') +
+      '<span class="sm-sp"></span>' +
+      (it.test ? '<button class="btn sm" data-act="smView">' + (view === 'test' ? 'Original' : 'Test result') + '</button>' : '') +
+      '<button class="btn sm pri" data-act="smTest"' + (T.run || it.testing ? ' disabled' : '') + ' data-tip="Renders ' + SM_TEST + ' s from In (or from where the clip stands) with these settings – check it before the whole clip">' + (it.testing ? 'Testing …' : 'Test ' + SM_TEST + ' s') + '</button>' +
+      '</div>' + (it.testing ? '<div class="sm-tp"><i style="width:' + (it.testPct || 0) + '%"></i></div>' : '') + '</div>';
+    bindSmVideo();
+  }
+  function bindSmVideo() {
+    const v = $('#smV'), it = T.smShown;
+    if (!v || v._b || !it) return;
+    v._b = true;
+    v.addEventListener('error', () => {
+      v.hidden = true;
+      const im = $('#smImg');
+      if (im) im.hidden = false;
+      const st = $('.sm-stage');
+      if (st) st.insertAdjacentHTML('beforeend', '<small class="sm-no">This file can’t play here – type the times below.</small>');
+    });
+    v.addEventListener('loadedmetadata', () => {
+      if (it.view === 'test' && it.test) { v.playbackRate = it.test.mode === 'slow' ? 1 / it.test.factor : 1; v.play().catch(() => {}); }
+      else if (it.rng) { try { v.currentTime = it.rng.a; } catch (e) { /* ignore */ } }
+    });
+  }
+  function smVideoOff() { const v = $('#smV'); if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* ignore */ } } }
+  function smRangeUi(it) {
+    const a = $('#smInT'), b = $('#smOutT'), w = $('[data-act="smAll"]');
+    if (a) a.value = it.rng ? fmtT(it.rng.a) : '';
+    if (b) b.value = it.rng && it.rng.b ? fmtT(it.rng.b) : '';
+    if (w) w.disabled = !it.rng;
+  }
+  function setRange(it, r) {
+    const dur = it.src.dur || 0;
+    if (r && dur && r.b) r.b = Math.min(r.b, dur);
+    if (r && r.a <= 0.0001 && (!r.b || (dur && r.b >= dur - 0.0001))) r = null;
+    if (r && r.b && !(r.b > r.a)) { A.toast('The end must be after the start.', true); r = it.rng; }
+    it.rng = r ? { a: r.a, b: r.b || null } : null;
+    const had = !!it.test;
+    if (had) { L.removeFile(it.test.path); it.test = null; it.view = 'src'; }
+    smRangeUi(it);
+    drawItems();
+    if (had) { const tb = $('[data-act="smView"]'); if (tb) tb.remove(); }
+  }
+  function smTyped(id, v) {
+    const it = T.smShown || smItem();
+    if (!it) return;
+    const t = parseT(v);
+    if (t !== null && !(t >= 0)) { A.toast('Times like 12.5 or 1:02.5', true); smRangeUi(it); return; }
+    const r = it.rng ? { a: it.rng.a, b: it.rng.b } : { a: 0, b: null };
+    if (id === 'smInT') r.a = t || 0; else r.b = t;
+    setRange(it, r);
+  }
+  function smAct(act) {
+    const it = T.smShown || smItem();
+    if (!it) return;
+    const v = $('#smV');
+    if (act === 'smIn' || act === 'smOut') {
+      if (!v || v.hidden || !(v.duration > 0) || (it.view === 'test' && it.test)) { if (!v || v.hidden) A.toast('This clip can’t play here – type the time into the field.', true); return; }
+      const t = v.currentTime, r = it.rng ? { a: it.rng.a, b: it.rng.b || v.duration } : { a: 0, b: v.duration };
+      if (act === 'smIn') { r.a = t; if (r.b <= t) r.b = Math.min(v.duration, t + SM_TEST); }
+      else { r.b = t; if (r.a >= t) r.a = Math.max(0, t - SM_TEST); }
+      setRange(it, r);
+      return;
+    }
+    if (act === 'smAll') { setRange(it, null); return; }
+    if (act === 'smView') { it.view = it.view === 'test' ? 'src' : 'test'; drawPreview(); return; }
+    if (act === 'smTest') smTest(it);
+  }
+  // GMFSS Fortuna + RIFE: downloaded the first time (≈ 100 MB)
+  async function smModels() {
+    await loadModels();
+    const m = modelInfo('slowmo');
+    if (m && m.installed) return true;
+    if (m && m.missing) { A.toast('Slow motion needs ' + m.missing + ' in the AI Python.', true); return false; }
+    const note = $('#tlNote');
+    if (note) { note.className = 'tl-note'; note.innerHTML = 'Downloading GMFSS Fortuna + RIFE 4.6 (≈ 100 MB, once) … <span class="mono" id="smDl"></span>'; }
+    try {
+      await L.aiModelCmd('download', 'vfi:gmfss', { onEv: e => { const x = $('#smDl'); if (x) x.textContent = e.msg || ''; } });
+      T.modelsP = null; T.models = null;
+      await loadModels();
+      return true;
+    } catch (e) { A.toast('Download of the slow motion models failed: ' + e.message, true); return false; }
+    finally { if (T.open && T.tab === 'slowmo') drawNote(await checkEngine()); }
+  }
+  async function smTest(it) {
+    if (T.run || it.testing) return;
+    const st = await checkEngine();
+    if (!st || !st.torch) { drawNote(st); A.toast('The AI isn’t set up yet – see the note above.', true); return; }
+    const v = $('#smV');
+    const from = it.rng ? it.rng.a : v && !v.hidden && v.currentTime > 0 ? v.currentTime : 0;
+    it.testing = true; it.testPct = 0;
+    drawPreview();
+    let tmp = null;
+    const o = O().sm;
+    try {
+      if (!(await smModels())) return;
+      const prep = await L.toolInput(it.src, L.toolsTmp());
+      tmp = prep.tmp;
+      const out = Core.path.join(L.toolsTmp(), 'slowmo-test-' + it.id + '-' + Date.now().toString(36) + '.mp4');
+      const job = L.interpRun(prep.input, out, Object.assign(smOpts(), { startS: from, durS: SM_TEST, fast: true, codec: 'h264', audio: false }), ev => {
+        if (ev.pct == null) return;
+        it.testPct = ev.pct;
+        const b = $('.sm-tp i');
+        if (b) b.style.width = ev.pct + '%';
+      });
+      it.testJob = job;
+      const res = await job.promise;
+      if (it.test) L.removeFile(it.test.path);
+      it.test = { path: out, t: Date.now(), mode: o.mode, factor: +o.factor, fps: num(res.fps), info: 'Test from ' + fmtT(from) + ' · ' + smInfo(res) };
+      it.view = 'test';
+    } catch (e) { if (!e.stopped) A.toast('Test: ' + e.message, true); }
+    finally {
+      it.testing = false; it.testJob = null;
+      if (tmp) L.removeFile(tmp);
+      if (T.open && T.tab === 'slowmo') drawPreview();
+    }
+  }
+  async function runSlowmo() {
+    const tab = 'slowmo', o = O();
+    const todo = T.items[tab].filter(x => x.state !== 'done');
+    if (!todo.length) { A.toast(T.items[tab].length ? 'Everything is done – add more clips.' : 'Add clips first.', true); return; }
+    if (T.items[tab].some(x => x.testing)) { A.toast('A test is still running.', true); return; }
+    const st = await checkEngine();
+    if (!st || !st.torch) { drawNote(st); A.toast('The AI isn’t set up yet – see the note above.', true); return; }
+    if (!(await smModels())) return;
+    const slow = o.sm.mode !== 'fps', k = slow ? +o.sm.factor : 1;
+    const suffix = slow ? '_slow' + o.sm.factor + 'x' : '_' + o.sm.fps + 'fps', ext = o.sm.codec === 'h264' ? '.mp4' : '.mov';
+    const run = T.run = { tab, stop: false, cancel: null, item: null, ok: 0, fail: 0 };
+    todo.forEach(x => { x.state = 'wait'; x.msg = ''; x.pct = 0; x.live = ''; });
+    drawStart();
+    for (const it of todo) {
+      if (run.stop) break;
+      run.item = it;
+      it.state = 'run'; it.pct = 0; it.msg = 'Preparing …';
+      redraw(tab);
+      let tmp = null;
+      const live = Core.path.join(L.toolsTmp(), 'slowmo-live-' + it.id + '.jpg');
+      try {
+        const target = await L.toolTarget(it.src, 'slowmo', { where: o.where, dir: o.dir, suffix, ext });
+        const prep = await L.toolInput(it.src, L.toolsTmp());
+        tmp = prep.tmp;
+        if (run.stop) throw Object.assign(new Error('Stopped'), { stopped: true });
+        const r = it.rng, dur = it.src.dur || 0, startS = r ? r.a : 0;
+        let durS = r && r.b ? r.b - r.a : 0;
+        // a layer's part: a few frames more, so its last drawings have a next one to move to (AE trims them)
+        if (durS && r.layer) durS += 0.3;
+        if (durS && dur && startS + durS >= dur) durS = 0;
+        const t0 = Date.now();
+        const job = L.interpRun(prep.input, target, Object.assign(smOpts(), { startS, durS, audio: !slow, live }), ev => {
+          if (ev.preview) { it.live = Core.fileUrl(ev.preview) + '?t=' + Date.now(); if (T.tab === tab && T.run && T.run.item === it) drawPreview(); return; }
+          const el = (Date.now() - t0) / 1000;
+          it.pct = ev.pct;
+          it.msg = ev.msg + (ev.pct > 12 && ev.pct < 100 && el > 6 ? ' · about ' + fmtClock(el * (100 - ev.pct) / ev.pct) + ' left' : '');
+          if (T.tab === tab) { const row = $('#tlList .tl-it[data-id="' + it.id + '"]'); if (row) { const b = $('.tl-pg i', row), m = $('.tl-st small', row); if (b) b.style.width = it.pct + '%'; if (m) m.textContent = it.msg; } }
+        });
+        run.cancel = job.cancel;
+        const res = await job.promise;
+        run.cancel = null;
+        it.out = target; it.res = res;
+        it.doneMsg = smInfo(res);
+        it.state = 'done'; it.pct = 100; run.ok++;
+        await smToAe(it, res, k);
+      } catch (err) {
+        it.state = err.stopped ? 'stop' : 'err';
+        it.msg = err.message;
+        if (!err.stopped) run.fail++;
+      } finally {
+        if (tmp) L.removeFile(tmp);
+        L.removeFile(live);
+        it.live = '';
+      }
+      redraw(tab);
+    }
+    T.run = null;
+    redraw(tab);
+    A.toast((slow ? 'Slow motion' : 'Smoother') + ': ' + A.plural(run.ok, 'clip') + ' done' + (run.fail ? ' · ' + run.fail + ' failed' : '') + (run.stop ? ' · stopped' : ''), !!run.fail && !run.ok);
+    if (run.ok) L.scanAll();
+  }
+  // into After Effects: replace / add above the layer with Time Stretch k × 100 %, starting on the same frame
+  async function smToAe(it, res, k) {
+    const mode = O().ae.slowmo;
+    if (mode === 'none' || !A.CEP.available) return;
+    const r = await A.jsx('tfLib_slowmoResult', { mode, items: [{ path: it.out, name: Core.path.basename(it.out).replace(/\.[^.]+$/, ''), src: it.src.ae || null, segs: it.src.segs || null, k, a: res.start_s, dur: res.dur, fps: res.fps }] });
+    if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return; }
+    if (r.msgs && r.msgs.length) A.toast(r.msgs.join(' | '), true);
+    else if (r.cfps) A.toast('The comp runs at ' + num(r.cfps) + ' fps – set it to ' + num(res.fps) + ' fps (Composition Settings) to see the smoother motion.');
   }
 
   /* ================= Sound in space ================= */
@@ -1567,6 +1858,7 @@
     const tag = (e.target.tagName || '').toLowerCase();
     if (e.key === 'Escape') { close(); return; }
     if (tag === 'input' && e.target.type === 'text' || tag === 'textarea') return;
+    if (T.tab === 'slowmo' && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'i' || e.key === 'I' || e.key === 'o' || e.key === 'O')) { smAct(/i/i.test(e.key) ? 'smIn' : 'smOut'); return; }
     if (T.tab !== 'sound') return;
     if (e.key === ' ' && tag !== 'button' && tag !== 'select') { e.preventDefault(); if (SND.buf) (SND.playing ? sndPause() : sndPlay()); }
     else if ((e.key === 'k' || e.key === 'K') && SND.buf) addKeyNow();

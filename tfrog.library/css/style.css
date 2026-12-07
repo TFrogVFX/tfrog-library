@@ -438,7 +438,7 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 #ghost.seq em { display: block; }
 .card.t-audio.snd .bl, .card.snd:hover .bl, .card.aplay .bl { left: 30px; }
 
-/* ================= Tools (upscale, depth map, sound in space) ================= */
+/* ================= Tools (upscale, depth map, scene cut, slow motion, sound in space) ================= */
 #tools { position: fixed; inset: 0; z-index: 40; background: var(--bg); display: none; flex-direction: column; }
 #tools.on { display: flex; }
 .tl-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: var(--bg2); border-bottom: 1px solid var(--line); }
@@ -496,6 +496,19 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 .sc-bar2 { flex: 1 1 auto; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .sc-bar2 i { display: block; height: 100%; background: var(--tx2); transition: width .3s; }
 .sc-meta { font-size: 10.5px; color: var(--mut); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* slow motion: the clip with In / Out, the test result */
+.sm-pv { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.sm-stage { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.sm-stage video, .sm-stage img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.sm-stage video { width: 100%; height: 100%; background: #000; }
+.sm-no { position: absolute; left: 8px; right: 8px; bottom: 8px; text-align: center; color: var(--mut); font-size: 11px; }
+.sm-bar { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 6px; background: var(--bg2); border-top: 1px solid var(--line); }
+.sm-t { width: 64px; font-family: var(--mono); font-size: 11px; }
+.sm-dash { color: var(--mut); }
+.sm-sp { flex: 1 1 auto; }
+.sm-info { font-size: 10.5px; color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+.sm-tp { height: 3px; background: var(--line); }
+.sm-tp i { display: block; height: 100%; background: var(--acc); transition: width .25s; }
 .tl-note { margin: 0 8px; padding: 6px 9px; border-radius: var(--r2); font-size: 11px; color: var(--mut); line-height: 1.45; }
 .tl-note:empty { display: none; }
 .tl-note.warn { border: 1px solid var(--warn); color: var(--tx2); }
@@ -613,3 +626,17 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 .ai-ms .ok { color: var(--acc); }
 .ai-ms .bad { color: var(--red); }
 .ai-mb { display: flex; gap: 4px; justify-content: flex-end; }
+
+/* ================= Scene packs ================= */
+.pk-prog { display: flex; flex-direction: column; gap: 6px; min-width: 300px; }
+.pk-what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.pk-head b { font-size: 14px; font-weight: 600; }
+.pk-tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 6px; }
+.pk-tag { font-size: 10.5px; padding: 1px 7px; border-radius: 9px; border: 1px solid var(--line2); color: var(--tx2); }
+.pk-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 4px; margin: 6px 0 4px; max-height: 190px; overflow: auto; }
+.pk-thumbs span { position: relative; aspect-ratio: 16 / 9; border-radius: 3px; overflow: hidden; background: var(--chk1); }
+.pk-thumbs img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pk-thumbs i { position: absolute; left: 3px; top: 3px; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+.pk-more { display: flex; align-items: center; justify-content: center; color: var(--mut); font-size: 11px; aspect-ratio: auto !important; background: transparent !important; }
+.pk-note { border-left: 2px solid var(--line2); padding-left: 8px; }

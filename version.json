@@ -1,6 +1,6 @@
 {
-  "version": "1.15.2",
-  "notes": "Label colors changed in AE's Preferences now really arrive in Library (also when you click back into the panel). The dark + lime look is gone – the panel always uses AE's colors and font.",
+  "version": "1.16.0",
+  "notes": "Slow motion for anime (AI frame interpolation: GMFSS Fortuna / RIFE, repeated drawings skipped, never across cuts, Replace with Time Stretch in AE). Scene packs to share clips with tags, labels, thumbnails and AI index. New folder / Add library folder under Recently used. Color correct: no more 'this frame only'.",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "597197da5e01eb6a59eeb4feae5605c64dc8810d5a6e3ddb5882e7f755dc190b",
+      "sha256": "f90f8edb088823a13aef7bf2ada1adc3fefdae338d99e7206284a084b51681ce",
       "size": 1851
     },
     {
@@ -23,9 +23,14 @@
       "size": 15705
     },
     {
+      "path": "ai/library_interp.py",
+      "sha256": "5bef6d297a75256bd9cad75b006135810c647334408e02d8678674f5e72e8f6c",
+      "size": 29049
+    },
+    {
       "path": "ai/library_models.py",
-      "sha256": "a5bb2389b402e2c984b7c467c701006cae90081993a3c942a31575ae29b65b47",
-      "size": 14956
+      "sha256": "05b63efb986e00fbd091578f32b28cc8fd97edc4f3ce57640cd4a96ce406fb2d",
+      "size": 19705
     },
     {
       "path": "ai/library_scenes.py",
@@ -34,8 +39,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "cb6c3b18cb0d9c9310e068e21ce14b31d3975924b4b68d81efff63ecd13047f4",
-      "size": 47599
+      "sha256": "6d4aee6befb9b9b644f8e434668c7cb644bceb1edc2877cb84d21a71625c6d0c",
+      "size": 50054
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -49,33 +54,33 @@
     },
     {
       "path": "js/aisetup.js",
-      "sha256": "c51ec37395089e0fe8eece5107582f63b22e308373e185c317637a72ad54ef25",
-      "size": 17199
+      "sha256": "07236f41d38a85c9538efeab9a46cc1059eadc5d3a93e9c43ae4155885e2916b",
+      "size": 17310
     },
     {
       "path": "js/app.js",
-      "sha256": "41c732fa34e4ba01ea54f6a3d4d1f3223f3f6400274f4681504e8ae63940b206",
-      "size": 218660
+      "sha256": "8b96fe90c96641b83e6efbd07a91b7008a2de228e2693dbd835d876facfc99c7",
+      "size": 234005
     },
     {
       "path": "js/cep.js",
-      "sha256": "1a6126534569467fd542120e324b3440281ce2b4563cf2fcbb6debd8cea88135",
-      "size": 1981
+      "sha256": "c3e9efdb89b6a7781d6122ce3513e45133cfcbb6cebd44e64bc4b00638a5e3cb",
+      "size": 2406
     },
     {
       "path": "js/core.js",
-      "sha256": "342211388bcd30b84a3f26d1f5970613aa5fc56b75f7208c1314993c717bb728",
-      "size": 195085
+      "sha256": "37985c31b79df9bf948c3d858714fa8fa679509d314250b2eb583e61f5a94bf0",
+      "size": 230725
     },
     {
       "path": "js/tools.js",
-      "sha256": "20c9551423a40246530f0f0cf90c64db08053f12eb5d57f74781a6f52464d56b",
-      "size": 98888
+      "sha256": "e8adbdda6bcc8d39622286845ed6ccd14f21fd6ca508ea5c0bc28391abed980a",
+      "size": 119102
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "e9d137ab542a5f40159f20b96cd2db4c74fd9c6c664fdeb03f4beb5c65c11b0e",
-      "size": 52918
+      "sha256": "1d16c56f3373cc24f2c20a3487f6929773f0dce93caa2f5f7f78d850ac42dae5",
+      "size": 57565
     }
   ]
 }

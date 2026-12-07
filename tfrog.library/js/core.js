@@ -1014,6 +1014,229 @@
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
   };
 
+  /* ---------- Scene packs ---------- */
+  const PACK_EXT = '.scenepack';
+  const PACK_FORMAT = 'library-scenepack';
+  const PACK_NOTE = 'The clips in this scene pack are excerpts from other people\'s work (for example anime episodes). ' +
+    'They are shared for editing practice – AMVs, edits, fan videos. All rights belong to their owners: don\'t sell the clips ' +
+    'or use them commercially, and take them down if the owners ask.';
+
+  /* ---------- ZIP (scene packs): stored entries, ZIP64 for big files, UTF-8 names ----------
+     Videos hardly get smaller with ZIP compression, so everything is stored – fast and exact.
+     Reading also takes deflated entries (a pack someone zipped again). */
+  let CRC_T = null;
+  function crc32(buf, crc) {
+    const zl = require('zlib');
+    if (typeof zl.crc32 === 'function') return zl.crc32(buf, crc >>> 0) >>> 0;
+    if (!CRC_T) {
+      CRC_T = new Int32Array(256);
+      for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; CRC_T[n] = c; }
+    }
+    let c = ~(crc >>> 0);
+    for (let i = 0, L = buf.length; i < L; i++) c = CRC_T[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+    return ~c >>> 0;
+  }
+  const u64 = (b, o, v) => { b.writeUInt32LE(v % 0x100000000, o); b.writeUInt32LE(Math.floor(v / 0x100000000), o + 4); };
+  const r64 = (b, o) => b.readUInt32LE(o) + b.readUInt32LE(o + 4) * 0x100000000;
+  function dosTime(d) {
+    d = d || new Date();
+    return { t: (d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2), d: ((Math.max(1980, d.getFullYear()) - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate() };
+  }
+  const BIG = 0xFFFFFFFF;
+  class ZipOut {
+    constructor(file) { this.file = file; this.fh = null; this.pos = 0; this.list = []; }
+    async open() { this.fh = await fsp.open(this.file, 'w'); }
+    async _w(buf) { let off = 0; while (off < buf.length) { const r = await this.fh.write(buf, off, buf.length - off, this.pos); off += r.bytesWritten; this.pos += r.bytesWritten; } }
+    async _head(name, size, date) {
+      const nb = Buffer.from(name, 'utf8'), z64 = size >= BIG, dt = dosTime(date);
+      const h = Buffer.alloc(30 + nb.length + (z64 ? 20 : 0));
+      h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(z64 ? 45 : 20, 4); h.writeUInt16LE(0x0800, 6); h.writeUInt16LE(0, 8);
+      h.writeUInt16LE(dt.t, 10); h.writeUInt16LE(dt.d, 12); h.writeUInt32LE(0, 14);
+      h.writeUInt32LE(z64 ? BIG : size, 18); h.writeUInt32LE(z64 ? BIG : size, 22);
+      h.writeUInt16LE(nb.length, 26); h.writeUInt16LE(z64 ? 20 : 0, 28); nb.copy(h, 30);
+      if (z64) { const o = 30 + nb.length; h.writeUInt16LE(1, o); h.writeUInt16LE(16, o + 2); u64(h, o + 4, size); u64(h, o + 12, size); }
+      const e = { name, nb, size, off: this.pos, crc: 0, dt };
+      await this._w(h);
+      return e;
+    }
+    async _crc(e) { const b = Buffer.alloc(4); b.writeUInt32LE(e.crc >>> 0, 0); await this.fh.write(b, 0, 4, e.off + 14); this.list.push(e); }
+    async addBuffer(name, buf, date) {
+      const e = await this._head(name, buf.length, date);
+      e.crc = crc32(buf, 0);
+      await this._w(buf);
+      await this._crc(e);
+    }
+    // a file, read in pieces; onBytes(n) after every piece, guard() throws when stopped
+    async addFile(name, src, onBytes, guard) {
+      const st = await fsp.stat(src);
+      const e = await this._head(name, st.size, st.mtime);
+      const fh = await fsp.open(src, 'r');
+      const buf = Buffer.allocUnsafe(4 << 20);
+      let crc = 0, left = st.size;
+      try {
+        while (left > 0) {
+          if (guard) guard();
+          const r = await fh.read(buf, 0, Math.min(buf.length, left), null);
+          if (!r.bytesRead) throw new Error('File got shorter while packing: ' + src);
+          const piece = r.bytesRead === buf.length ? buf : buf.subarray(0, r.bytesRead);
+          crc = crc32(piece, crc);
+          await this._w(piece);
+          left -= r.bytesRead;
+          if (onBytes) onBytes(r.bytesRead);
+        }
+      } finally { await fh.close(); }
+      e.crc = crc;
+      await this._crc(e);
+    }
+    async finish() {
+      const cdStart = this.pos, parts = [];
+      for (const e of this.list) {
+        const z = [];
+        if (e.size >= BIG) z.push(e.size, e.size);
+        if (e.off >= BIG) z.push(e.off);
+        const h = Buffer.alloc(46 + e.nb.length + (z.length ? 4 + z.length * 8 : 0));
+        h.writeUInt32LE(0x02014b50, 0); h.writeUInt16LE(45, 4); h.writeUInt16LE(z.length ? 45 : 20, 6); h.writeUInt16LE(0x0800, 8); h.writeUInt16LE(0, 10);
+        h.writeUInt16LE(e.dt.t, 12); h.writeUInt16LE(e.dt.d, 14); h.writeUInt32LE(e.crc >>> 0, 16);
+        h.writeUInt32LE(e.size >= BIG ? BIG : e.size, 20); h.writeUInt32LE(e.size >= BIG ? BIG : e.size, 24);
+        h.writeUInt16LE(e.nb.length, 28); h.writeUInt16LE(z.length ? 4 + z.length * 8 : 0, 30);
+        h.writeUInt32LE(e.off >= BIG ? BIG : e.off, 42); e.nb.copy(h, 46);
+        if (z.length) { const o = 46 + e.nb.length; h.writeUInt16LE(1, o); h.writeUInt16LE(z.length * 8, o + 2); z.forEach((v, i) => u64(h, o + 4 + i * 8, v)); }
+        parts.push(h);
+      }
+      const cd = Buffer.concat(parts);
+      await this._w(cd);
+      const n = this.list.length, z64 = n >= 0xFFFF || cd.length >= BIG || cdStart >= BIG;
+      if (z64) {
+        const r = Buffer.alloc(56 + 20), at = this.pos;
+        r.writeUInt32LE(0x06064b50, 0); u64(r, 4, 44); r.writeUInt16LE(45, 12); r.writeUInt16LE(45, 14);
+        u64(r, 24, n); u64(r, 32, n); u64(r, 40, cd.length); u64(r, 48, cdStart);
+        r.writeUInt32LE(0x07064b50, 56); u64(r, 64, at); r.writeUInt32LE(1, 72);
+        await this._w(r);
+      }
+      const end = Buffer.alloc(22);
+      end.writeUInt32LE(0x06054b50, 0);
+      end.writeUInt16LE(z64 ? 0xFFFF : n, 8); end.writeUInt16LE(z64 ? 0xFFFF : n, 10);
+      end.writeUInt32LE(z64 ? BIG : cd.length, 12); end.writeUInt32LE(z64 ? BIG : cdStart, 16);
+      await this._w(end);
+      await this.fh.close();
+      this.fh = null;
+    }
+    async abort() { try { if (this.fh) await this.fh.close(); } catch (e) { /* ignore */ } this.fh = null; try { fs.unlinkSync(this.file); } catch (e) { /* ignore */ } }
+  }
+  async function readAt(fh, pos, len) {
+    const b = Buffer.alloc(len);
+    let got = 0;
+    while (got < len) { const r = await fh.read(b, got, len - got, pos + got); if (!r.bytesRead) break; got += r.bytesRead; }
+    return got === len ? b : b.subarray(0, got);
+  }
+  // the entries of a ZIP: [{ name, method, csize, usize, crc, off }]
+  async function zipList(file) {
+    const fh = await fsp.open(file, 'r');
+    try {
+      const size = (await fh.stat()).size;
+      const tailLen = Math.min(size, 65557), tail = await readAt(fh, size - tailLen, tailLen);
+      let i = tail.length - 22;
+      while (i >= 0 && tail.readUInt32LE(i) !== 0x06054b50) i--;
+      if (i < 0) throw new Error('Not a scene pack (no ZIP directory found)');
+      let n = tail.readUInt16LE(i + 10), cdSize = tail.readUInt32LE(i + 12), cdOff = tail.readUInt32LE(i + 16);
+      if (n === 0xFFFF || cdSize === BIG || cdOff === BIG) {
+        const locAt = size - tailLen + i - 20;
+        const loc = await readAt(fh, locAt, 20);
+        if (loc.readUInt32LE(0) !== 0x07064b50) throw new Error('Damaged pack (ZIP64 locator)');
+        const rec = await readAt(fh, r64(loc, 8), 56);
+        if (rec.readUInt32LE(0) !== 0x06064b50) throw new Error('Damaged pack (ZIP64 directory)');
+        n = r64(rec, 32); cdSize = r64(rec, 40); cdOff = r64(rec, 48);
+      }
+      const cd = await readAt(fh, cdOff, cdSize);
+      const out = [];
+      let o = 0;
+      for (let k = 0; k < n && o + 46 <= cd.length; k++) {
+        if (cd.readUInt32LE(o) !== 0x02014b50) throw new Error('Damaged pack (directory)');
+        const flags = cd.readUInt16LE(o + 8), method = cd.readUInt16LE(o + 10), crc = cd.readUInt32LE(o + 16);
+        let csize = cd.readUInt32LE(o + 20), usize = cd.readUInt32LE(o + 24), off = cd.readUInt32LE(o + 42);
+        const nl = cd.readUInt16LE(o + 28), xl = cd.readUInt16LE(o + 30), cl = cd.readUInt16LE(o + 32);
+        // names: UTF-8 (flag 11, or valid UTF-8 anyway), Info-ZIP's Unicode path field, else the old code page
+        let name = cd.toString('utf8', o + 46, o + 46 + nl);
+        if (!(flags & 0x800) && name.indexOf('\uFFFD') >= 0) name = cd.toString('latin1', o + 46, o + 46 + nl);
+        let x = o + 46 + nl;
+        const xe = x + xl;
+        while (x + 4 <= xe) {
+          const id = cd.readUInt16LE(x), len = cd.readUInt16LE(x + 2);
+          if (id === 0x7075 && len > 5 && cd[x + 4] === 1) name = cd.toString('utf8', x + 9, x + 4 + len);
+          if (id === 1) {
+            let q = x + 4;
+            if (usize === BIG) { usize = r64(cd, q); q += 8; }
+            if (csize === BIG) { csize = r64(cd, q); q += 8; }
+            if (off === BIG) { off = r64(cd, q); q += 8; }
+          }
+          x += 4 + len;
+        }
+        out.push({ name: name.replace(/\\/g, '/'), method, csize, usize, crc, off });
+        o = xe + cl;
+      }
+      return out;
+    } finally { await fh.close(); }
+  }
+  async function zipDataStart(fh, e) {
+    const h = await readAt(fh, e.off, 30);
+    if (h.length < 30 || h.readUInt32LE(0) !== 0x04034b50) throw new Error('Damaged pack (' + e.name + ')');
+    return e.off + 30 + h.readUInt16LE(26) + h.readUInt16LE(28);
+  }
+  // one entry -> Buffer (small files: the info, thumbnails)
+  async function zipRead(file, e) {
+    const fh = await fsp.open(file, 'r');
+    try {
+      const raw = await readAt(fh, await zipDataStart(fh, e), e.csize);
+      const buf = e.method === 8 ? require('zlib').inflateRawSync(raw) : raw;
+      if (e.method !== 0 && e.method !== 8) throw new Error('Unknown compression in ' + e.name);
+      if (crc32(buf, 0) !== (e.crc >>> 0)) throw new Error('Damaged file in the pack: ' + e.name);
+      return buf;
+    } finally { await fh.close(); }
+  }
+  // one entry -> a file (written as <dest>.part first); onBytes(n) per piece of the pack read
+  async function zipExtract(file, e, dest, onBytes, guard) {
+    const fh = await fsp.open(file, 'r');
+    const tmp = dest + '.part';
+    let out = null;
+    try {
+      const start = await zipDataStart(fh, e);
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      out = await fsp.open(tmp, 'w');
+      const buf = Buffer.allocUnsafe(4 << 20);
+      let left = e.csize, pos = start, crc = 0;
+      const inflater = e.method === 8 ? require('zlib').createInflateRaw() : null;
+      if (e.method !== 0 && !inflater) throw new Error('Unknown compression in ' + e.name);
+      const pend = [];
+      if (inflater) inflater.on('data', d => pend.push(Buffer.from(d)));
+      const flush = async () => { while (pend.length) { const d = pend.shift(); crc = crc32(d, crc); await out.write(d, 0, d.length); } };
+      while (left > 0) {
+        if (guard) guard();
+        const r = await fh.read(buf, 0, Math.min(buf.length, left), pos);
+        if (!r.bytesRead) throw new Error('The pack ends too early (' + e.name + ')');
+        const piece = buf.subarray(0, r.bytesRead);
+        pos += r.bytesRead; left -= r.bytesRead;
+        if (inflater) { await new Promise((res, rej) => inflater.write(Buffer.from(piece), err => err ? rej(err) : res())); await flush(); }
+        else { crc = crc32(piece, crc); let off = 0; while (off < piece.length) { const w = await out.write(piece, off, piece.length - off); off += w.bytesWritten; } }
+        if (onBytes) onBytes(r.bytesRead);
+      }
+      if (inflater) { await new Promise((res, rej) => { inflater.once('end', res); inflater.once('error', rej); inflater.end(); }); await flush(); }
+      await out.close(); out = null;
+      if (crc >>> 0 !== e.crc >>> 0) throw new Error('Damaged file in the pack: ' + e.name);
+      try { fs.unlinkSync(dest); } catch (x) { /* ignore */ }
+      fs.renameSync(tmp, dest);
+    } catch (err) {
+      if (out) { try { await out.close(); } catch (x) { /* ignore */ } }
+      try { fs.unlinkSync(tmp); } catch (x) { /* ignore */ }
+      throw err;
+    } finally { await fh.close(); }
+  }
+  // a name inside a pack -> a safe relative path (no absolute paths, no "..")
+  function packRel(n) {
+    const parts = String(n).replace(/\\/g, '/').split('/').filter(x => x && x !== '.');
+    if (parts.some(x => x === '..' || /^[a-zA-Z]:$/.test(x))) return null;
+    return parts.map(x => safeName(x) || '_').join('/');
+  }
+
   /* ---------- HTTP / updates ---------- */
   function httpGet(url, headers, timeoutMs, hops) {
     return new Promise((resolve, reject) => {
@@ -1127,6 +1350,8 @@
     if (env && env.hfHome) { e.HF_HOME = env.hfHome; e.HF_HUB_CACHE = path.join(env.hfHome, 'hub'); delete e.TRANSFORMERS_CACHE; }
     if (env && env.amvCfg) e.AMVERGE_CONFIG_DIR = env.amvCfg;
     if (env && env.model) e.TFROG_AI_MODEL = env.model;
+    // slow motion models (GMFSS Fortuna + RIFE): in the own AI's folder, else next to where it would be
+    e.TFROG_VFI_DIR = path.join(env && env.root ? env.root : path.join(localBase(), 'AI'), 'vfi');
     const dirs = (binDirs || []).filter(Boolean);
     if (dirs.length) { const k = Object.keys(e).find(x => x.toUpperCase() === 'PATH') || 'PATH'; e[k] = dirs.join(path.delimiter) + path.delimiter + (e[k] || ''); }
     return e;
@@ -2578,7 +2803,8 @@
       try { j = JSON.parse(String(r.out).trim().split(/\r?\n/).pop()); } catch (e) { /* ignore */ }
       const v = j ? {
         ok: !!(j.amverge && j.torch && j.cv2), python: env.python, source: env.source, amverge: j.amverge,
-        upscale: !!(j.amverge && j.torch && j.cv2 && j.spandrel), depth: !!(j.amverge && j.torch && j.cv2 && j.torchvision), scenes: !!(j.amverge && j.torch && j.transnet)
+        upscale: !!(j.amverge && j.torch && j.cv2 && j.spandrel), depth: !!(j.amverge && j.torch && j.cv2 && j.torchvision), scenes: !!(j.amverge && j.torch && j.transnet),
+        slowmo: !!j.torch, torch: !!j.torch
       } : { ok: false, python: env.python, source: env.source, error: lastLine(r.err) || 'Python did not start' };
       this._toolC = { python: env.python, t: Date.now(), v };
       return v;
@@ -2598,12 +2824,12 @@
     }
     // where a tool's result goes: subfolder next to the file ('sub'), next to it ('next') or a chosen folder ('custom')
     async toolTarget(src, kind, opt) {
-      const sub = { upscale: 'Upscaled', depth: 'Depth maps', sound: 'Spatial audio' }[kind] || 'Tools';
+      const sub = { upscale: 'Upscaled', depth: 'Depth maps', sound: 'Spatial audio', slowmo: 'Slow motion' }[kind] || 'Tools';
       const dir = opt.where === 'custom' && opt.dir ? opt.dir : opt.where === 'next' ? path.dirname(src.path) : path.join(path.dirname(src.path), sub);
       await fsp.mkdir(dir, { recursive: true });
       let base = src.name || stem(path.basename(src.path));
       if (src.type === 'sequence') base = base.replace(/[_.\- ]+$/, '') || 'sequence';
-      const ext = kind === 'sound' ? '.wav' : src.type === 'image' ? '.png' : '.mp4';
+      const ext = opt.ext || (kind === 'sound' ? '.wav' : src.type === 'image' ? '.png' : '.mp4');
       return uniquePath(dir, safeName(base + (opt.suffix || '')) + ext);
     }
     // images and image sequences become a lossless video first (the AMVerge tools read videos)
@@ -2673,6 +2899,59 @@
         else { try { child.kill('SIGTERM'); } catch (x) { /* ignore */ } }
       };
       return { promise, cancel };
+    }
+    /* ---------- Slow motion (AI frame interpolation for anime): ai/library_interp.py ----------
+       opts: { model: 'rife'|'gmfss', mode: 'slow'|'fps', factor, fps, start, frames | startS, durS, dup, cuts, codec, audio, scale, fast, live }
+       onEv({ pct, msg, done, total } | { preview }) – returns { promise (-> the script's result), cancel } */
+    interpRun(input, output, opts, onEv) {
+      let job = null, stopped = false;
+      const promise = (async () => {
+        const env = this.toolsPython();
+        if (!env) throw new Error('No AI installed – Settings › Updates › Install AI');
+        if (!this.ff) throw new Error('ffmpeg is needed');
+        let ffprobe = '';
+        try { ffprobe = await this.ensureFfprobe(); } catch (e) { /* the script reads ffmpeg's output instead */ }
+        const e = aiProcEnv(env, this.binDirs());
+        const script = path.join(this.extPath || '', 'ai', 'library_interp.py');
+        await fsp.mkdir(path.dirname(output), { recursive: true });
+        const tmpOut = output.replace(/(\.[^.\\/]+)$/, '.part$1');
+        try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ }
+        const o = opts || {};
+        const args = ['-u', script, input, tmpOut, '--ffmpeg', this.ff.path, '--models', e.TFROG_VFI_DIR,
+          '--model', o.model || 'gmfss', '--mode', o.mode || 'slow', '--factor', String(o.factor || 2), '--fps', String(o.fps || 60),
+          '--dup', String(o.dup !== undefined ? o.dup : 3), '--cuts', o.cuts || 'auto', '--codec', o.codec || 'prores', '--scale', String(o.scale || 1)];
+        if (ffprobe) args.push('--ffprobe', ffprobe);
+        if (o.start) args.push('--start', String(Math.max(0, Math.round(o.start))));
+        if (o.frames) args.push('--frames', String(Math.max(2, Math.round(o.frames))));
+        if (o.startS > 0) args.push('--start-s', o.startS.toFixed(4));
+        if (o.durS > 0) args.push('--dur-s', o.durS.toFixed(4));
+        if (o.audio) args.push('--audio');
+        if (o.fast) args.push('--fast');
+        if (o.live) args.push('--live', o.live);
+        let fr = null;
+        job = runLines(env.python, args, { env: e }, (l, stream) => {
+          if (stream !== 'err' || !onEv) return;
+          let m = /^FRAMES\|(\d+)\|(\d+)/.exec(l);
+          if (m) { fr = { done: +m[1], total: +m[2] }; return; }
+          m = /^PROGRESS\|(\d+)\|(.*)$/.exec(l);
+          if (m) { onEv(Object.assign({ pct: +m[1], msg: m[2] }, fr || {})); return; }
+          m = /^PREVIEW_FRAME\|[^|]*\|(.*)\|\d+\s*$/.exec(l);
+          if (m) onEv({ preview: m[1] });
+        });
+        if (stopped) job.cancel();
+        let r;
+        try { r = await job.promise; }
+        catch (err) { try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ } throw err; }
+        let j = null;
+        try { j = JSON.parse(String(r.out).trim().split(/\r?\n/).pop()); } catch (x) { /* ignore */ }
+        if (!j) { try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ } throw new Error(lastLine(r.tail) || 'Slow motion did not answer'); }
+        if (!j.ok) { try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ } throw new Error(j.error || 'failed'); }
+        try { fs.unlinkSync(output); } catch (x) { /* ignore */ }
+        fs.renameSync(tmpOut, output);
+        j.path = output;
+        return j;
+      })();
+      return { promise, cancel: () => { stopped = true; if (job) job.cancel(); } };
     }
     // a picture comes back from the video the tool made
     async toolFrame(video, png) {
@@ -3189,7 +3468,329 @@
     }
     writeFileSync(p, buf) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, Buffer.from(buf)); }
     readFileBuf(p) { const b = fs.readFileSync(p); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
+    /* ---------- Scene packs: clips + their info (tags, ratings, labels, audio track names), thumbnails and
+       optionally the AI search index in one file (a ZIP) to share. ---------- */
+    // the frame files of an image sequence
+    seqFiles(a) {
+      if (a.type !== 'sequence' || !a.seq) return [a.path];
+      const pre = String(a.seq.prefix || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp('^' + pre + '(\\d+)\\.' + String(a.seq.ext).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
+      let names = [];
+      try { names = fs.readdirSync(a.dir); } catch (e) { return [a.path]; }
+      return names.filter(n => { const m = re.exec(n); if (!m) return false; const k = parseInt(m[1], 10); return k >= a.seq.start && k <= a.seq.end && (!a.seq.pad || m[1].length === a.seq.pad); })
+        .sort(ncmp).map(n => path.join(a.dir, n));
+    }
+    /* what goes into a pack: [{ a, files: [{ src, rel }] }] – inside a folder (baseDir) the clips keep their
+       subfolders, else they lie side by side (sequences in a folder of their own) */
+    packItems(list, baseDir) {
+      const used = new Set(), out = [];
+      const uniq = rel => {
+        let r = rel, i = 2;
+        const st = stem(rel), ex = rel.slice(st.length);
+        while (used.has(r.toLowerCase())) r = st + '_' + i++ + ex;
+        used.add(r.toLowerCase());
+        return r;
+      };
+      for (const a of list) {
+        if (!/^(video|image|sequence|audio)$/.test(a.type)) continue;
+        const inBase = baseDir && isInside(a.path, baseDir);
+        if (a.type === 'sequence') {
+          const files = this.seqFiles(a);
+          let dir = inBase ? path.relative(baseDir, a.dir).replace(/\\/g, '/') : '';
+          if (!inBase || !a.seqFolder) dir = (dir ? dir + '/' : '') + safeName(a.name || 'sequence');
+          dir = uniq('clips/' + dir);
+          out.push({ a, files: files.map(f => ({ src: f, rel: dir + '/' + path.basename(f) })) });
+        } else {
+          const rel = uniq('clips/' + (inBase ? path.relative(baseDir, a.path).replace(/\\/g, '/') : path.basename(a.path)));
+          out.push({ a, files: [{ src: a.path, rel }] });
+        }
+      }
+      return out;
+    }
+    // the folder settings (_library.json) inside a folder, for a pack of that folder
+    packFolderCfgs(dir) {
+      const out = [];
+      const walk = (d, rel) => {
+        let ents = [];
+        try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+        for (const e of ents) {
+          if (e.name[0] === '.' || e.name === CACHE_DIR) continue;
+          if (e.isDirectory()) walk(path.join(d, e.name), rel ? rel + '/' + e.name : e.name);
+          else if (e.name === CONFIG_FILE) out.push({ src: path.join(d, e.name), rel: 'clips/' + (rel ? rel + '/' : '') + CONFIG_FILE });
+        }
+      };
+      walk(dir, '');
+      return out;
+    }
+    // the AI index of a library folder: { model, dim, rows: Map ck -> [sig, start, count], vec }
+    _aiIndexOf(root) {
+      const dir = this.aiIndexDir(root);
+      const j = readJson(path.join(dir, 'index.json'), null);
+      if (!j || !Array.isArray(j.rows) || !j.dim) return null;
+      const rows = new Map();
+      j.rows.forEach(r => rows.set(r[0], [r[1], r[2], r[3]]));
+      return { model: j.model, dim: j.dim, rows, vec: path.join(dir, 'vectors.f16') };
+    }
+    packInfoOf(items) {
+      let bytes = 0, ai = 0;
+      const idx = new Map();
+      for (const x of items) {
+        for (const f of x.files) { try { bytes += fs.statSync(f.src).size; } catch (e) { /* ignore */ } }
+        if (!idx.has(x.a.root)) idx.set(x.a.root, this._aiIndexOf(x.a.root));
+        const ix = idx.get(x.a.root), r = ix && ix.model === this.aiModel() && ix.rows.get(x.a.ck);
+        if (r && r[0] === x.a.sig && r[2] > 0) ai++;
+      }
+      return { bytes, ai, n: items.length };
+    }
+    /* o: { file, name, creator, description, tags: [], items (packItems), folders: [{ src, rel }], smaller, ai }
+       onEv({ phase: 'convert'|'pack', i, n, name, pct, done, total }) */
+    async packCreate(o, onEv) {
+      if (this._packJob) throw new Error('A scene pack is being made or unpacked already');
+      const ev = x => { if (onEv) try { onEv(x); } catch (e) { /* ignore */ } };
+      const job = this._packJob = { stopped: false, cancel: null };
+      const guard = () => { if (job.stopped) throw Object.assign(new Error('Stopped'), { stopped: true }); };
+      const tmpDir = path.join(os.tmpdir(), 'aelib-pack-' + Date.now().toString(36));
+      const zip = new ZipOut(o.file + '.part');
+      try {
+        const items = o.items.map(x => ({ a: x.a, files: x.files.slice() }));
+        // smaller: videos as H.264 first (all audio tracks stay, with their names)
+        if (o.smaller) {
+          if (!this.ff) throw new Error('ffmpeg is needed for “smaller”');
+          fs.mkdirSync(tmpDir, { recursive: true });
+          const vids = items.filter(x => x.a.type === 'video');
+          for (let i = 0; i < vids.length; i++) {
+            guard();
+            const x = vids[i], dur = (this.meta(x.a) || {}).dur || 0, out = path.join(tmpDir, i + '.mp4');
+            ev({ phase: 'convert', i, n: vids.length, name: x.a.name, pct: 0 });
+            const args = PRE.concat(['-i', x.a.path, '-map', '0:v:0', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p',
+              '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', out]);
+            const r = runLines(this.ff.path, args, {}, l => { const m = /^out_time_(?:ms|us)=(\d+)/.exec(l); if (m && dur) ev({ phase: 'convert', i, n: vids.length, name: x.a.name, pct: Math.min(100, +m[1] / 1e6 / dur * 100) }); });
+            job.cancel = r.cancel;
+            const res = await r.promise;
+            job.cancel = null;
+            guard();
+            if (res.code !== 0 || !exists(out)) throw new Error('Could not convert ' + x.a.name + ': ' + lastLine(res.tail));
+            x.files[0] = { src: out, rel: x.files[0].rel.replace(/\.[^./]+$/, '.mp4'), conv: true };
+          }
+        }
+        guard();
+        const clips = [], extra = [], aiRows = [], aiBufs = [];
+        let aiDim = 0, aiOff = 0;
+        const idx = new Map();
+        const model = this.aiModel();
+        items.forEach((x, i) => {
+          const a = x.a, inf = this.info(a), meta = this.meta(a);
+          const conv = x.files[0].conv;
+          let size = 0;
+          x.files.forEach(f => { try { size += fs.statSync(f.src).size; } catch (e) { /* ignore */ } });
+          const c = { file: x.files[0].rel, name: a.name, type: a.type, size };
+          if (a.type === 'sequence') c.files = x.files.map(f => f.rel);
+          if (inf.tags.length) c.tags = inf.tags;
+          if (inf.rating) c.rating = inf.rating;
+          const lab = inf.label || labelId(a.cfg && a.cfg.label);
+          if (lab) { c.label = lab; const L0 = this.labelOf(lab); if (L0) { c.labelName = L0[1]; c.labelColor = L0[2]; } }
+          if (this.isFav(a)) c.fav = true;
+          const ti = this.trackChoice(a);
+          if (ti !== undefined) c.track = ti;
+          if (meta) {
+            if (meta.dur) c.dur = meta.dur;
+            if (meta.w) { c.w = meta.w; c.h = meta.h; }
+            if (meta.fps) c.fps = meta.fps;
+            if (Array.isArray(meta.tracks) && meta.tracks.length) c.tracks = meta.tracks.map((t, k) => trackLabel(t, k));
+            if (!conv) c.meta = meta;
+          }
+          const th = this.thumbFor(a);
+          if (th && th.path && exists(th.path) && /\.(jpe?g|png|webp)$/i.test(th.path)) { c.thumb = 'thumbs/' + i + path.extname(th.path).toLowerCase(); extra.push({ src: th.path, rel: c.thumb }); }
+          const sp = this.stripFor(a);
+          if (sp && exists(sp.path)) { c.strip = 'strips/' + i + '.jpg'; c.sn = sp.n; extra.push({ src: sp.path, rel: c.strip }); }
+          if (o.ai) {
+            if (!idx.has(a.root)) idx.set(a.root, this._aiIndexOf(a.root));
+            const ix = idx.get(a.root), r = ix && ix.model === model && ix.rows.get(a.ck);
+            if (r && r[0] === a.sig && r[2] > 0 && (!aiDim || aiDim === ix.dim)) {
+              aiDim = ix.dim;
+              const len = r[2] * ix.dim * 2, b = Buffer.alloc(len);
+              let fd = null;
+              try { fd = fs.openSync(ix.vec, 'r'); if (fs.readSync(fd, b, 0, len, r[1] * ix.dim * 2) === len) { aiRows.push([i, aiOff, r[2]]); aiBufs.push(b); aiOff += r[2]; } }
+              catch (e) { /* not in the file (yet) */ } finally { if (fd !== null) fs.closeSync(fd); }
+            }
+          }
+          clips.push(c);
+        });
+        const files = [].concat.apply([], items.map(x => x.files));
+        const total = files.concat(extra, o.folders || []).reduce((t, f) => { try { return t + fs.statSync(f.src).size; } catch (e) { return t; } }, 0);
+        const info = {
+          format: PACK_FORMAT, v: 1, name: o.name || 'Scene pack', creator: o.creator || '', created: new Date().toISOString(), app: APP_NAME + ' ' + this.version,
+          description: o.description || '', tags: o.tags || [], smaller: !!o.smaller, note: PACK_NOTE, count: clips.length,
+          bytes: files.reduce((t, f) => { try { return t + fs.statSync(f.src).size; } catch (e) { return t; } }, 0),
+          clips, folders: (o.folders || []).map(f => f.rel),
+          ai: aiRows.length ? { model, dim: aiDim, file: 'ai/vectors.f16', rows: aiRows } : null
+        };
+        await fsp.mkdir(path.dirname(o.file), { recursive: true });
+        await zip.open();
+        await zip.addBuffer('scenepack.json', Buffer.from(JSON.stringify(info, null, 1), 'utf8'));
+        await zip.addBuffer('READ ME.txt', Buffer.from(info.name + (info.creator ? ' – by ' + info.creator : '') + '\r\n\r\n' + PACK_NOTE + '\r\n\r\n' +
+          'Open it with Library for After Effects (drop the file on the panel), or unzip it like any ZIP file.\r\n', 'utf8'));
+        if (aiBufs.length) await zip.addBuffer('ai/vectors.f16', Buffer.concat(aiBufs));
+        let done = 0, last = 0;
+        const tick = name => n => { done += n; const now = Date.now(); if (now - last > 120) { last = now; ev({ phase: 'pack', done, total, name }); } };
+        for (const f of extra.concat(o.folders || [])) { guard(); await zip.addFile(f.rel, f.src, tick(''), guard); }
+        for (const x of items) for (const f of x.files) { guard(); await zip.addFile(f.rel, f.src, tick(x.a.name), guard); }
+        ev({ phase: 'pack', done: total, total, name: '' });
+        await zip.finish();
+        try { fs.unlinkSync(o.file); } catch (e) { /* ignore */ }
+        fs.renameSync(o.file + '.part', o.file);
+        return { file: o.file, count: clips.length, bytes: fs.statSync(o.file).size, ai: aiRows.length };
+      } catch (e) {
+        await zip.abort();
+        throw e;
+      } finally {
+        try { rmrf(tmpDir); } catch (e) { /* ignore */ }
+        this._packJob = null;
+      }
+    }
+    packDefaultDir() {
+      const d = this.settings.packDir;
+      if (d && exists(d)) return d;
+      const desk = path.join(os.homedir(), 'Desktop');
+      return exists(desk) ? desk : os.homedir();
+    }
+    packStop() { const j = this._packJob; if (!j) return; j.stopped = true; if (j.cancel) j.cancel(); }
+    packBusy() { return !!this._packJob; }
+    // { file, info, entries, size, bytes (of the clips) }
+    async packOpen(file) {
+      const entries = await zipList(file);
+      const by = new Map(entries.map(e => [e.name, e]));
+      const je = by.get('scenepack.json');
+      if (!je) throw new Error('Not a scene pack (scenepack.json is missing)');
+      let info;
+      try { info = JSON.parse((await zipRead(file, je)).toString('utf8')); } catch (e) { throw new Error('The pack\'s info can\'t be read: ' + e.message); }
+      if (!info || info.format !== PACK_FORMAT || !Array.isArray(info.clips)) throw new Error('Not a scene pack of this panel');
+      let bytes = 0;
+      info.clips.forEach(c => (c.files || [c.file]).forEach(f => { const e = by.get(f); if (e) bytes += e.usize; }));
+      return { file, info, by, size: fs.statSync(file).size, bytes };
+    }
+    // the first n thumbnails, unpacked into a temp folder (for the preview before importing)
+    async packThumbs(pk, n) {
+      const dir = path.join(os.tmpdir(), 'aelib-packprev-' + sha(pk.file + pk.size));
+      await fsp.mkdir(dir, { recursive: true });
+      const out = [];
+      for (const c of pk.info.clips) {
+        if (out.length >= n) break;
+        const e = c.thumb && pk.by.get(c.thumb);
+        if (!e) continue;
+        const p = path.join(dir, path.basename(c.thumb));
+        if (!exists(p)) { try { await zipExtract(pk.file, e, p); } catch (x) { continue; } }
+        out.push({ path: p, name: c.name, label: c.label || 0 });
+      }
+      return out;
+    }
+    /* o: { dest: folder the clips go into, meta: tags/ratings/labels, ai: AI index, addRoot: add dest as a library folder
+       when it is in none }  onEv({ phase: 'unpack', done, total, name } | { phase: 'finish' }) */
+    async packImport(pk, o, onEv) {
+      if (this._packJob) throw new Error('A scene pack is being made or unpacked already');
+      const ev = x => { if (onEv) try { onEv(x); } catch (e) { /* ignore */ } };
+      const job = this._packJob = { stopped: false, cancel: null };
+      const guard = () => { if (job.stopped) throw Object.assign(new Error('Stopped'), { stopped: true }); };
+      try {
+        const info = pk.info, dest = o.dest;
+        await fsp.mkdir(dest, { recursive: true });
+        const target = rel => { const r = packRel(String(rel).replace(/^clips\//, '')); return r ? path.join.apply(path, [dest].concat(r.split('/'))) : null; };
+        let done = 0, last = 0;
+        const total = pk.bytes || 1;
+        const placed = [];   // per clip: its file on disk (first file)
+        let skipped = 0, n = 0;
+        for (const c of info.clips) {
+          guard();
+          const list = (c.files || [c.file]).map(f => ({ e: pk.by.get(f), p: target(f) })).filter(x => x.e && x.p);
+          if (!list.length) { placed.push(null); continue; }
+          for (const x of list) {
+            guard();
+            // imported before (same size): stays, nothing is unpacked again
+            let same = false;
+            try { same = fs.statSync(x.p).size === x.e.usize; } catch (e) { /* not there */ }
+            if (same) { done += x.e.usize; skipped++; continue; }
+            if (exists(x.p)) x.p = await uniquePath(path.dirname(x.p), path.basename(x.p));
+            await zipExtract(pk.file, x.e, x.p, b => { done += b; const now = Date.now(); if (now - last > 120) { last = now; ev({ phase: 'unpack', done, total, name: c.name }); } }, guard);
+            if (c.mtime) { try { fs.utimesSync(x.p, new Date(), new Date(c.mtime)); } catch (e) { /* ignore */ } }
+          }
+          placed.push(list[0].p);
+          n++;
+        }
+        // folder settings (blend mode, scale, color of the folders)
+        for (const f of info.folders || []) {
+          const e = pk.by.get(f), p = target(f);
+          if (e && p && path.basename(p) === CONFIG_FILE && !exists(p)) { try { await zipExtract(pk.file, e, p); } catch (x) { /* ignore */ } }
+        }
+        ev({ phase: 'finish' });
+        // a library folder for them
+        let root = this.settings.roots.find(r => isInside(dest, r)) || null, added = false;
+        if (!root && o.addRoot !== false) { this.addRoot(dest, { scan: true, thumbs: this.settings.newFolderThumbs || 'fast' }); root = dest; added = true; }
+        // tags, ratings, labels, the picked audio track
+        if (o.meta !== false) {
+          const items = this._metaStore().items;
+          info.clips.forEach((c, i) => {
+            const p = placed[i];
+            if (!p) return;
+            const k = normKey(p), x = Object.assign({}, items[k] || {});
+            if (Array.isArray(c.tags) && c.tags.length) { const t = (x.t || []).slice(); c.tags.forEach(g => { g = String(g).trim(); if (g && !t.some(y => y.toLowerCase() === g.toLowerCase())) t.push(g); }); x.t = t; }
+            if (c.rating > 0 && c.rating <= 5) x.r = c.rating;
+            if (labelId(c.label)) x.c = labelId(c.label);
+            if (Number.isInteger(c.track) && c.track >= 0) x.at = c.track;
+            if (Object.keys(x).length) items[k] = x;
+          });
+          this._tagCache = null;
+          this.flushMeta();
+        }
+        // thumbnails, hover strips and what the probe knew: straight into the thumbnail cache
+        if (root) {
+          const cache = this.cacheFor(root);
+          for (let i = 0; i < info.clips.length; i++) {
+            const c = info.clips[i], p = placed[i];
+            if (!p || c.type === 'sequence') continue;
+            let st;
+            try { st = fs.statSync(p); } catch (e) { continue; }
+            const rel = path.relative(root, p).replace(/\\/g, '/');
+            const ck = sha(IS_WIN ? rel.toLowerCase() : rel), sig = st.size + '-' + Math.floor(st.mtimeMs) + '-' + CACHE_VER;
+            const f = { sig, tv: Date.now() };
+            if (c.meta) f.meta = c.meta;
+            const te = c.thumb && pk.by.get(c.thumb);
+            if (te) { const r = 'thumbs/' + ck + (/\.png$/i.test(c.thumb) ? '.png' : '.jpg'); try { await zipExtract(pk.file, te, cache.abs(r)); f.thumb = r; f.tsz = this.thumbSize(); } catch (e) { /* made again */ } }
+            const se = c.strip && pk.by.get(c.strip);
+            if (se && f.thumb) { const r = 'strips/' + ck + '.jpg'; try { await zipExtract(pk.file, se, cache.abs(r)); f.strip = r; f.sn = c.sn || STRIP_N; } catch (e) { /* made again */ } }
+            if (f.thumb || f.meta) { cache.items[ck] = f; c._ck = ck; c._sig = sig; }
+          }
+          cache.flush();
+          // the AI search index: the vectors go into the folder's index (same model only)
+          const ai = info.ai;
+          const ae = ai && o.ai !== false && ai.model === this.aiModel() && pk.by.get(ai.file);
+          if (ae) {
+            try {
+              const dir = this.aiIndexDir(root), ij = path.join(dir, 'index.json'), vf = path.join(dir, 'vectors.f16');
+              const cur = readJson(ij, null);
+              if (!cur || (cur.model === ai.model && cur.dim === ai.dim)) {
+                this.aiStop();
+                const add = await zipRead(pk.file, ae);
+                let old = Buffer.alloc(0);
+                try { old = fs.readFileSync(vf); } catch (e) { /* new index */ }
+                const rows = cur && Array.isArray(cur.rows) ? cur.rows.slice() : [];
+                const base = Math.floor(old.length / (ai.dim * 2));
+                const news = [];
+                ai.rows.forEach(r => { const c = info.clips[r[0]]; if (c && c._ck) news.push([c._ck, c._sig, base + r[1], r[2]]); });
+                const gone = new Set(news.map(r => r[0]));
+                await fsp.mkdir(dir, { recursive: true });
+                fs.writeFileSync(vf + '.tmp', Buffer.concat([old.subarray(0, base * ai.dim * 2), add]));
+                fs.writeFileSync(ij + '.tmp', JSON.stringify({ v: 1, model: ai.model, dim: ai.dim, rows: rows.filter(r => !gone.has(r[0])).concat(news) }));
+                fs.renameSync(vf + '.tmp', vf);
+                fs.renameSync(ij + '.tmp', ij);
+              }
+            } catch (e) { this.emit('error', new Error('AI index of the pack: ' + e.message)); }
+          }
+        }
+        return { dest, root, added, count: n, skipped, files: placed.filter(Boolean) };
+      } finally { this._packJob = null; }
+    }
     removeFile(p) { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } }
+    fileExists(p) { return !!p && exists(p); }
     _aiTouch() {
       clearTimeout(this._aiIdle);
       const min = parseInt(this.settings.aiIdleMinutes, 10);
@@ -3703,6 +4304,7 @@
   return {
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
     AE_LABELS, labelId, nearestLabel, exrLayersOfFile, matchExrLayer, splitNames,
+    PACK_EXT, PACK_NOTE, zipList, zipRead, ZipOut, crc32,
     Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
   };
 });

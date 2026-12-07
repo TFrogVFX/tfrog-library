@@ -130,7 +130,7 @@ Folders the panel creates in AE carry a small tag in their comment (`[lib:…]`)
 - Right-click an asset: **Rating** (★1–5, keys `1`–`5`, `0` removes), **Label**, **Tags …** (`T`) and **Add to My folders …**. All work on several selected assets at once.
 - **Labels are After Effects' 16 label colors** – with the colors and names set in AE › Preferences › Labels (read when the panel opens and again whenever you click back into it – so changes there show up right away; ⚙ › *After Effects* › *Read from AE* does it by hand). A clip's label – or its folder's (Folder settings › *Color*) – becomes the **layer's label in AE** when you add it, and the footage's in the project panel (switch: ⚙ › *After Effects* › *Colors become layer labels*). Labels of older versions moved to the closest AE label.
 - **Tags** are found by the normal search; `#fire` shows only assets with a tag that starts with “fire”.
-- **My folders**: folders that exist **only in Library** – nothing is created or moved on disk or in AE. They stand with the library folders in the left bar (**+ New folder (only in Library)**). Drag clips onto them, drag **library folders** into them (a whole library like *SFX* too), drag one of them onto another to nest it; right-click › *New subfolder …*. Dropping a library folder on free space in the left bar – or right-click › *Take out of …* – puts it back in its place. A folder shows its clips, its subfolders' and those of the library folders inside. Right-click › *Folder settings* – blend mode, scale and color used when you add clips while the folder is open (inside it, a library folder's own settings come first). A clip can be in many of them.
+- **My folders**: folders that exist **only in Library** – nothing is created or moved on disk or in AE. They stand with the library folders in the left bar (**+ New folder (only in Library)** and **+ Add library folder** sit right under *Recently used*; what they make is listed below with the other folders). Drag clips onto them, drag **library folders** into them (a whole library like *SFX* too), drag one of them onto another to nest it; right-click › *New subfolder …*. Dropping a library folder on free space in the left bar – or right-click › *Take out of …* – puts it back in its place. A folder shows its clips, its subfolders' and those of the library folders inside. Right-click › *Folder settings* – blend mode, scale and color used when you add clips while the folder is open (inside it, a library folder's own settings come first). A clip can be in many of them.
 - Kept in `%APPDATA%\Library for After Effects\` (`library-meta.json`, `settings.json`) – not in the files. Moving a file inside the panel keeps its rating, label, tags and folders.
 
 ### Filter buttons
@@ -159,7 +159,7 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 
 **Look-alikes:** the same scene several times – the opening or ending of every episode, a recap – shows up only once in AI results, the best match. **⧉ +3** on its card shows the others, *⧉ N look-alikes hidden* above the results shows all of them. ⚙ › *AI search* › *Look-alikes*: show all, hide only identical ones, look-alikes (default) or very similar ones too.
 
-## Tools: Upscale, Depth map, Scene cut, Sound in space
+## Tools: Upscale, Depth map, Scene cut, Slow motion, Sound in space
 
 **Tools** in the header (the wand), or right-click assets › *Tools*. Sources: the library selection, files dropped onto the tools window, or **Selected in After Effects** (the selected layers of the active comp, else footage selected in the Project panel).
 
@@ -176,15 +176,34 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 - Every clip is checked after cutting (frame count from the file itself): a clip that ended up with a single frame is deleted. For older cuts: right-click a folder in the left bar › **Delete 1-frame clips …** – finds them in that folder and everything inside it, *Select them* shows them, *Delete* moves them to the Recycle Bin (the other clips keep their names, so nothing breaks in AE). Very short clips show their frame count on the card (`1f`, `3f`) instead of `0.0s`.
 - **Progress:** the steps (finding cuts › cutting clips › into After Effects), the whole bar and this step, frame X of Y with the time in the video, clip N of M, how fast (× real time) and about how long it still takes.
 
+**Slow motion** – AI frame interpolation made for anime: real slow motion (2×, 4×, 8× slower) or smoother motion at a higher frame rate (24 → 30/48/50/60/120 fps; 23.976 becomes 59.94).
+- **Models:** *Best for anime – GMFSS Fortuna* (cleanest lines, fewest warped faces, slower) or *Fast – RIFE 4.6*. Both come in one download the first time (≈ 100 MB, also in ⚙ › Updates › AI and in *Install AI*). They are taken from the [vsgmfss_fortuna](https://github.com/HolyWu/vs-gmfss_fortuna) package (MIT) – only the network code and weights, no VapourSynth, no CuPy – and run in the panel's own AI install or AMVerge 2's PyTorch.
+- **Anime is drawn on twos or threes:** a drawing stays for 2–3 frames, so interpolating the video as it is keeps the stutter. *Repeated drawings › Skip them* (default) finds the repeats, interpolates only between the real drawings with the right in-between times and then makes the new frame rate. A drawing that stays longer (a hold) stays still and only moves in the last steps before the next drawing. *Grainy video* for film grain or noise that changes every frame; *Off* treats every frame as new.
+- **Never across a cut:** scene changes are found with TransNetV2 (when the AI has it – the same as Scene cut) plus a picture comparison; at a cut the last drawing simply stays.
+- **Only a part:** the preview plays the clip – **In** / **Out** (or keys `I` / `O`, or type the times) render only that part. Layers from After Effects bring the part that is seen in the comp by themselves (plus a few frames for the last drawings).
+- **Test 2 s** renders two seconds from In (or from where the clip stands) and plays them – in slow motion as slow as After Effects will play them. Fast moves, smears and impact frames can show artifacts – that's how the technique works, so check the test first.
+- **File:** ProRes 422 HQ (`.mov`, best for editing) or H.264 (`.mp4`), into *Slow motion* next to the file, next to it or a folder you choose. Slow motion files have the same length as the original with 2–8× the frames (e.g. 95.9 fps) and no sound; *smoother* files keep the sound.
+- **Then in After Effects:** **Replace the layer** – the layer gets the new clip with **Time Stretch** 200–800 %: it starts where the layer starts, on the same frame, and runs on as slow motion (*smoother*: same timing; the comp needs the higher frame rate to show it – the panel says so). **Add above the layer** does the same with a new layer (same label). Or import it, or nothing.
+- **Speed (RTX 3090, roughly):** RIFE in 1080p about real time to a few seconds per second of clip, GMFSS clearly slower – minutes per clip. *Motion detail › Lower* for 4K or when the graphics card runs out of memory. Without an NVIDIA card it runs on the CPU (very slow).
+
 **Sound in space** – makes a sound come from somewhere in the scene: what plays it (natural, old radio, phone, TV, walkie-talkie, megaphone, through a wall, underwater …), where it is (plan from above + height, 5–100 m, stereo or binaural for headphones, Doppler & delay for moving sounds) and the space around it (small room, bathroom, car, hall, church, street, open field …).
 - **Animate:** tick *Animate position* – every move sets a keyframe at the playhead (like the stopwatch in AE); `K` or ◆ adds one. **● Record** plays the sound and records how you drag it. The **◷** next to a slider (filters, compression, hiss, width, distance, air, pre-delay, reverb amount, volume) animates that slider the same way – presets set keyframes on animated sliders too. *Smooth* or *Linear* between keyframes.
 - **Keyframes** sit in one row per animated thing under the waveform: click selects, `Ctrl`/`Shift`-click adds, **drag a box** around several, drag selected ones to move them together, `Del` or right-click deletes them, `Ctrl+A` selects all.
 - **Length:** *Same as the clip* (default) – the WAV is exactly as long as the sound it was made from, the reverb fades out at the end; or *With the reverb tail* – it rings out after the end (the WAV is longer). In AE the new layer gets the same in/out points as the original (plus the tail if kept).
 - *Original* compares with the untouched sound. **Export WAV** (16/24 bit) – and with *Then in AE: Add to the comp*, the new sound goes above the original layer at the same time and the original layer is muted.
 
+## Scene packs – share clips
+
+A **scene pack** is one file (`Violet Evergarden S1.scenepack`, a ZIP inside) with clips and everything the panel knows about them: tags, ratings, labels, the names of the audio tracks (and which one was picked), thumbnails and hover strips – optionally the **AI search index** too, so AI search finds the clips right away for whoever imports it, without indexing them again.
+
+- **Create:** right-click clips (several selected), a folder in the left bar or one of My folders › **Create scene pack …** – name, made by, tags, where to save. A folder keeps its subfolders and folder settings (blend mode, color …) in the pack.
+- **Size:** *Original files* (exact copies – videos hardly get smaller in a ZIP) or *Smaller*: the videos become H.264 while packing (all audio tracks stay) – a smaller file, a bit lower quality.
+- **Import:** drop the `.scenepack` file onto the panel (onto a folder in the left bar: that folder is offered first), or right-click a folder › **Import scene pack …** (also in Tools). The panel shows the pack first – who made it, how many clips, how big, the thumbnails – and unpacks it into a folder you pick (a new subfolder named after the pack by default). Tags, ratings, labels and the picked audio tracks come along, the thumbnails are used straight away (nothing to make), the AI index goes into the folder's index (same AI model only). A folder that isn't in the library yet becomes a library folder. Clips that are already there (same size) are not unpacked again.
+- **Sharing** is the file itself – Discord, Google Drive, a USB stick. Every pack carries a short note (`READ ME.txt`): the clips are excerpts of other people's work, shared for editing practice – they belong to their owners, not to sell.
+
 ## Color correct (experimental)
 
-Select footage layers in the comp, then type **`color correct`** (or `cc`) into the search field and press Enter – or Tools › *Color correct selected layers*. The panel looks at the layer's file (10 frames over the visible part of the layer, or *this frame only*), finds where red, green and blue really start and end and puts a **Levels (Individual Controls)** first on the layer with each channel's input black/white there – in Lumetri's RGB parade every channel then reaches from 0 to 100. A few stray pixels are ignored, and so are **black bars** (letterbox/pillarbox), black frames and thin burnt-in lines at the edges – only the real picture counts. Running it again updates the same effect (*Color correct (Library)*).
+Select footage layers in the comp, then type **`color correct`** (or `cc`) into the search field and press Enter – or Tools › *Color correct selected layers*. The panel looks at the layer's file (10 frames over the visible part of the layer), finds where red, green and blue really start and end and puts a **Levels (Individual Controls)** first on the layer with each channel's input black/white there – in Lumetri's RGB parade every channel then reaches from 0 to 100. A few stray pixels are ignored, and so are **black bars** (letterbox/pillarbox), black frames and thin burnt-in lines at the edges – only the real picture counts. Running it again updates the same effect (*Color correct (Library)*).
 
 ## Listening to sounds
 
@@ -233,7 +252,7 @@ The panel takes After Effects' own panel color, highlight color and UI font – 
 - Ratings, labels, tags: `%APPDATA%\Library for After Effects\library-meta.json`
 - Downloaded ffmpeg: `%APPDATA%\Library for After Effects\ffmpeg`
 - Copies / WAVs of picked audio tracks: `%LOCALAPPDATA%\Library for After Effects\Audio track copies`
-- Own AI install: `%LOCALAPPDATA%\Library for After Effects\AI` (`venv/` Python + packages, `hf/` and `amverge/` models). ⚙ › *Updates* › *AI*: what is installed, *Check for updates*, *Update packages* (PyTorch, amverge, transformers …), *Open folder*, *Remove*, and every model on its own – *Download*, *Update* (when a newer one is online), *Re-download*, ×, or *Copy from AMVerge* when AMVerge 2 already downloaded it.
+- Own AI install: `%LOCALAPPDATA%\Library for After Effects\AI` (`venv/` Python + packages, `hf/` and `amverge/` models, `vfi/` the slow motion models). ⚙ › *Updates* › *AI*: what is installed, *Check for updates*, *Update packages* (PyTorch, amverge, transformers …), *Open folder*, *Remove*, and every model on its own – *Download*, *Update* (when a newer one is online), *Re-download*, ×, or *Copy from AMVerge* when AMVerge 2 already downloaded it.
 - Thumbnails: **one thumbnail folder** – `%LOCALAPPDATA%\Library for After Effects\Thumbnails` – with one subfolder per library folder (`030_Grunge-1a2b3c4d/` with `thumbs/`, `strips/`, `audio/`, `previews/`, `ai/`, `index.json`). ⚙ › *Thumbnails*: another place (e.g. a fast SSD), *Open*, *Clean up* (deletes thumbnails of folders no longer in the library), or *Inside each library folder* (hidden `.library_thumbnails`, travels with the library). Switching moves the existing thumbnails – nothing is made twice. Thumbnails from older versions (inside the library folders) are moved into the thumbnail folder automatically.
 
 ## Troubleshooting
@@ -256,7 +275,9 @@ tfrog.library/          the CEP extension (this folder is what gets installed)
   CSXS/manifest.xml     version lives here (ExtensionBundleVersion)
   index.html, css/, fonts/
   js/core.js            Node side: scan, cache, ffmpeg, settings, file ops, updater
-  js/app.js             panel UI
+  js/app.js             panel UI (also: scene packs)
+  js/tools.js           tools window: upscale, depth map, scene cut, slow motion, sound in space
+  ai/library_interp.py  slow motion: anime-aware frame interpolation (GMFSS Fortuna / RIFE)
   jsx/host.jsx          ExtendScript: import / insert / replace / presets
 version.json            version + sha256 of every panel file – read by the updater
 tools/release.py        bumps the version and writes version.json

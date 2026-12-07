@@ -592,6 +592,9 @@
     h += special('all', 'All', '◆', L.assets.length);
     h += special('fav', 'Favorites', '★', countKeys(L.settings.favorites));
     h += special('recent', 'Recently used', '↺', countKeys(L.settings.recent));
+    // the two add rows stay up here – what they make is listed below with the other folders
+    h += '<div class="tn add" data-act="newVf" style="padding-left:8px"' + TIP('A folder that exists only in Library – nothing is created on disk. Drag clips or library folders into it.') + '><span class="tw"></span><span class="ic">+</span><span class="nm">New folder (only in Library)</span></div>';
+    h += '<div class="tn add" data-act="addLib" style="padding-left:8px"><span class="tw"></span><span class="ic">+</span><span class="nm">Add library folder</span></div>';
     h += '<div class="sep"></div>';
     const memo = new Map(), vt = vtree(), pl = vfPlaced();
     // My folders (only in Library) stand with the library folders – library folders can go inside them
@@ -601,8 +604,6 @@
         h += '<div class="tn root err" data-root="' + esc(r.path) + '" data-rel="" data-broken="1" title="' + esc(r.error) + '" style="padding-left:8px"><span class="tw"></span><span class="ic">!</span><span class="nm">' + esc(r.name) + ' (not reachable)</span></div>';
       } else if (!vt.moved.has(fk(r.path, '')) && !pl.has(fk(r.path, ''))) h += nodeHtml(r.path, r.tree, 0, memo);
     });
-    h += '<div class="tn add" data-act="newVf" style="padding-left:8px"' + TIP('A folder that exists only in Library – nothing is created on disk. Drag clips or library folders into it.') + '><span class="tw"></span><span class="ic">+</span><span class="nm">New folder (only in Library)</span></div>';
-    h += '<div class="tn add" data-act="addLib" style="padding-left:8px"><span class="tw"></span><span class="ic">+</span><span class="nm">Add library folder</span></div>';
     T.innerHTML = h;
   }
   function nodeHtml(root, n, depth, memo) {
@@ -1519,6 +1520,9 @@
     hideDZ(); hiTree(null);
     if (!hasFiles(e)) return;
     e.preventDefault();
+    // a scene pack: the import dialog (dropped on a folder: that folder is offered first)
+    const pack = Array.prototype.slice.call(e.dataTransfer.files || []).map(f => f.path).find(p => p && /\.scenepack$/i.test(p));
+    if (pack) { importPackFile(pack, tn && !tn.dataset.coll && tn.dataset.rel !== undefined ? nodeDir(tn) : null); return; }
     if (window.TFTools && window.TFTools.isOpen()) { window.TFTools.onDrop(e); return; }
     if (e.target.closest && e.target.closest('.search')) { searchByPicture(e.dataTransfer); return; }
     const dir = tn ? nodeDir(tn) : currentDir();
@@ -1595,6 +1599,7 @@
         { label: 'New subfolder …', act: () => newVfAsk(c.id) },
         { label: 'Rename …', act: () => renameColl(c) },
         { label: 'Folder settings …', hint: 'blend / scale / color', act: () => vfSettings(c) },
+        { label: 'Create scene pack …', hint: 'to share', act: () => createPack(vfKeys(c.id).map(k => L.get(k)).filter(Boolean), { name: c.name }) },
         { label: 'Move to the top', act: () => vfMove(c.id, null), dis: !c.parent },
         { sep: true },
         { label: 'Delete folder', hint: 'files stay', act: () => deleteColl(c) }
@@ -1615,6 +1620,8 @@
       { label: 'Open in Explorer', act: () => L.openFolder(dir) },
       { label: 'New subfolder …', act: () => newFolder(dir) },
       { label: 'Add files …', act: () => addFiles(dir) },
+      { label: 'Create scene pack …', hint: 'to share', act: () => createPack(folderAssetsOnDisk(root, rel), { base: dir, name: folderLabel(root, rel, diskName(root, rel)), folders: L.packFolderCfgs(dir) }) },
+      { label: 'Import scene pack …', hint: 'into this folder', act: () => pickPackFile(dir) },
       { sep: true },
       { label: 'Folder settings …', hint: 'blend / fit', act: () => folderSettings(root, rel) },
       ...(inVf ? [{ label: 'Take out of “' + ((vfGet(inVf) || {}).name || '') + '”', hint: 'back to its place', act: () => vfUnplace([fk(root, rel)]) }] : []),
@@ -1700,6 +1707,7 @@
     items.push({ label: '', row: LABELS.slice(8).map(ldot) });
     items.push({ label: 'Tags …', hint: 'T', act: () => tagsDialog(list) });
     items.push({ label: 'Add to My folders …', hint: 'only in Library', act: () => collMenu(e, list) });
+    items.push({ label: 'Create scene pack …', hint: 'to share', act: () => createPack(list, { name: packNameFor(list) }) });
     if (S.view.kind === 'coll' && !S.ai) items.push({ label: 'Remove from this folder', hint: 'file stays', act: () => removeFromColl(S.view.id, list) });
     items.push({ label: 'Show in Explorer', act: () => L.reveal(a.path), dis: n !== 1 });
     items.push({ label: 'Copy path', act: () => { copyText(list.map(x => x.path).join('\n')); toast('Path copied'); } });
@@ -1707,7 +1715,7 @@
     showMenu(e, items);
   }
 
-  /* ---- Tools (tools.js): upscale, depth map, sound in space ---- */
+  /* ---- Tools (tools.js): upscale, depth map, scene cut, slow motion, sound in space ---- */
   function toolMenuItems(list) {
     const vis = list ? list.filter(x => /^(video|image|sequence)$/.test(x.type)) : null;
     const snd = list ? list.filter(x => L.hasSound(x)) : null;
@@ -1716,12 +1724,193 @@
       { label: 'Upscale …', hint: list ? '' : 'AI', act: go('upscale', vis), dis: !!list && !vis.length },
       { label: 'Depth map …', hint: list ? '' : 'AI', act: go('depth', vis), dis: !!list && !vis.length },
       { label: 'Scene cut …', hint: list ? '' : 'AI', act: go('scenes', list ? list.filter(x => x.type === 'video') : null), dis: !!list && !list.some(x => x.type === 'video') },
+      { label: 'Slow motion …', hint: list ? '' : 'AI', act: go('slowmo', list ? list.filter(x => /^(video|sequence)$/.test(x.type)) : null), dis: !!list && !list.some(x => /^(video|sequence)$/.test(x.type)) },
       { label: 'Sound in space …', act: go('sound', snd && snd.slice(0, 1)), dis: !!list && !snd.length }
     ].concat(list ? [] : [
       { sep: true },
       { label: 'Color correct selected layers', hint: 'beta', act: () => colorCorrect(false) },
-      { label: 'Color correct – this frame only', sub: true, act: () => colorCorrect(true) }
+      { sep: true },
+      { label: 'Import scene pack …', act: () => pickPackFile(null) }
     ]);
+  }
+
+  /* ================= Scene packs: clips + tags/ratings/labels/thumbnails (+ AI index) in one file to share ================= */
+  const bytesTxt = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? Math.round(n / 1e6) + ' MB' : Math.max(1, Math.round((n || 0) / 1e3)) + ' KB';
+  function folderAssetsOnDisk(root, rel) { return L.assets.filter(a => a.root === root && (!rel || a.folder === rel || String(a.folder || '').indexOf(rel + '/') === 0)); }
+  function packNameFor(list) {
+    const v = S.view;
+    if (v.kind === 'folder') return folderLabel(v.rootPath, v.rel, diskName(v.rootPath, v.rel));
+    if (v.kind === 'coll') { const c = vfGet(v.id); if (c) return c.name; }
+    const a = list[0];
+    return a ? (Core.path.basename(a.dir) || a.name) : 'Scene pack';
+  }
+  // a modal with a progress bar; set(pct, what, meta), close()
+  function progressModal(title, onStop) {
+    openModal(esc(title), '<div class="pk-prog"><div class="pk-what" id="pkWhat">Starting …</div><span class="tl-pg big"><i id="pkBar" style="width:0%"></i></span><div class="hint mono" id="pkMeta"></div></div>',
+      [{ label: 'Stop', click: () => onStop() }], md => { md._busy = true; });
+    return {
+      set(pct, what, meta) {
+        const b = $('#pkBar'), w = $('#pkWhat'), m = $('#pkMeta');
+        if (b && pct != null) b.style.width = Math.max(0, Math.min(100, pct)) + '%';
+        if (w && what != null) w.textContent = what;
+        if (m && meta != null) m.textContent = meta;
+      },
+      close() { if (modalOpen() && $('#pkBar')) closeModal(null); }
+    };
+  }
+  async function createPack(list, o) {
+    if (L.packBusy()) { toast('A scene pack is being made or unpacked already.', true); return; }
+    const items = L.packItems(list || [], o.base || null);
+    if (!items.length) { toast('No clips to pack – videos, pictures, image sequences and sounds go in.', true); return; }
+    const inf = L.packInfoOf(items), s = L.settings;
+    const name0 = Core.path.basename(String(o.name || 'Scene pack')) || 'Scene pack';
+    const file0 = Core.path.join(L.packDefaultDir(), (String(name0).replace(/[\\/:*?"<>|]/g, '_').trim() || 'Scene pack') + Core.PACK_EXT);
+    const vids = items.filter(x => x.a.type === 'video').length;
+    const radio = (v, label, hint, on) => '<label class="schk radio"><input type="radio" name="pkSize" value="' + v + '"' + (on ? ' checked' : '') + '><span>' + label + ' <span class="hint">' + hint + '</span></span></label>';
+    const res = await openModal('Create scene pack',
+      '<div class="fr"><label>Name</label><input id="pkName" type="text" value="' + esc(name0) + '"></div>' +
+      '<div class="fr"><label>Made by</label><input id="pkBy" type="text" value="' + esc(s.packCreator || '') + '" placeholder="your name"></div>' +
+      '<div class="fr"><label>Tags</label><input id="pkTags" type="text" placeholder="e.g. violet evergarden, rain, letters"></div>' +
+      '<p class="hint">' + plural(inf.n, 'clip') + ' · ' + bytesTxt(inf.bytes) + (inf.ai ? ' · ' + inf.ai + ' in the AI index' : '') + ' – with their tags, ratings, labels, audio track names and thumbnails.</p>' +
+      '<h3>Size</h3>' +
+      radio('orig', 'Original files', '– exact copies (' + bytesTxt(inf.bytes) + '). Videos hardly get smaller in a ZIP.', true) +
+      radio('small', 'Smaller', vids ? '– the ' + plural(vids, 'video') + ' become H.264 while packing: smaller file, a bit lower quality, takes a while.' : '– nothing to make smaller here', false) +
+      '<label class="schk"' + TIP('The AI search vectors of the clips go along – AI search finds them right away for whoever imports the pack, without indexing them again (if they use the same AI model).') + '><input type="checkbox" id="pkAi"' + (inf.ai ? ' checked' : ' disabled') + '><span>Include the AI search index <span class="hint">' + (inf.ai ? '(' + inf.ai + ' of ' + inf.n + ')' : '(none of these clips is indexed yet)') + '</span></span></label>' +
+      '<h3>Save as</h3><div class="fr"><input id="pkFile" type="text" value="' + esc(file0) + '"><button class="btn sm" id="pkPick">…</button></div>' +
+      '<p class="hint">Share the file itself – Discord, Google Drive … A short note goes into every pack: the clips belong to their owners (shared for editing practice, not to sell).</p>',
+      [{ label: 'Cancel', value: null }, {
+        label: 'Create pack', pri: true, value: md => ({
+          name: $('#pkName', md).value.trim() || name0, by: $('#pkBy', md).value.trim(), tags: $('#pkTags', md).value.split(/[,;]/).map(t => t.trim()).filter(Boolean),
+          small: ($('input[name=pkSize]:checked', md) || {}).value === 'small', ai: $('#pkAi', md).checked, file: $('#pkFile', md).value.trim()
+        })
+      }], md => {
+        md.querySelector('.dlg').classList.add('wide');
+        if (!vids) { const r = $('input[value=small]', md); if (r) r.disabled = true; }
+        $('#pkPick', md).addEventListener('click', () => {
+          const cur = $('#pkFile', md).value.trim();
+          const p = CEP.saveDialog('Save the scene pack as', Core.path.dirname(cur), ['scenepack'], Core.path.basename(cur));
+          if (p) $('#pkFile', md).value = /\.scenepack$/i.test(p) ? p : p + Core.PACK_EXT;
+        });
+        // the file name follows the pack's name until it was changed by hand
+        let touched = false;
+        $('#pkFile', md).addEventListener('input', () => { touched = true; });
+        $('#pkName', md).addEventListener('input', () => {
+          if (touched) return;
+          const f = $('#pkFile', md), nm = $('#pkName', md).value.replace(/[\\/:*?"<>|]/g, '_').trim() || 'Scene pack';
+          f.value = Core.path.join(Core.path.dirname(f.value), nm + Core.PACK_EXT);
+        });
+      });
+    if (!res) return;
+    let file = res.file || file0;
+    if (!/\.scenepack$/i.test(file)) file += Core.PACK_EXT;
+    if (Core.path.basename(file) === file) file = Core.path.join(L.packDefaultDir(), file);
+    if (L.fileExists(file) && !window.confirm(Core.path.basename(file) + ' is already there. Replace it?')) return;
+    s.packCreator = res.by;
+    s.packDir = Core.path.dirname(file);
+    L.saveSettings();
+    const pm = progressModal('Creating scene pack', () => L.packStop());
+    const t0 = Date.now();
+    try {
+      const r = await L.packCreate({ file, name: res.name, creator: res.by, tags: res.tags, items, folders: o.folders || [], smaller: res.small, ai: res.ai }, ev => {
+        if (ev.phase === 'convert') pm.set(ev.pct, 'Making it smaller: ' + ev.name, 'video ' + (ev.i + 1) + ' of ' + ev.n);
+        else if (ev.phase === 'pack') {
+          const el = (Date.now() - t0) / 1000, pct = ev.total ? ev.done / ev.total * 100 : 0;
+          pm.set(pct, ev.name ? 'Packing ' + ev.name : 'Packing …', bytesTxt(ev.done) + ' of ' + bytesTxt(ev.total) + (pct > 3 && el > 3 ? ' · about ' + Math.max(1, Math.round(el * (100 - pct) / pct)) + ' s left' : ''));
+        }
+      });
+      pm.close();
+      const go = await openModal('Scene pack ready',
+        '<p><b>' + esc(res.name) + '</b> – ' + plural(r.count, 'clip') + ' · ' + bytesTxt(r.bytes) + (r.ai ? ' · AI index for ' + r.ai : '') + '</p><p class="hint mono">' + esc(file) + '</p>' +
+        '<p class="hint">Whoever gets it drops the file on their Library panel (or right-click a folder › Import scene pack).</p>',
+        [{ label: 'Show in Explorer', value: 'show' }, { label: 'Close', pri: true, value: null }]);
+      if (go === 'show') L.reveal(file);
+    } catch (e) {
+      pm.close();
+      if (e.stopped) toast('Scene pack stopped – nothing was saved.');
+      else toast('Scene pack: ' + e.message, true);
+    }
+  }
+  function pickPackFile(dir) {
+    const r = CEP.openDialog(false, false, 'Import a scene pack', '', ['scenepack']);
+    if (r === null) { askText('Import a scene pack', 'Path').then(p => { if (p) importPackFile(p, dir); }); return; }
+    if (r[0]) importPackFile(r[0], dir);
+  }
+  async function importPackFile(file, preferDir) {
+    if (L.packBusy()) { toast('A scene pack is being made or unpacked already.', true); return; }
+    let pk;
+    try { pk = await L.packOpen(file); } catch (e) { toast('Scene pack: ' + e.message, true); return; }
+    const info = pk.info, s = L.settings;
+    const thumbs = await L.packThumbs(pk, 24).catch(() => []);
+    const roots = L.roots.filter(r => !r.error).map(r => r.path);
+    const dirs = [];
+    [preferDir, s.packImportDir].concat(roots).forEach(d => { if (d && !dirs.some(x => Core.normKey(x) === Core.normKey(d))) dirs.push(d); });
+    const dopt = (d, i) => '<option value="' + i + '">' + esc(Core.path.basename(d) || d) + (roots.some(r => Core.normKey(r) === Core.normKey(d)) ? ' (library folder)' : '') + ' – ' + esc(d) + '</option>';
+    const nAi = info.ai && info.ai.rows ? info.ai.rows.length : 0, aiOk = nAi && info.ai.model === L.aiModel();
+    const when = info.created ? new Date(info.created).toLocaleDateString() : '';
+    const res = await openModal('Import scene pack',
+      '<div class="pk-head"><b>' + esc(info.name || 'Scene pack') + '</b><span class="hint">' + [info.creator ? 'by ' + esc(info.creator) : '', when, plural(info.clips.length, 'clip'), bytesTxt(pk.bytes), info.smaller ? 'made smaller (H.264)' : ''].filter(Boolean).join(' · ') + '</span></div>' +
+      (info.tags && info.tags.length ? '<div class="pk-tags">' + info.tags.map(t => '<span class="pk-tag">' + esc(t) + '</span>').join('') + '</div>' : '') +
+      (info.description ? '<p>' + esc(info.description) + '</p>' : '') +
+      (thumbs.length ? '<div class="pk-thumbs">' + thumbs.map(t => '<span' + TIP(t.name) + '><img src="' + esc(Core.fileUrl(t.path)) + '" alt="">' + (t.label ? '<i style="background:' + esc(labelColor(t.label)) + '"></i>' : '') + '</span>').join('') +
+        (info.clips.length > thumbs.length ? '<span class="pk-more">+' + (info.clips.length - thumbs.length) + '</span>' : '') + '</div>' : '') +
+      '<h3>Where</h3>' +
+      '<div class="fr"><label>Into</label><select id="pkDir">' + dirs.map(dopt).join('') + '<option value="pick">Choose a folder …</option></select></div>' +
+      '<div class="fr"><label>New folder</label><input id="pkSub" type="text" value="' + esc(String(info.name || 'Scene pack').replace(/[\\/:*?"<>|]/g, '_').trim()) + '" placeholder="(none – straight into it)"></div>' +
+      '<p class="hint" id="pkWhere"></p>' +
+      '<label class="schk"><input type="checkbox" id="pkMeta" checked><span>Tags, ratings, labels and the picked audio tracks</span></label>' +
+      (nAi ? '<label class="schk"' + TIP(aiOk ? 'AI search finds these clips right away – no indexing.' : 'The pack was indexed with another AI model (' + info.ai.model + ') – AI search indexes the clips again.') + '><input type="checkbox" id="pkAi"' + (aiOk ? ' checked' : ' disabled') + '><span>AI search index <span class="hint">' + (aiOk ? '(' + nAi + ' clips)' : '– another AI model, indexed again') + '</span></span></label>' : '') +
+      '<p class="hint pk-note">' + esc(info.note || Core.PACK_NOTE) + '</p>',
+      [{ label: 'Cancel', value: null }, {
+        label: 'Import', pri: true, value: md => {
+          const v = $('#pkDir', md).value, dir = dirs[+v];
+          return dir ? { dir, sub: $('#pkSub', md).value.replace(/[\\/:*?"<>|]/g, '_').trim(), meta: $('#pkMeta', md).checked, ai: !!($('#pkAi', md) && $('#pkAi', md).checked) } : null;
+        }
+      }], md => {
+        md.querySelector('.dlg').classList.add('wide');
+        const where = () => {
+          const v = $('#pkDir', md).value, dir = dirs[+v], sub = $('#pkSub', md).value.replace(/[\\/:*?"<>|]/g, '_').trim();
+          const el = $('#pkWhere', md);
+          if (!dir) { el.textContent = ''; return; }
+          const dest = sub ? Core.path.join(dir, sub) : dir;
+          const inLib = roots.some(r => { const a = Core.normKey(r), b = Core.normKey(dest); return b === a || b.indexOf(a + '/') === 0; });
+          el.textContent = dest + (inLib ? '' : ' – becomes a library folder');
+        };
+        $('#pkDir', md).addEventListener('change', async () => {
+          const sel = $('#pkDir', md);
+          if (sel.value !== 'pick') { where(); return; }
+          const p = await pickFolderInline('Where should the clips go?');
+          if (p) { dirs.push(p); const o = document.createElement('option'); o.value = String(dirs.length - 1); o.textContent = (Core.path.basename(p) || p) + ' – ' + p; sel.insertBefore(o, sel.lastElementChild); sel.value = o.value; }
+          else sel.value = '0';
+          where();
+        });
+        $('#pkSub', md).addEventListener('input', where);
+        where();
+      });
+    if (!res) return;
+    const dest = res.sub ? Core.path.join(res.dir, res.sub) : res.dir;
+    s.packImportDir = res.dir;
+    L.saveSettings();
+    const pm = progressModal('Importing scene pack', () => L.packStop());
+    const t0 = Date.now();
+    try {
+      const r = await L.packImport(pk, { dest, meta: res.meta, ai: res.ai }, ev => {
+        if (ev.phase === 'unpack') {
+          const el = (Date.now() - t0) / 1000, pct = ev.total ? ev.done / ev.total * 100 : 0;
+          pm.set(pct, 'Unpacking ' + (ev.name || ''), bytesTxt(ev.done) + ' of ' + bytesTxt(ev.total) + (pct > 3 && el > 3 ? ' · about ' + Math.max(1, Math.round(el * (100 - pct) / pct)) + ' s left' : ''));
+        } else if (ev.phase === 'finish') pm.set(100, 'Tags, thumbnails, AI index …', '');
+      });
+      pm.close();
+      await L.scanAll();
+      if (r.root) {
+        const rel = Core.path.relative(r.root, dest).replace(/\\/g, '/');
+        if (rel === '' || L.roots.some(x => x.path === r.root)) setView({ kind: 'folder', rootPath: r.root, rel: rel === '.' ? '' : rel });
+      }
+      toast(plural(r.count, 'clip') + ' imported' + (r.skipped ? ' (' + r.skipped + ' file' + (r.skipped > 1 ? 's were' : ' was') + ' there already)' : '') + (r.added ? ' – new library folder' : ''));
+    } catch (e) {
+      pm.close();
+      if (e.stopped) { toast('Import stopped – what was unpacked stays in ' + dest + '.'); L.scanAll(); }
+      else toast('Scene pack: ' + e.message, true);
+    }
   }
 
   /* ---- Color correct (experimental): Levels (Individual Controls) on the selected layers, R/G/B input

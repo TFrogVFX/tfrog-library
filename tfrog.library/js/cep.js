@@ -39,14 +39,22 @@
       }
     },
     // file/folder dialog via CEP (window.cep.fs)
-    openDialog: function (multi, dirs, title, initial) {
+    openDialog: function (multi, dirs, title, initial, types) {
       var fsx = window.cep && window.cep.fs;
       if (!fsx) return null;
       var r = fsx.showOpenDialogEx
-        ? fsx.showOpenDialogEx(!!multi, !!dirs, title || '', initial || '', [])
-        : fsx.showOpenDialog(!!multi, !!dirs, title || '', initial || '', []);
+        ? fsx.showOpenDialogEx(!!multi, !!dirs, title || '', initial || '', types || [])
+        : fsx.showOpenDialog(!!multi, !!dirs, title || '', initial || '', types || []);
       if (!r || r.err || !r.data) return [];
       return r.data;
+    },
+    // "Save as" – the chosen path, '' when cancelled, null without CEP
+    saveDialog: function (title, initial, types, name) {
+      var fsx = window.cep && window.cep.fs;
+      if (!fsx || !fsx.showSaveDialogEx) return null;
+      var r = fsx.showSaveDialogEx(title || '', initial || '', types || [], name || '');
+      if (!r || r.err || !r.data) return '';
+      return String(r.data);
     }
   };
 })();
