@@ -77,6 +77,7 @@ Scene cutters like AMVerge save a picture next to every clip (`Show_0001.mp4` + 
 |------------------------------------------|-----------------------------------------------------------------------------------------|
 | **Double-click** / **Enter**             | Adds the asset to the active comp – at the playhead, above the selected layer, with the folder's blend/fit |
 | **Drag** a card out of the panel and let go over After Effects | Added to the active comp at the playhead (same as double-click) |
+| Several assets + hold **`Ctrl`** (double-click, Enter or drag) | One after another on the timeline instead of stacked – each starts where the previous ends |
 | Right-click                              | Add with Screen/Add/Multiply/…, replace selected layers, import only, favorite, show in Explorer |
 | Hover                                    | Scrub through 10 frames of the clip with the mouse (or play a preview video – ⚙ › *General*) |
 | `Ctrl+F` or `/`                          | Search (names and folders)                                                              |
@@ -84,6 +85,8 @@ Scene cutters like AMVerge save a picture next to every clip (`Show_0001.mp4` + 
 | `−` / `+` (Grid: N cols), `Ctrl` + mouse wheel | Number of columns (1–12)                                                       |
 | Arrows, `Ctrl+A`, `Shift`/`Ctrl`-click   | Selection                                                                               |
 | `F`                                      | Toggle favorite                                                                         |
+| `1`–`5` / `0`                            | Star rating / remove rating                                                             |
+| `T`                                      | Tags of the selected assets                                                             |
 | `F5`                                     | Rescan                                                                                  |
 | FFX preset: double-click or drag into AE | Applied to the selected layers                                                          |
 
@@ -114,6 +117,19 @@ Folders the panel creates in AE carry a small tag in their comment (`[lib:…]`)
 
 > **How drag works:** After Effects doesn't accept drags from extension panels. So the panel doesn't use the browser's drag & drop (that would show a 🚫 cursor over AE): it keeps the mouse while you hold the button, shows a small preview of the card inside the panel and a copy cursor everywhere. Let go outside the panel = add to the active comp at the playhead. Let go on a folder in the left bar = move the files there. `Esc` cancels.
 
+### Ratings, labels, tags, collections
+
+- Right-click an asset: **Rating** (★1–5, keys `1`–`5`, `0` removes), **Label** (7 colors, shown as a dot and a line under the thumbnail), **Tags …** (`T`) and **Add to collection …**. All work on several selected assets at once.
+- **Tags** are found by the normal search; `#fire` shows only assets with a tag that starts with “fire”.
+- **Collections** appear under *Recently used* in the left bar – drag assets onto them to add, right-click to rename/delete. An asset can be in many collections; the files are not moved or copied.
+- Kept in `%APPDATA%\tfrog\library\library-meta.json` (not in the files). Moving a file inside the panel keeps its rating, label, tags and collections.
+
+### Filter buttons
+
+Next to *All / Video / Image …*:
+- **Unused** – only what is not in the open After Effects project yet. Assets that are already in the project have a green **AE** badge (updated when you come back to the panel and after adding).
+- **+** makes your own filter button: type, length (min/max seconds), resolution (720p … 4K), landscape/portrait/square, with/without sound, with/without alpha, rating, label, tag. Right-click a button to edit or delete it. Several buttons can be on at once – then everything has to match; they also filter AI results.
+
 ## AI search
 
 Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe what you're looking for and press Enter – clips and images are sorted by how well they match. It uses Google's **SigLIP 2** (`google/siglip2-so400m-patch16-naflex`) on your graphics card and looks at the thumbnail plus the 10 frames of the hover strip of every clip.
@@ -124,6 +140,10 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 - The model is unloaded after 15 minutes without use (⚙ › *Unload after*), so the VRAM is free for After Effects.
 
 **Scenes around a hit:** right-click a result › **Show in its folder** jumps to the clip in its folder (e.g. the episode), selected in the middle of the panel with its neighbouring scenes around it. **← AI results** in the breadcrumb goes back to the search. Works from favorites, recent and the normal search too.
+
+**Similar scenes:** right-click a clip or image › **Find similar scenes** – all clips that look like it, best first (the clip has to be in the AI index).
+
+**Search by picture:** drop a picture from Explorer onto the search field, or copy one (screenshot, browser …) and paste it into the search field with `Ctrl+V`.
 
 **Search in several folders:** with ✦ AI on, click **in: all folders ▾** above the results and tick the folders (or *Everything*).
 
@@ -155,7 +175,8 @@ Folders with thousands of clips stay fast: only the visible cards exist in the p
 ## Where things are
 
 - Panel: `%APPDATA%\Adobe\CEP\extensions\tfrog.library`
-- Settings & favorites: `%APPDATA%\tfrog\library\settings.json`
+- Settings, favorites, collections, filter buttons: `%APPDATA%\tfrog\library\settings.json`
+- Ratings, labels, tags: `%APPDATA%\tfrog\library\library-meta.json`
 - Downloaded ffmpeg: `%APPDATA%\tfrog\library\ffmpeg`
 - Thumbnails: **one thumbnail folder** – `%LOCALAPPDATA%\tfrog\Library\Thumbnails` – with one subfolder per library folder (`030_Grunge-1a2b3c4d/` with `thumbs/`, `strips/`, `audio/`, `previews/`, `ai/`, `index.json`). ⚙ › *Thumbnails*: another place (e.g. a fast SSD), *Open*, *Clean up* (deletes thumbnails of folders no longer in the library), or *Inside each library folder* (hidden `.tfrog_library`, travels with the library). Switching moves the existing thumbnails – nothing is made twice. Thumbnails from older versions (inside the library folders) are moved into the thumbnail folder automatically.
 

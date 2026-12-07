@@ -131,8 +131,41 @@ body.noside #side, body.noside #resizer { display: none; }
 .t-sequence .b-type, .t-preset .b-type { color: var(--acc); }
 .b-dur { right: 4px; bottom: 4px; }
 .b-dur:empty { display: none; }
-.b-alpha { left: 4px; bottom: 4px; color: var(--acc); display: none; }
+.bl { position: absolute; left: 4px; bottom: 4px; display: flex; gap: 3px; pointer-events: none; }
+.bl .b { position: static; }
+.b-alpha { color: var(--acc); display: none; }
 .card.alpha .b-alpha { display: block; }
+.b-ae { display: none; color: #7ee787; }
+.card.inproj .b-ae { display: block; }
+.b-rate { color: #f5c542; letter-spacing: -1px; }
+.b-rate:empty { display: none; }
+.card.lab .nm::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--lbl); margin-right: 5px; vertical-align: 1px; }
+.card.lab .th { box-shadow: inset 0 -2px 0 var(--lbl); }
+#fchips { display: inline-flex; align-items: center; gap: 4px; }
+#fchips:not(:empty)::before { content: ''; width: 1px; height: 14px; background: var(--line2); margin: 0 3px; }
+#chips #fchips button.fc.on { background: transparent; color: var(--acc); border-color: var(--acc); }
+#chips #fchips button.add { border-style: dashed; padding: 2px 7px; }
+.menu .mrow { cursor: default; }
+.menu .mrow:hover { background: transparent; color: inherit; }
+.menu .mrow .opts { display: flex; gap: 2px; }
+.menu .mrow .opts b { font-weight: 400; cursor: pointer; padding: 0 4px; border-radius: 3px; color: var(--mut); }
+.menu .mrow .opts b:hover { background: var(--line2); color: var(--tx); }
+.menu .mrow .opts b.on { color: #f5c542; }
+.menu .mrow .opts b.dot { width: 11px; height: 11px; padding: 0; margin: 2px 2px; border-radius: 50%; border: 1px solid transparent; }
+.menu .mrow .opts b.dot.on { border-color: var(--tx); }
+.tagbox { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; min-height: 22px; }
+.tagbox .tg2 { font-size: 11px; border: 1px solid var(--line2); border-radius: 999px; padding: 1px 4px 1px 8px; display: inline-flex; gap: 4px; align-items: center; }
+.tagbox .tg2 i { font-style: normal; cursor: pointer; color: var(--mut); padding: 0 3px; }
+.tagbox .tg2 i:hover { color: var(--tx); }
+.tagbox .tg2 small { color: var(--mut); }
+.tagbox .tg2.part { opacity: .65; border-style: dashed; }
+.tagsugg { display: flex; flex-wrap: wrap; gap: 4px; }
+.tagsugg span { font-size: 10.5px; color: var(--mut); cursor: pointer; border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; }
+.tagsugg span:hover { color: var(--tx); border-color: var(--line2); }
+.fgrid { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; }
+.fgrid label { color: var(--mut); white-space: nowrap; }
+.fgrid .two { display: flex; gap: 6px; align-items: center; }
+.fgrid .two input { width: 70px; }
 .b-fav { right: 4px; top: 4px; color: var(--acc); display: none; }
 .card.fav .b-fav { display: block; }
 .card.loading .th::after { content: ''; position: absolute; left: 0; bottom: 0; height: 2px; width: 40%; background: var(--acc); animation: load 1s ease-in-out infinite; }
@@ -369,3 +402,6 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 #crumb .back:hover { border-color: var(--acc); }
 .card.flash { animation: cflash 1.3s ease-out; }
 @keyframes cflash { 0%, 40% { box-shadow: 0 0 0 3px var(--acc); } 100% { box-shadow: 0 0 0 1px var(--acc); } }
+#ghost em { display: none; font-style: normal; font-size: 9.5px; padding: 0 6px 3px; color: var(--acc); }
+#ghost.seq em { display: block; }
+.card.t-audio.snd .bl, .card.snd:hover .bl, .card.aplay .bl { left: 30px; }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.0
+- **One after another:** hold `Ctrl` while double-clicking, pressing Enter or dropping several assets – they are placed one after another on the timeline (from the playhead) instead of stacked. Right-click › *Add one after another*.
+- **AI: Find similar scenes** (right-click a clip/image) and **search by picture** (drop a picture on the search field or paste one with `Ctrl+V`).
+- **Filter buttons:** *Unused* (not in the open AE project yet) and your own buttons via **+** (length, resolution, format, sound, alpha, rating, label, tag); they combine and also filter AI results.
+- **In this project:** green *AE* badge on assets that are already in the open After Effects project.
+- **Ratings, color labels, tags, collections:** right-click or keys `1`–`5`/`0` and `T`; `#tag` in the search; collections in the left bar (drag assets onto them). Moving a file in the panel keeps all of it.
+
 ## 1.7.2
 - Right-click › **Show in its folder** (AI results, search, favorites, recent): jumps to the clip in its folder with the neighbouring scenes around it; **← AI results** in the breadcrumb goes back.
 
