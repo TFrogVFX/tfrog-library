@@ -498,9 +498,10 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 .sc-meta { font-size: 10.5px; color: var(--mut); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* slow motion: the clip with In / Out, the test result */
 .sm-pv { position: absolute; inset: 0; display: flex; flex-direction: column; }
-.sm-stage { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-.sm-stage video, .sm-stage img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
-.sm-stage video { width: 100%; height: 100%; background: #000; }
+.sm-stage { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #000; }
+/* one picture fills the stage (the whole frame, letterboxed) – the thumbnail is only the fallback */
+.sm-stage video, .sm-stage img { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; object-fit: contain; display: block; }
+.sm-stage [hidden] { display: none !important; }
 .sm-no { position: absolute; left: 8px; right: 8px; bottom: 8px; text-align: center; color: var(--mut); font-size: 11px; }
 .sm-bar { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 6px; background: var(--bg2); border-top: 1px solid var(--line); }
 .sm-t { width: 64px; font-family: var(--mono); font-size: 11px; }

@@ -1,6 +1,6 @@
 {
-  "version": "1.16.0",
-  "notes": "Slow motion for anime (AI frame interpolation: GMFSS Fortuna / RIFE, repeated drawings skipped, never across cuts, Replace with Time Stretch in AE). Scene packs to share clips with tags, labels, thumbnails and AI index. New folder / Add library folder under Recently used. Color correct: no more 'this frame only'.",
+  "version": "1.16.1",
+  "notes": "Slow motion: the preview shows the whole clip again (it was cut in two).",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "f90f8edb088823a13aef7bf2ada1adc3fefdae338d99e7206284a084b51681ce",
+      "sha256": "137fef5d7fb77f99b1be94db6274e054335f1cae6500e61e5cd829d7ab2288ce",
       "size": 1851
     },
     {
@@ -39,8 +39,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "6d4aee6befb9b9b644f8e434668c7cb644bceb1edc2877cb84d21a71625c6d0c",
-      "size": 50054
+      "sha256": "158a337ed83a872d66f3bdaf349c676c8aabcdef42286da356830d11625aea90",
+      "size": 50217
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -79,7 +79,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "1d16c56f3373cc24f2c20a3487f6929773f0dce93caa2f5f7f78d850ac42dae5",
+      "sha256": "11236f9bd6d9ac8348a5d0b3265fe5082b43bcde3dd5e964ea6a3f15cef13fa3",
       "size": 57565
     }
   ]

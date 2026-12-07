@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.16.1
+- **Slow motion preview fixed:** the clip showed cut in two (the video squeezed next to its own thumbnail). Now one picture fills the preview – the whole frame, with black bars where needed.
+
 ## 1.16.0
 - **Slow motion** (Tools, AI): frame interpolation made for anime – 2×/4×/8× slow motion or smoother motion at a higher frame rate (24 → 60 …). *Best for anime – GMFSS Fortuna* or *Fast – RIFE 4.6*, one download the first time (≈ 100 MB, from the MIT-licensed vsgmfss_fortuna package – only its network code and weights).
   - Anime on twos/threes: repeated drawings are found and only the real changes are interpolated, with the right in-between times; holds stay still. Never across a scene cut (TransNetV2 + picture comparison).
