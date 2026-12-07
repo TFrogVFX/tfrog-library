@@ -477,7 +477,9 @@
     x: 1.5, y: 1.5, h: 0, pan: 70, dist: 60, air: 40, vol: 0, mode: 'st', loop: true, bits: 24, range: 10, doppler: true,
     sp: 'Natural', rm: 'Small room', animate: false, smooth: true, keys: []
   });
-  const SND = { S: null, ctx: null, ch: null, buf: null, src: null, nsrc: null, startAt: 0, off: 0, playing: false, peaks: null, file: null, rec: false, recLast: -1, selKey: -1, busy: false, irT: 0, raf: 0, drag: null };
+  // sliders that can be animated (the others rebuild the reverb or the distortion curve)
+  const ANIM = ['hp', 'lp', 'pkF', 'pkG', 'comp', 'noise', 'pan', 'dist', 'air', 'pre', 'wet', 'vol'];
+  const SND = { S: null, ctx: null, ch: null, buf: null, src: null, nsrc: null, startAt: 0, off: 0, playing: false, peaks: null, file: null, rec: false, recLast: -1, ksel: new Set(), busy: false, irT: 0, raf: 0, drag: null };
 
   function SS() {
     if (SND.S) return SND.S;
@@ -485,6 +487,8 @@
     const S = Object.assign({}, SDEF);
     for (const k in SDEF) if (typeof o[k] === typeof SDEF[k] && k !== 'keys') S[k] = o[k];
     S.keys = [];
+    S.pa = {}; // slider k is animated
+    S.pk = {}; // its keyframes [{ t, v }]
     SND.S = S;
     return S;
   }
@@ -550,23 +554,29 @@
     line(n.mix, n.lim, n.out);
     let lastDrive = -1;
     // how: 'set' (now), 'live' (glide while playing) or a time (automation for the export)
-    n.apply = (o, how) => {
+    n.apply = (o, how, anim) => {
       const ny = c.sampleRate / 2 - 100;
       const set = (p, v) => {
         if (how === 'live') p.setTargetAtTime(v, c.currentTime, 0.03);
         else if (typeof how === 'number') p.linearRampToValueAtTime(v, how);
         else p.value = v;
       };
-      if (typeof how !== 'number') {
+      // automation (a time) only touches what is animated
+      const num = typeof how === 'number', w = k => !num || (anim && anim.has(k));
+      if (!num) {
         n.mono.channelCount = o.mono ? 1 : 2;
-        const hp = Math.min(o.hp, ny), lp = Math.min(o.lp, ny);
-        set(n.hp.frequency, hp); set(n.hp2.frequency, hp); set(n.lp.frequency, lp); set(n.lp2.frequency, lp);
-        set(n.pk.frequency, o.pkF); set(n.pk.gain, o.pkG);
         if (o.drive !== lastDrive) { n.ws.curve = o.drive > 0 ? curve(o.drive / 100) : null; lastDrive = o.drive; }
-        const a = o.comp / 100; set(n.comp.threshold, -40 * a); set(n.comp.ratio, 1 + 7 * a);
-        set(n.noiseG.gain, Math.pow(o.noise / 100, 2) * 0.25);
-        set(n.pre.delayTime, o.pre / 1000); set(n.wet.gain, o.wet / 100 * 0.9); set(n.out.gain, Math.pow(10, o.vol / 20));
       }
+      const hp = Math.min(o.hp, ny), lp = Math.min(o.lp, ny);
+      if (w('hp')) { set(n.hp.frequency, hp); set(n.hp2.frequency, hp); }
+      if (w('lp')) { set(n.lp.frequency, lp); set(n.lp2.frequency, lp); }
+      if (w('pkF')) set(n.pk.frequency, o.pkF);
+      if (w('pkG')) set(n.pk.gain, o.pkG);
+      if (w('comp')) { const a = o.comp / 100; set(n.comp.threshold, -40 * a); set(n.comp.ratio, 1 + 7 * a); }
+      if (w('noise')) set(n.noiseG.gain, Math.pow(o.noise / 100, 2) * 0.25);
+      if (w('pre')) set(n.pre.delayTime, o.pre / 1000);
+      if (w('wet')) set(n.wet.gain, o.wet / 100 * 0.9);
+      if (w('vol')) set(n.out.gain, Math.pow(10, o.vol / 20));
       // what changes with the position (animated)
       const q = geo(o), bin = o.mode === 'bin';
       set(n.dop.delayTime, o.doppler ? Math.min(0.99, q.d / 343) : 0);
@@ -601,14 +611,90 @@
     };
     return { x: cr('x'), y: cr('y'), h: cr('h') };
   }
-  const stateAt = t => Object.assign({}, SS(), posAt(t));
+  // slider values in slider space (log for frequencies), so a sweep sounds even
+  const sc = (k, v) => { const p = P[k]; return p.log ? 1000 * Math.log(v / p.min) / Math.log(p.max / p.min) : v; };
+  const unsc = (k, x) => { const p = P[k]; x = Math.max(p.log ? 0 : p.min, Math.min(p.log ? 1000 : p.max, x)); return p.log ? p.min * Math.pow(p.max / p.min, x / 1000) : x; };
+  function interp1(K, t, smooth) {
+    if (t <= K[0].t) return K[0].s;
+    const n = K.length - 1;
+    if (t >= K[n].t) return K[n].s;
+    let i = 0;
+    while (i < n && K[i + 1].t < t) i++;
+    const a = K[i], b = K[i + 1], u = (t - a.t) / Math.max(1e-6, b.t - a.t);
+    if (!smooth) return a.s + (b.s - a.s) * u;
+    const p0 = K[Math.max(0, i - 1)], p3 = K[Math.min(n, i + 2)];
+    const m1 = (b.s - p0.s) / Math.max(1e-6, b.t - p0.t) * (b.t - a.t), m2 = (p3.s - a.s) / Math.max(1e-6, p3.t - a.t) * (b.t - a.t);
+    const u2 = u * u, u3 = u2 * u;
+    return (2 * u3 - 3 * u2 + 1) * a.s + (u3 - 2 * u2 + u) * m1 + (-2 * u3 + 3 * u2) * b.s + (u3 - u2) * m2;
+  }
+  const isAnim = k => { const S = SS(); return !!(S.pa[k] && S.pk[k] && S.pk[k].length); };
+  function pVal(k, t) {
+    const S = SS();
+    if (!isAnim(k)) return S[k];
+    return unsc(k, interp1(S.pk[k].map(x => ({ t: x.t, s: sc(k, x.v) })), t, S.smooth));
+  }
+  const animSet = () => new Set(ANIM.filter(isAnim));
+  const anyAnim = () => { const S = SS(); return (S.animate && S.keys.length > 0) || ANIM.some(isAnim); };
+  function stateAt(t) {
+    const o = Object.assign({}, SS(), posAt(t));
+    ANIM.forEach(k => { if (isAnim(k)) o[k] = pVal(k, t); });
+    return o;
+  }
   function setKey(t, p) {
     const S = SS(), K = S.keys, fr = 1 / 30;
-    const i = K.findIndex(k => Math.abs(k.t - t) < fr);
-    const k = { t: Math.max(0, t), x: p.x, y: p.y, h: p.h };
-    if (i >= 0) K[i] = Object.assign(K[i], { x: p.x, y: p.y, h: p.h });
-    else { K.push(k); K.sort((a, b) => a.t - b.t); }
-    SND.selKey = K.findIndex(x => Math.abs(x.t - t) < fr);
+    let k = K.find(x => Math.abs(x.t - t) < fr);
+    if (k) Object.assign(k, { x: p.x, y: p.y, h: p.h });
+    else { k = { t: Math.max(0, t), x: p.x, y: p.y, h: p.h }; K.push(k); K.sort((a, b) => a.t - b.t); }
+    return k;
+  }
+  function setPKey(k, t, v) {
+    const S = SS(), K = S.pk[k] || (S.pk[k] = []), fr = 1 / 30;
+    let x = K.find(y => Math.abs(y.t - t) < fr);
+    if (x) x.v = v;
+    else { x = { t: Math.max(0, t), v, p: k }; K.push(x); K.sort((a, b) => a.t - b.t); }
+    return x;
+  }
+  // a slider moved / a preset picked: a keyframe at the playhead if that slider is animated
+  function setParam(k, v) {
+    const S = SS();
+    if (S.pa[k]) setPKey(k, sndPos(), v);
+    S[k] = v;
+  }
+  function toggleSw(k) {
+    const S = SS(), t = sndPos();
+    if (S.pa[k]) {
+      S[k] = pVal(k, t);
+      (S.pk[k] || []).forEach(x => SND.ksel.delete(x));
+      delete S.pk[k];
+      S.pa[k] = false;
+    } else {
+      S.pa[k] = true;
+      S.pk[k] = [];
+      setPKey(k, t, S[k]);
+    }
+    sndSync(); sndKeys(); changed(k);
+  }
+  // every keyframe as { lane, key } – position first, then the sliders
+  function allKeys() {
+    const S = SS(), out = [];
+    if (S.animate) S.keys.forEach(k => out.push({ lane: 'pos', key: k }));
+    ANIM.forEach(k => { if (S.pa[k]) (S.pk[k] || []).forEach(x => out.push({ lane: k, key: x })); });
+    return out;
+  }
+  function deleteKeys(set) {
+    if (!set.size) return;
+    const S = SS(), t = sndPos();
+    const keepPos = posAt(t);
+    S.keys = S.keys.filter(k => !set.has(k));
+    if (!S.keys.length) Object.assign(S, keepPos); // the last one gone: stays where it was
+    ANIM.forEach(k => {
+      if (!S.pk[k]) return;
+      const v = pVal(k, t);
+      S.pk[k] = S.pk[k].filter(x => !set.has(x));
+      if (!S.pk[k].length) S[k] = v;
+    });
+    set.forEach(x => SND.ksel.delete(x));
+    afterKeys();
   }
 
   /* ---- playback ---- */
@@ -652,7 +738,7 @@
     sndTick();
   }
   function sndPause() { SND.off = sndPos(); sndStopNodes(); SND.rec = false; sndUi(); }
-  function sndSeek(t) { const was = SND.playing; if (was) sndStopNodes(); SND.off = Math.max(0, Math.min(t, SND.buf ? SND.buf.duration : 0)); if (was) sndPlay(); else { if (SND.ch) SND.ch.apply(stateAt(SND.off), 'set'); sndUi(); sndMap(); } }
+  function sndSeek(t) { const was = SND.playing; if (was) sndStopNodes(); SND.off = Math.max(0, Math.min(t, SND.buf ? SND.buf.duration : 0)); if (was) sndPlay(); else { if (SND.ch) SND.ch.apply(stateAt(SND.off), 'set'); sndUi(); sndMap(); sndSliders(SND.off); } }
   function setAB(on) {
     SND.ab = on;
     if (!SND.ctx) return;
@@ -681,7 +767,12 @@
             sndKeys();
           }
         } else if (SND.rec) SND.recLast = -1;
-        if (S.animate && S.keys.length && !(SND.rec && SND.drag)) SND.ch.apply(stateAt(p), 'live');
+        if (anyAnim()) {
+          const st = stateAt(p);
+          if (SND.rec && SND.drag) Object.assign(st, { x: S.x, y: S.y, h: S.h });
+          SND.ch.apply(st, 'live');
+          sndSliders(p);
+        }
         sndMap(p);
       }
     }
@@ -700,7 +791,8 @@
       const b = await SND.ctx.decodeAudioData(L.readFileBuf(w.path));
       if (w.tmp) L.removeFile(w.tmp);
       SND.buf = b; SND.off = 0; SND.file = x.src; SND.peaks = peaksOf(b);
-      SS().keys = []; SND.selKey = -1;
+      const S0 = SS();
+      S0.keys = []; S0.pk = {}; S0.pa = {}; SND.ksel.clear();
       sndStatus('');
       if (T.tab === 'sound') renderSound();
     } catch (e) { sndStatus(''); A.toast('Could not load the sound: ' + e.message, true); }
@@ -726,10 +818,11 @@
     const c2 = buildChain(oc);
     c2.conv.buffer = makeIR(oc, S.rt, S.damp);
     c2.apply(stateAt(0), 'set');
-    if (S.animate && S.keys.length) {
-      c2.apply(stateAt(0), 0); // start of the automation
+    if (anyAnim()) {
+      const anim = animSet();
+      c2.apply(stateAt(0), 0, anim); // start of the automation
       const dt = 1 / 60;
-      for (let t = dt; t <= buf.duration + dt; t += dt) c2.apply(stateAt(t), t);
+      for (let t = dt; t <= buf.duration + dt; t += dt) c2.apply(stateAt(t), t, anim);
     }
     c2.out.connect(oc.destination);
     const s = oc.createBufferSource(); s.buffer = buf; s.connect(c2.in); s.start(0);
@@ -775,7 +868,8 @@
   const fromS = (k, s) => { const p = P[k]; if (!p.log) return +s; const v = p.min * Math.pow(p.max / p.min, s / 1000), r = v < 1000 ? 5 : 50; return Math.round(v / r) * r; };
   const rows = g => Object.keys(P).filter(k => P[k].g === g).map(k => {
     const p = P[k];
-    return '<div class="sn-row" id="snr-' + k + '"><label for="sn-' + k + '">' + esc(p.l) + (p.only ? '<small>stereo only</small>' : '') + '</label><output id="sno-' + k + '"></output>' +
+    const sw = ANIM.indexOf(k) >= 0 ? '<button class="sw' + (SS().pa[k] ? ' on' : '') + '" data-sw="' + k + '" title="Animate ' + esc(p.l) + ' (keyframes at the playhead)">◷</button>' : '';
+    return '<div class="sn-row" id="snr-' + k + '"><label for="sn-' + k + '">' + sw + esc(p.l) + (p.only ? '<small>stereo only</small>' : '') + '</label><output id="sno-' + k + '"></output>' +
       '<input id="sn-' + k + '" type="range" data-k="' + k + '" min="' + (p.log ? 0 : p.min) + '" max="' + (p.log ? 1000 : p.max) + '" step="' + (p.log ? 1 : p.step) + '"></div>';
   }).join('');
   function renderSound() {
@@ -792,12 +886,12 @@
       '<span class="sn-st" id="snStatus"></span>' +
       '<button class="btn pri" id="snExp" data-sa="export"' + (f ? '' : ' disabled') + '>Export WAV</button></div>' +
       '<div class="sn-wave" id="snWave"><canvas id="snCv"></canvas><div class="sn-played" id="snPlayed"></div><div class="sn-ph" id="snPh"></div></div>' +
-      '<div class="sn-keys" id="snKeys"></div>' +
+      '<div class="sn-keys" id="snKeys" tabindex="0"></div>' +
       '<div class="sn-anim"><label class="schk" data-tip="Like the stopwatch in After Effects: moving the sound sets a keyframe at the playhead."><input type="checkbox" id="snAnim"' + (S.animate ? ' checked' : '') + '><span>Animate position</span></label>' +
       '<button class="btn sm" data-sa="key" data-tip="Keyframe at the playhead (K)">◆ Key</button>' +
       '<button class="btn sm tg' + (SND.rec ? ' on rec' : '') + '" data-sa="rec" data-tip="Plays the sound – drag it on the plan and the movement is recorded as keyframes">● Record</button>' +
       '<select id="snInterp" data-tip="How it moves between keyframes"><option value="1"' + (S.smooth ? ' selected' : '') + '>Smooth</option><option value="0"' + (S.smooth ? '' : ' selected') + '>Linear</option></select>' +
-      '<button class="btn sm" data-sa="delkey" data-tip="Delete the selected keyframe (Del)">Delete key</button>' +
+      '<button class="btn sm" data-sa="delkey" data-tip="Delete the selected keyframes (Del). Select several: Ctrl/Shift-click or drag a box around them.">Delete selected</button>' +
       '<button class="btn sm" data-sa="clearkeys">Clear all</button><span class="sn-kn" id="snKn"></span></div>' +
       '</div>' +
       '<div class="sn-main"><div class="sn-stage">' +
@@ -822,12 +916,15 @@
     bindSndPointers();
   }
   function sndSync() {
-    const S = SS();
+    const S = SS(), t = sndPos();
     for (const k in P) {
       const i = $('#sn-' + k);
       if (!i) continue;
-      i.value = toS(k, S[k]);
-      $('#sno-' + k).textContent = F[P[k].f](S[k]);
+      const v = ANIM.indexOf(k) >= 0 ? pVal(k, t) : S[k];
+      i.value = toS(k, v);
+      $('#sno-' + k).textContent = F[P[k].f](v);
+      const sw = $('#snr-' + k + ' .sw');
+      if (sw) sw.classList.toggle('on', !!S.pa[k]);
       const off = P[k].only && P[k].only !== S.mode;
       $('#snr-' + k).classList.toggle('off', !!off);
       i.disabled = !!off;
@@ -860,10 +957,11 @@
     const S = SS(), t = e.target, id = t.id;
     if (t.dataset.k) return; // range inputs: 'input' event
     if (id === 'snAnim') {
+      if (!t.checked) { Object.assign(S, posAt(sndPos())); S.keys.forEach(k => SND.ksel.delete(k)); }
       S.animate = t.checked;
       if (S.animate && !S.keys.length) setKey(sndPos(), { x: S.x, y: S.y, h: S.h });
       sndKeys(); sndMap(); changed('pos');
-    } else if (id === 'snInterp') { S.smooth = t.value === '1'; sndMap(); changed('pos'); }
+    } else if (id === 'snInterp') { S.smooth = t.value === '1'; sndMap(); sndSliders(sndPos()); changed('pos'); }
     else if (id === 'snMono') { S.mono = t.checked; S.sp = ''; sndSync(); changed('mono'); }
     else if (id === 'snRange') { S.range = +t.value; clampPos(); sndSync(); changed('pos'); }
     else if (id === 'snDop') { S.doppler = t.checked; changed('pos'); }
@@ -882,8 +980,16 @@
     const S = SS(), b = e.target.closest('button');
     if (!b) return;
     const d = b.dataset;
-    if (d.sp) { Object.assign(S, SPEAKERS[d.sp]); S.sp = d.sp; const m = $('#snMono'); if (m) m.checked = S.mono; sndSync(); changed('all'); return; }
-    if (d.rm) { Object.assign(S, ROOMS[d.rm]); S.rm = d.rm; sndSync(); changed('all'); return; }
+    if (d.sw) { toggleSw(d.sw); return; }
+    if (d.sp || d.rm) {
+      // a preset: animated sliders get a keyframe at the playhead, the rest just changes
+      const pr = d.sp ? SPEAKERS[d.sp] : ROOMS[d.rm];
+      Object.keys(pr).forEach(k => { if (P[k]) setParam(k, pr[k]); else S[k] = pr[k]; });
+      if (d.sp) S.sp = d.sp; else S.rm = d.rm;
+      const m = $('#snMono'); if (m) m.checked = S.mono;
+      sndSync(); sndKeys(); changed('all');
+      return;
+    }
     if (d.mode) { S.mode = d.mode; sndSync(); changed('mode'); return; }
     const a = d.sa;
     if (!a) return;
@@ -906,8 +1012,8 @@
       }
       sndUi();
     }
-    else if (a === 'delkey') { if (SND.selKey >= 0) { S.keys.splice(SND.selKey, 1); SND.selKey = -1; afterKeys(); } }
-    else if (a === 'clearkeys') { S.keys = []; SND.selKey = -1; afterKeys(); }
+    else if (a === 'delkey') { if (SND.ksel.size) deleteKeys(new Set(SND.ksel)); else A.toast('Select keyframes first – click one, Ctrl/Shift-click more, or drag a box around them.'); }
+    else if (a === 'clearkeys') { deleteKeys(new Set(allKeys().map(x => x.key))); }
   }
   function addKeyNow() {
     const S = SS();
@@ -916,7 +1022,19 @@
     setKey(sndPos(), p);
     afterKeys();
   }
-  function afterKeys() { sndKeys(); sndMap(); changed('pos'); }
+  function afterKeys() { sndKeys(); sndMap(); sndSliders(sndPos()); changed('pos'); }
+  // animated sliders show their value at the playhead
+  function sndSliders(t) {
+    const S = SS();
+    ANIM.forEach(k => {
+      if (!S.pa[k]) return;
+      const i = $('#sn-' + k), o = $('#sno-' + k);
+      if (!i || i === SND.slideEl) return; // the one being dragged
+      const v = pVal(k, t);
+      i.value = toS(k, v);
+      o.textContent = F[P[k].f](v);
+    });
+  }
   function sndRead() {
     const el = $('#snRead');
     if (!el) return;
@@ -940,17 +1058,30 @@
     const N = SND.peaks.length / 2, cy = H / 2, s = H * 0.44;
     for (let x = 0; x < W; x++) { const i = Math.min(N - 1, Math.floor(x / W * N)), lo = SND.peaks[2 * i], hi = SND.peaks[2 * i + 1]; g.fillRect(x, cy - hi * s, 1, Math.max(1, (hi - lo) * s)); }
   }
+  // one row of keyframes per animated thing (position, then each slider with ◷ on)
   function sndKeys() {
     const el = $('#snKeys'), S = SS();
     if (!el) return;
     const D = SND.buf ? SND.buf.duration : 1;
-    el.classList.toggle('dis', !S.animate);
-    el.innerHTML = S.keys.map((k, i) => '<i class="' + (i === SND.selKey ? 'on' : '') + '" data-ki="' + i + '" style="left:' + (k.t / D * 100) + '%" title="' + fmtT(k.t) + '"></i>').join('');
-    const kn = $('#snKn');
-    if (kn) kn.textContent = S.animate ? A.plural(S.keys.length, 'keyframe') : '';
+    const lanes = [];
+    if (S.animate) lanes.push(['pos', 'Position', S.keys]);
+    ANIM.forEach(k => { if (S.pa[k]) lanes.push([k, P[k].l, S.pk[k] || []]); });
+    SND.keyIx = [];
+    el.innerHTML = lanes.length ? lanes.map(l => '<div class="sn-lane" data-lane="' + l[0] + '"><b>' + esc(l[1]) + '</b>' +
+      l[2].map(k => { SND.keyIx.push(k); return '<i class="' + (SND.ksel.has(k) ? 'on' : '') + '" data-kx="' + (SND.keyIx.length - 1) + '" style="left:' + (k.t / D * 100) + '%" title="' + fmtT(k.t) + '"></i>'; }).join('') + '</div>').join('') +
+      '<div class="sn-box" id="snBox"></div>'
+      : '<div class="sn-lane empty">Keyframes show up here – tick <b>Animate position</b> or the ◷ next to a slider.</div>';
+    const kn = $('#snKn'), n = allKeys().length;
+    if (kn) kn.textContent = n ? A.plural(n, 'keyframe') + (SND.ksel.size ? ' · ' + SND.ksel.size + ' selected' : '') : '';
   }
   function bindSndPointers() {
     const wave = $('#snWave'), keys = $('#snKeys'), svg = $('#snMap'), hs = $('#snH');
+    $('#snCtl').addEventListener('pointerdown', e => {
+      if (e.target.type !== 'range') return;
+      SND.slideEl = e.target;
+      const up = () => { SND.slideEl = null; window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointerup', up);
+    });
     wave.addEventListener('pointerdown', e => {
       if (!SND.buf) return;
       const r = wave.getBoundingClientRect();
@@ -960,29 +1091,72 @@
       const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
       window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
     });
+    // keyframes: click selects (Ctrl/Shift adds), drag moves all selected, drag on empty space draws a box
     keys.addEventListener('pointerdown', e => {
-      const k = e.target.closest('[data-ki]');
-      if (!k || !SND.buf) return;
+      if (!SND.buf || e.button !== 0) return;
       e.preventDefault();
-      const S = SS(), i = +k.dataset.ki, key = S.keys[i], r = keys.getBoundingClientRect();
-      SND.selKey = i;
-      sndSeek(key.t);
-      let moved = false;
+      keys.focus();
+      const S = SS(), D = SND.buf.duration, r = keys.getBoundingClientRect(), add = e.ctrlKey || e.metaKey || e.shiftKey;
+      const d = e.target.closest('[data-kx]');
+      const tOf = x => Math.max(0, Math.min(D, (x - r.left) / r.width * D));
+      if (d) {
+        const key = SND.keyIx[+d.dataset.kx];
+        if (add) { if (SND.ksel.has(key)) SND.ksel.delete(key); else SND.ksel.add(key); sndKeys(); sndMap(); return; }
+        if (!SND.ksel.has(key)) { SND.ksel.clear(); SND.ksel.add(key); }
+        const sel = Array.from(SND.ksel), t0 = sel.map(k => k.t), x0 = e.clientX;
+        let moved = false;
+        const mv = ev => {
+          if (!moved && Math.abs(ev.clientX - x0) < 3) return;
+          moved = true;
+          let dt = (ev.clientX - x0) / r.width * D;
+          dt = Math.max(dt, -Math.min.apply(null, t0)); dt = Math.min(dt, D - Math.max.apply(null, t0));
+          sel.forEach((k, i) => { k.t = t0[i] + dt; });
+          S.keys.sort((a, b) => a.t - b.t);
+          ANIM.forEach(k => { if (S.pk[k]) S.pk[k].sort((a, b) => a.t - b.t); });
+          sndKeys(); sndMap();
+        };
+        const up = () => {
+          window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
+          sndSeek(key.t);
+          if (moved) changed('pos');
+          sndKeys(); sndMap();
+        };
+        window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+        sndKeys(); sndMap();
+        return;
+      }
+      // empty space: a box selects what is inside (a plain click jumps there)
+      const x0 = e.clientX, y0 = e.clientY, before = add ? new Set(SND.ksel) : new Set();
+      let boxing = false;
+      const box = $('#snBox');
       const mv = ev => {
-        moved = true;
-        key.t = Math.max(0, Math.min(SND.buf.duration, (ev.clientX - r.left) / r.width * SND.buf.duration));
-        S.keys.sort((a, b) => a.t - b.t);
-        SND.selKey = S.keys.indexOf(key);
+        if (!boxing && Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) < 4) return;
+        boxing = true;
+        const a = Math.min(x0, ev.clientX), b = Math.max(x0, ev.clientX), c = Math.min(y0, ev.clientY), dd = Math.max(y0, ev.clientY);
+        if (box) { box.style.display = 'block'; box.style.left = (a - r.left) + 'px'; box.style.width = (b - a) + 'px'; box.style.top = (c - r.top) + 'px'; box.style.height = (dd - c) + 'px'; }
+        SND.ksel = new Set(before);
+        $$('[data-kx]', keys).forEach(el => {
+          const q = el.getBoundingClientRect(), cx = q.left + q.width / 2, cy = q.top + q.height / 2;
+          const k = SND.keyIx[+el.dataset.kx];
+          const inside = cx >= a - 4 && cx <= b + 4 && cy >= c - 4 && cy <= dd + 4;
+          if (inside) SND.ksel.add(k);
+          el.classList.toggle('on', SND.ksel.has(k));
+        });
+      };
+      const up = ev => {
+        window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
+        if (!boxing) { if (!add) SND.ksel.clear(); sndSeek(tOf(ev.clientX)); }
         sndKeys(); sndMap();
       };
-      const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); if (moved) { sndSeek(key.t); changed('pos'); } sndKeys(); };
       window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
     });
     keys.addEventListener('contextmenu', e => {
-      const k = e.target.closest('[data-ki]');
-      if (!k) return;
+      const d = e.target.closest('[data-kx]');
+      if (!d) return;
       e.preventDefault();
-      SS().keys.splice(+k.dataset.ki, 1); SND.selKey = -1; afterKeys();
+      const key = SND.keyIx[+d.dataset.kx];
+      if (!SND.ksel.has(key)) { SND.ksel.clear(); SND.ksel.add(key); }
+      deleteKeys(new Set(SND.ksel));
     });
     // plan from above
     const fromPt = ev => { const r = svg.getBoundingClientRect(); place((ev.clientX - r.left - SND.M.cx) / SND.M.sc, (SND.M.cy - (ev.clientY - r.top)) / SND.M.sc); };
@@ -1042,7 +1216,7 @@
       const pts = [], D = SND.buf.duration, K = S.keys, t0 = K[0].t, t1 = K[K.length - 1].t;
       for (let i = 0; i <= 120; i++) { const p = posAt(t0 + (t1 - t0) * i / 120); pts.push(X(p.x).toFixed(1) + ',' + Y(p.y).toFixed(1)); }
       s += '<polyline class="path" points="' + pts.join(' ') + '"/>';
-      K.forEach((k, i) => { s += '<rect class="kd' + (i === SND.selKey ? ' on' : '') + '" x="' + (X(k.x) - 3.5) + '" y="' + (Y(k.y) - 3.5) + '" width="7" height="7" transform="rotate(45 ' + X(k.x) + ' ' + Y(k.y) + ')"/>'; });
+      K.forEach(k => { s += '<rect class="kd' + (SND.ksel.has(k) ? ' on' : '') + '" x="' + (X(k.x) - 3.5) + '" y="' + (Y(k.y) - 3.5) + '" width="7" height="7" transform="rotate(45 ' + X(k.x) + ' ' + Y(k.y) + ')"/>'; });
       void D;
     }
     const p = posAt(tNow !== undefined ? tNow : sndPos());
@@ -1073,11 +1247,12 @@
   function sndInput(e) {
     const k = e.target.dataset && e.target.dataset.k;
     if (!k || T.tab !== 'sound' || !e.target.closest('#tools')) return;
-    const S = SS();
-    S[k] = fromS(k, e.target.value);
+    const S = SS(), v = fromS(k, e.target.value), was = S.pa[k] && S.pk[k] ? S.pk[k].length : 0;
+    setParam(k, v);
+    if (S.pa[k] && S.pk[k].length !== was) sndKeys();
     if (P[k].g === 'r') { S.sp = ''; $$('#snSp button').forEach(b => b.classList.remove('on')); }
     if (P[k].g === 'h') { S.rm = ''; $$('#snRm button').forEach(b => b.classList.remove('on')); }
-    $('#sno-' + k).textContent = F[P[k].f](S[k]);
+    $('#sno-' + k).textContent = F[P[k].f](v);
     if (P[k].g === 'p') { sndRead(); sndMap(); }
     changed(k);
   }
@@ -1089,7 +1264,8 @@
     if (T.tab !== 'sound') return;
     if (e.key === ' ' && tag !== 'button' && tag !== 'select') { e.preventDefault(); if (SND.buf) (SND.playing ? sndPause() : sndPlay()); }
     else if ((e.key === 'k' || e.key === 'K') && SND.buf) addKeyNow();
-    else if ((e.key === 'Delete' || e.key === 'Backspace') && SND.selKey >= 0 && tag !== 'select') { SS().keys.splice(SND.selKey, 1); SND.selKey = -1; afterKeys(); }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && SND.ksel.size && tag !== 'select') { e.preventDefault(); deleteKeys(new Set(SND.ksel)); }
+    else if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A') && tag !== 'select') { e.preventDefault(); SND.ksel = new Set(allKeys().map(x => x.key)); sndKeys(); sndMap(); }
   }
 
   window.TFTools = {

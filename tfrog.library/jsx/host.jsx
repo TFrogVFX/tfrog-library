@@ -236,7 +236,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.9.0";
+var TFLIB_HOST_VERSION = "1.10.0";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -650,6 +650,123 @@ function tfLib_toolResult(json) {
         r.ok = false;
         r.error = e.toString();
     }
+    app.endUndoGroup();
+    return _tfJSON(r);
+}
+
+/* ---------- Color correct (experimental): a Levels (Individual Controls) per layer that stretches
+   R, G and B each from where it starts to where it ends ---------- */
+var TF_CC_NAME = "Color correct (Library)";
+// the selected footage layers and the times (in their files) to look at
+function tfLib_ccFrames(json) {
+    var p, comp = _tfActiveComp(), out = [], sel, i, j, L, src, o, n, t, st, tr, dur;
+    try { p = _tfParse(json); } catch (e0) { p = {}; }
+    if (!comp) return _tfJSON({ ok: false, error: "No active composition." });
+    try {
+        sel = comp.selectedLayers;
+        for (i = 0; i < sel.length; i++) {
+            L = sel[i];
+            src = null;
+            try { src = L.source; } catch (e1) {}
+            if (!src || !(src instanceof FootageItem)) { out.push({ layerName: L.name, error: "not a footage layer" }); continue; }
+            try { if (!src.file) { out.push({ layerName: L.name, error: "no file (solid?)" }); continue; } } catch (e2) { continue; }
+            o = _tfSrcInfo(src, { comp: comp.id, layer: L.index, layerName: L.name, times: [] });
+            try { o.lid = L.id; } catch (e3) {}
+            tr = null;
+            try { if (L.timeRemapEnabled) tr = L.property("ADBE Time Remapping"); } catch (e4) {}
+            dur = o.duration = src.duration || 0;
+            n = (p.frame || o.still) ? 1 : (p.n || 10);
+            for (j = 0; j < n; j++) {
+                // the comp time: now, or spread over the visible part of the layer
+                t = n === 1 ? comp.time : L.inPoint + (L.outPoint - L.inPoint) * (j + 0.5) / n;
+                if (tr) st = tr.valueAtTime(t, false);
+                else st = (t - L.startTime) * 100 / (L.stretch || 100);
+                if (dur > 0) st = Math.max(0, Math.min(st, dur - (src.frameDuration || 0.04)));
+                else st = 0;
+                o.times.push(st);
+            }
+            out.push(o);
+        }
+    } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
+    return _tfJSON({ ok: true, items: out });
+}
+function _tfLeaves(g, out) {
+    var i, p;
+    for (i = 1; i <= g.numProperties; i++) {
+        p = g.property(i);
+        if (p.propertyType === PropertyType.PROPERTY) out.push(p);
+        else _tfLeaves(p, out);
+    }
+    return out;
+}
+// [red in black, red in white, green …, blue …] – by English name, else by AE's fixed order (RGB, red, green, blue, alpha)
+function _tfLevelsParams(fx) {
+    var leaves = _tfLeaves(fx, []), want = ["Red Input Black", "Red Input White", "Green Input Black", "Green Input White", "Blue Input Black", "Blue Input White"];
+    var got = [], i, j, k, one = [], vals = [], pat = [0, 1, 1, 0, 1], ok;
+    for (i = 0; i < want.length; i++) {
+        got[i] = null;
+        for (j = 0; j < leaves.length; j++) { if (leaves[j].name === want[i]) { got[i] = leaves[j]; break; } }
+    }
+    if (got[0] && got[1] && got[2] && got[3] && got[4] && got[5]) return got;
+    for (j = 0; j < leaves.length; j++) {
+        try { if (leaves[j].propertyValueType === PropertyValueType.OneD) { one.push(leaves[j]); vals.push(leaves[j].value); } } catch (e) {}
+    }
+    for (i = 0; i + 25 <= one.length; i++) {
+        ok = true;
+        for (k = 0; k < 25 && ok; k++) { if (Math.abs(vals[i + k] - pat[k % 5]) > 0.0001) ok = false; }
+        if (ok) return [one[i + 5], one[i + 6], one[i + 10], one[i + 11], one[i + 15], one[i + 16]];
+    }
+    return null;
+}
+function _tfSetV(p, v, t) {
+    if (p.numKeys > 0) p.setValueAtTime(t, v); else p.setValue(v);
+}
+/* { items: [{ comp, layer, lid, layerName, lv: { r: [black, white], g, b } }] } */
+function tfLib_ccApply(json) {
+    var p, r = { ok: true, done: 0, msgs: [] }, i, x, L, fx, fxs, j, prm, ch, lv, comp, made;
+    try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
+    app.beginUndoGroup("Library: Color correct");
+    try {
+        for (i = 0; i < p.items.length; i++) {
+            x = p.items[i];
+            try {
+                L = _tfFindLayer(x);
+                if (!L) throw new Error("layer not found");
+                comp = L.containingComp;
+                fxs = L.property("ADBE Effect Parade");
+                fx = null; made = false;
+                for (j = 1; j <= fxs.numProperties; j++) { if (fxs.property(j).name === TF_CC_NAME) { fx = fxs.property(j); break; } }
+                if (!fx) {
+                    fx = fxs.addProperty("ADBE Pro Levels2");
+                    made = true;
+                    try { fx.name = TF_CC_NAME; } catch (e1) {}
+                }
+                prm = _tfLevelsParams(fx);
+                if (!prm && !made) {
+                    // an older one that was changed by hand: a fresh one instead
+                    fx.remove();
+                    fx = fxs.addProperty("ADBE Pro Levels2");
+                    made = true;
+                    try { fx.name = TF_CC_NAME; } catch (e4) {}
+                    prm = _tfLevelsParams(fx);
+                }
+                if (!prm) {
+                    fx.remove();
+                    throw new Error("can't find the Levels controls");
+                }
+                ch = ["r", "g", "b"];
+                for (j = 0; j < 3; j++) {
+                    lv = x.lv[ch[j]];
+                    if (!lv || !(lv[1] > lv[0])) continue; // flat channel: leave it
+                    _tfSetV(prm[j * 2], lv[0], comp.time);
+                    _tfSetV(prm[j * 2 + 1], lv[1], comp.time);
+                }
+                // first in the stack: it works on the footage itself, like it was measured
+                try { if (fx.propertyIndex !== 1) fx.moveTo(1); } catch (e2) {}
+                r.done++;
+            } catch (e3) { r.msgs.push(String(x.layerName || "") + ": " + e3.toString()); }
+        }
+    } catch (e) { r.ok = false; r.error = e.toString(); }
     app.endUndoGroup();
     return _tfJSON(r);
 }

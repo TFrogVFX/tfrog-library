@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.10.0
+- **Color correct (experimental):** select layers, type `color correct` (or `cc`) in the search field + Enter, or Tools › *Color correct selected layers*: a Levels (Individual Controls) moves R, G and B input black/white to where each channel starts and ends (0–100 in the RGB parade). Measured on 10 frames of the layer or *this frame only*.
+- **Sound in space:** sliders can be animated (◷ next to them) – filters, compression, hiss, width, distance, air, pre-delay, reverb amount, volume – also in the exported WAV.
+- **Keyframes easier to grab:** one row per animated thing, bigger diamonds, Ctrl/Shift-click and box selection, move several at once, Del / right-click deletes the selection, Ctrl+A.
+
 ## 1.9.0
 - **Fixed: “one after another” (Ctrl) did nothing** – after an update the panel kept running After Effects’ old copy of its ExtendScript part until AE was restarted. It now loads the new one right away and says so if AE still runs an old one.
 - **Order numbers:** with several assets selected, a small number top right shows the click order – that is the order on the timeline with Ctrl. Ctrl+double-click keeps the order.

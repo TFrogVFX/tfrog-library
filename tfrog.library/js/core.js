@@ -162,6 +162,19 @@
       child.on('close', code => { if (done) return; done = true; clearTimeout(t); resolve({ code, out, err }); });
     });
   }
+  // like run(), but stdout as raw bytes (frames from ffmpeg)
+  function runBuf(bin, args, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      let child, err = '';
+      const parts = [];
+      try { child = cp.spawn(bin, args, { windowsHide: true }); } catch (e) { reject(e); return; }
+      const t = setTimeout(() => { try { child.kill(); } catch (e) { /* ignore */ } }, timeoutMs || 60000);
+      child.stdout.on('data', d => parts.push(d));
+      child.stderr.on('data', d => { if (err.length < 20000) err += d; });
+      child.on('error', e => { clearTimeout(t); reject(e); });
+      child.on('close', code => { clearTimeout(t); const b = Buffer.concat(parts); if (code !== 0 && !b.length) reject(new Error(lastLine(err))); else resolve(b); });
+    });
+  }
   const PRIO = (os.constants && os.constants.priority) || {};
   const PRIO_FAST = PRIO.PRIORITY_BELOW_NORMAL !== undefined ? PRIO.PRIORITY_BELOW_NORMAL : 10;
   const PRIO_SLOW = PRIO.PRIORITY_LOW !== undefined ? PRIO.PRIORITY_LOW : 19;
@@ -1986,6 +1999,47 @@
       return { path: out, tmp: out };
     }
     toolsTmp() { return path.join(os.tmpdir(), 'tfrog-library-tools'); }
+
+    /* ---------- Color correct: where each of R, G, B really starts and ends (for a Levels effect) ----------
+       frames: [{ path, t }] (t = seconds in the file). Returns { r: [lo, hi], g, b } as 0..1 plus the pixel count.
+       tail: share of the pixels on each end that may be cut (a few stray pixels shouldn't decide). */
+    async analyzeLevels(frames, tail) {
+      if (!this.ff) throw new Error('ffmpeg is needed for Color correct');
+      const H = [new Float64Array(256), new Float64Array(256), new Float64Array(256)];
+      let total = 0;
+      const vfFor = async p => {
+        // the same RGB After Effects shows: HD video as Rec.709, TV range expanded to full
+        const r = await run(this.ff.path, ['-hide_banner', '-nostdin', '-i', p], 20000);
+        const m = /Video: [^\n]*?\b(yuv[a-z0-9]*|nv12|p010\w*)\(([^)]*)\)[^\n]*?(\d{2,5})x(\d{2,5})/.exec(r.err);
+        if (!m) return "scale=w='if(gt(iw,1920),iw/2,iw)':h=-2:flags=neighbor,format=rgb24";
+        const tags = m[2], h = +m[4];
+        const mat = /bt2020/.test(tags) ? 'bt2020' : /bt709/.test(tags) ? 'bt709' : /bt470bg|smpte170m|bt601/.test(tags) ? 'bt601' : (h >= 720 ? 'bt709' : 'bt601');
+        const rng = /\bpc\b/.test(tags) || /^yuvj/.test(m[1]) ? 'full' : 'tv';
+        return "scale=w='if(gt(iw,1920),iw/2,iw)':h=-2:flags=neighbor:in_color_matrix=" + mat + ':in_range=' + rng + ':out_range=full,format=rgb24';
+      };
+      const vfs = new Map();
+      const one = async f => {
+        if (!vfs.has(f.path)) vfs.set(f.path, vfFor(f.path));
+        const vf = await vfs.get(f.path);
+        const args = ['-hide_banner', '-nostdin', '-loglevel', 'error'].concat(f.t > 0.001 ? ['-ss', f.t.toFixed(3)] : [], ['-i', f.path, '-frames:v', '1', '-vf', vf, '-f', 'rawvideo', 'pipe:1']);
+        const buf = await runBuf(this.ff.path, args, 60000);
+        for (let i = 0; i + 2 < buf.length; i += 3) { H[0][buf[i]]++; H[1][buf[i + 1]]++; H[2][buf[i + 2]]++; }
+        total += Math.floor(buf.length / 3);
+      };
+      const list = frames.slice(), workers = [];
+      for (let w = 0; w < 3; w++) workers.push((async () => { while (list.length) await one(list.shift()); })());
+      await Promise.all(workers);
+      if (!total) throw new Error('Could not read the picture');
+      const cut = total * (tail === undefined ? 0.0002 : tail);
+      const ends = h => {
+        let lo = 0, hi = 255, acc = 0;
+        for (let v = 0; v < 256; v++) { acc += h[v]; if (acc > cut) { lo = v; break; } }
+        acc = 0;
+        for (let v = 255; v >= 0; v--) { acc += h[v]; if (acc > cut) { hi = v; break; } }
+        return [lo / 255, hi / 255];
+      };
+      return { r: ends(H[0]), g: ends(H[1]), b: ends(H[2]), pixels: total, frames: frames.length };
+    }
     writeFileSync(p, buf) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, Buffer.from(buf)); }
     readFileBuf(p) { const b = fs.readFileSync(p); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
     removeFile(p) { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } }

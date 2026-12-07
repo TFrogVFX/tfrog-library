@@ -157,8 +157,13 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 - Results go into a subfolder next to the file (*Upscaled*, *Depth maps*), next to it, or a folder you choose. **Then in After Effects:** *Replace the layer* (upscale: the picked layer gets the new file and is scaled so it stays the same size in the comp), *Add above the layer* (depth map: same timing and position), *Import into the project* or nothing.
 
 **Sound in space** – makes a sound come from somewhere in the scene: what plays it (natural, old radio, phone, TV, walkie-talkie, megaphone, through a wall, underwater …), where it is (plan from above + height, 5–100 m, stereo or binaural for headphones, Doppler & delay for moving sounds) and the space around it (small room, bathroom, car, hall, church, street, open field …).
-- **Animate:** tick *Animate position* – every move sets a keyframe at the playhead (like the stopwatch in AE); `K` or ◆ adds one, drag the ◆ under the waveform to retime, right-click/Del removes. **● Record** plays the sound and records how you drag it. *Smooth* or *Linear* between keyframes.
+- **Animate:** tick *Animate position* – every move sets a keyframe at the playhead (like the stopwatch in AE); `K` or ◆ adds one. **● Record** plays the sound and records how you drag it. The **◷** next to a slider (filters, compression, hiss, width, distance, air, pre-delay, reverb amount, volume) animates that slider the same way – presets set keyframes on animated sliders too. *Smooth* or *Linear* between keyframes.
+- **Keyframes** sit in one row per animated thing under the waveform: click selects, `Ctrl`/`Shift`-click adds, **drag a box** around several, drag selected ones to move them together, `Del` or right-click deletes them, `Ctrl+A` selects all.
 - *Original* compares with the untouched sound. **Export WAV** (16/24 bit) – and with *Then in AE: Add to the comp*, the new sound goes above the original layer at the same time and the original layer is muted.
+
+## Color correct (experimental)
+
+Select footage layers in the comp, then type **`color correct`** (or `cc`) into the search field and press Enter – or Tools › *Color correct selected layers*. The panel looks at the layer's file (10 frames over the visible part of the layer, or *this frame only*), finds where red, green and blue really start and end and puts a **Levels (Individual Controls)** first on the layer with each channel's input black/white there – in Lumetri's RGB parade every channel then reaches from 0 to 100. A few stray pixels are ignored. Running it again updates the same effect (*Color correct (Library)*).
 
 ## Listening to sounds
 
