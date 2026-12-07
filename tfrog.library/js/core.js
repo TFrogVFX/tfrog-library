@@ -86,6 +86,7 @@
     watch: true,
     importPattern: 'Library/{root}/{folder}', // folders in the AE project; tokens {root} {folder} {top} {type} {ext}
     aiScope: [],             // AI search in: [] = everything, else ['<rootKey>|<rel>', …]
+    aiDedupe: 0.95,          // AI results: near-identical clips (openings …) only once – 0 = show all
     aboveSelection: true,
     atPlayhead: true,
     fit: 'none',
@@ -2284,7 +2285,9 @@
       return true;
     }
 
-    /* ---------- Scene cut: where the scenes change (TransNetV2 like AMVerge, or ffmpeg's scene filter) ---------- */
+    /* ---------- Scene cut: where the scenes change (TransNetV2 like AMVerge, or ffmpeg's scene filter) ----------
+       Everything in frame numbers (counted from 0 the way ffmpeg decodes them) – seconds get rounded, and a cut
+       one frame off leaves a 1-frame clip. Result: { cutFrames: [first frame of every scene but the first], total, fps, duration } */
     sceneDetect(file, opts, onEv) {
       opts = opts || {};
       if (opts.method === 'ffmpeg') return this._sceneFf(file, opts, onEv);
@@ -2293,9 +2296,13 @@
       const promise = (async () => {
         if (!env) throw new Error('No AI installed – Settings › Updates › Install AI, or use “Simple (no AI)”');
         const script = path.join(this.extPath || '', 'ai', 'tfrog_scenes.py');
+        let fr = null;
         job = runLines(env.python, ['-u', script, file, '--threshold', String(opts.threshold || 0.5)], { env: aiProcEnv(env, this.binDirs()) }, (l, stream) => {
-          const m = stream === 'err' && /^PROGRESS\|(\d+)\|(.*)$/.exec(l);
-          if (m && onEv) onEv({ pct: +m[1], msg: m[2] });
+          if (stream !== 'err' || !onEv) return;
+          let m = /^FRAMES\|(\d+)\|(\d+)/.exec(l);
+          if (m) { fr = { done: +m[1], total: +m[2] }; return; }
+          m = /^PROGRESS\|(\d+)\|(.*)$/.exec(l);
+          if (m) onEv(Object.assign({ phase: 'detect', pct: +m[1], msg: m[2] }, fr || {}));
         });
         if (stopped) job.cancel();
         const r = await job.promise;
@@ -2303,56 +2310,143 @@
         try { j = JSON.parse(String(r.out).trim().split(/\r?\n/).pop()); } catch (e) { /* ignore */ }
         if (!j) throw new Error(lastLine(r.tail) || 'Scene detection did not answer');
         if (!j.ok) throw new Error(j.error);
+        const fps = j.fps || opts.fps || 0;
         const scenes = j.scenes || [];
-        return { cuts: scenes.slice(1).map(x => x[0]), duration: scenes.length ? scenes[scenes.length - 1][1] : 0, fps: j.fps };
+        const duration = scenes.length ? scenes[scenes.length - 1][1] : 0;
+        let cutFrames, total = j.total || 0;
+        if (j.frames && j.frames.length) {
+          cutFrames = j.frames.slice(1).map(x => x[0]);
+          if (!total) total = j.frames[j.frames.length - 1][1] + 1;
+        } else {
+          cutFrames = scenes.slice(1).map(x => Math.round(x[0] * (fps || 24)));
+          if (!total) total = Math.round(duration * (fps || 24));
+        }
+        return { cutFrames, total, fps, duration: duration || (fps ? total / fps : 0) };
       })();
       return { promise, cancel: () => { stopped = true; if (job) job.cancel(); } };
     }
     _sceneFf(file, opts, onEv) {
       const th = opts.threshold ? Math.max(0.1, Math.min(0.9, 0.15 + opts.threshold * 0.4)) : 0.35;
-      let dur = 0;
+      let dur = 0, fps = 0, frame = 0, last = 0;
       const cuts = [];
-      const job = runLines(this.ff ? this.ff.path : 'ffmpeg', ['-hide_banner', '-nostdin', '-i', file, '-an', '-sn', '-vf', 'select=\'gt(scene\\,' + th.toFixed(2) + ')\',showinfo', '-f', 'null', '-'], {}, l => {
-        let m = /Duration: (\d+):(\d+):([\d.]+)/.exec(l);
-        if (m && !dur) dur = +m[1] * 3600 + +m[2] * 60 + parseFloat(m[3]);
-        m = /\bpts_time:([\d.]+)/.exec(l);
-        if (m) cuts.push(parseFloat(m[1]));
-        m = /time=(\d+):(\d+):([\d.]+)/.exec(l);
-        if (m && dur && onEv) onEv({ pct: Math.min(99, ((+m[1] * 3600 + +m[2] * 60 + parseFloat(m[3])) / dur) * 100), msg: 'Looking for cuts …' });
+      // setpts=N: showinfo's pts is then the frame number itself
+      // every frame goes on (frame= counts them all), the selected ones are printed on the side
+      const fc = '[0:v:0]setpts=N,split[a][b];[a]select=\'gt(scene\\,' + th.toFixed(2) + ')\',showinfo,nullsink;[b]null[o]';
+      const job = runLines(this.ff ? this.ff.path : 'ffmpeg', ['-hide_banner', '-nostdin', '-i', file, '-filter_complex', fc, '-map', '[o]', '-f', 'null', '-', '-progress', 'pipe:1', '-nostats'], {}, (l, st) => {
+        let m;
+        if (st === 'err') {
+          if (!dur && (m = /Duration: (\d+):(\d+):([\d.]+)/.exec(l))) dur = +m[1] * 3600 + +m[2] * 60 + parseFloat(m[3]);
+          if (!fps && /Stream #.*Video:/.test(l) && (m = /([\d.]+) fps/.exec(l) || /([\d.]+) tbr/.exec(l))) fps = parseFloat(m[1]);
+          if ((m = /\bn:\s*\d+\s+pts:\s*(\d+)/.exec(l))) cuts.push(+m[1]);
+          return;
+        }
+        if ((m = /^frame=(\d+)/.exec(l))) {
+          frame = +m[1];
+          const now = Date.now();
+          if (onEv && now - last > 200) {
+            last = now;
+            const total = dur && fps ? Math.round(dur * fps) : 0;
+            onEv({ phase: 'detect', pct: total ? Math.min(99, frame / total * 100) : 0, msg: 'Finding cuts', done: frame, total, found: cuts.length });
+          }
+        }
       });
       const promise = job.promise.then(r => {
         if (r.code !== 0) throw new Error(lastLine(r.tail));
-        return { cuts: cuts.filter(t => t > 0.05), duration: dur };
+        const total = frame || (dur && fps ? Math.round(dur * fps) : 0);
+        return { cutFrames: cuts.filter(f => f > 0), total, fps, duration: dur || (fps ? total / fps : 0) };
       });
       return { promise, cancel: job.cancel };
     }
-    // one file per scene: ranges [[start, end], …] – exact (new H.264) or fast (copied, cuts at keyframes)
-    cutScenes(file, ranges, opts, onEv) {
+    // clips already there from an earlier cut of this video (name_0001.mp4 …)
+    sceneClipsIn(dir, name, exact, file) {
+      const ext = exact === false ? (path.extname(file || '') || '.mp4') : '.mp4';
+      const base = safeName(name);
+      const re = new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '_\\d{4,}' + ext.replace('.', '\\.') + '$', 'i');
+      try { return fs.readdirSync(dir).filter(n => re.test(n)).map(n => path.join(dir, n)); } catch (e) { return []; }
+    }
+    /* One file per scene. plan: { ranges: [[first, end), …] the scenes to keep in frames, total }.
+       Exact: new H.264 with a keyframe on every cut frame, split by frame number – dropped frames (1-frame scenes)
+       become their own pieces and are deleted. Fast: copied, the cuts land on the next keyframe.
+       Returns { files, removed } – the clips are numbered name_0001 … without gaps. */
+    cutScenes(file, plan, opts, onEv) {
       opts = opts || {};
       let job = null, stopped = false;
       const promise = (async () => {
         if (!this.ff) throw new Error('ffmpeg is needed');
+        const ranges = (plan.ranges || []).filter(r => r[1] > r[0]);
+        const total = plan.total || (ranges.length ? ranges[ranges.length - 1][1] : 0);
+        const exact = opts.exact !== false;
+        const fps = opts.fps || 24;
+        const B = Array.from(new Set(exact ? [].concat.apply([], ranges.map(r => [r[0], r[1]])) : ranges.map(r => r[0])))
+          .filter(f => f > 0 && f < total).sort((x, y) => x - y);
         await fsp.mkdir(opts.dir, { recursive: true });
-        const ext = opts.exact === false ? (path.extname(file) || '.mp4') : '.mp4';
+        const ext = exact ? '.mp4' : (path.extname(file) || '.mp4');
         const base = safeName(opts.name || stem(path.basename(file)));
-        const pat = path.join(opts.dir, base.replace(/%/g, '%%') + '_%04d' + ext);
-        const times = ranges.slice(1).map(r => r[0].toFixed(3)).join(',');
-        const total = ranges.length ? ranges[ranges.length - 1][1] : 0;
-        const enc = opts.exact === false ? ['-c', 'copy']
-          : ['-c:v', 'libx264', '-preset', 'medium', '-crf', String(opts.crf || 16), '-pix_fmt', 'yuv420p'].concat(times ? ['-force_key_frames', times] : [], ['-c:a', 'aac', '-b:a', '192k']);
-        const args = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-map', '0:a:0?'].concat(enc,
-          times ? ['-f', 'segment', '-segment_times', times, '-reset_timestamps', '1', '-segment_start_number', '1'] : [],
-          ['-progress', 'pipe:1', '-nostats', times ? pat : pat.replace('%04d', '0001')]);
-        const before = new Set(exists(opts.dir) ? fs.readdirSync(opts.dir) : []);
-        job = runLines(this.ff.path, args, {}, (l, st) => {
-          const m = st === 'out' && /^out_time_(?:ms|us)=(\d+)/.exec(l);
-          if (m && total && onEv) onEv({ pct: Math.min(99, +m[1] / 1e6 / total * 100), msg: 'Cutting …' });
-        });
-        if (stopped) job.cancel();
-        const r = await job.promise;
-        if (r.code !== 0) throw new Error(lastLine(r.tail));
-        const re = new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '_\\d{4}' + ext.replace('.', '\\.') + '$', 'i');
-        return fs.readdirSync(opts.dir).filter(n => re.test(n) && (!before.has(n) || opts.overwrite !== false)).sort().map(n => path.join(opts.dir, n));
+        const tmp = await fsp.mkdtemp(path.join(opts.dir, '.tfrog-cut-'));
+        try {
+          const list = path.join(tmp, 'list.csv');
+          let kf = B.length ? 'expr:' + B.map(f => 'eq(n,' + f + ')').join('+') : '';
+          // very many cuts: a list of times (half a frame early, so it lands on that frame) keeps the command line short
+          if (kf.length + B.length * 7 > 26000) kf = B.map(f => ((f - 0.5) / fps).toFixed(5)).join(',');
+          const enc = exact
+            ? ['-c:v', 'libx264', '-preset', opts.preset || 'medium', '-crf', String(opts.crf || 16), '-pix_fmt', 'yuv420p'].concat(kf ? ['-force_key_frames', kf] : [], ['-c:a', 'aac', '-b:a', '192k'])
+            : ['-c', 'copy'];
+          const args = vs => ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-map', '0:a:0?'].concat(vs, enc,
+            ['-f', 'segment', '-segment_list', list, '-segment_list_type', 'csv', '-reset_timestamps', '1', '-segment_start_number', '1'],
+            B.length ? ['-segment_frames', B.join(',')] : ['-segment_time', '999999'],
+            ['-progress', 'pipe:1', '-nostats', path.join(tmp, 'p_%05d' + ext)]);
+          const starts = [0].concat(B);
+          let last = 0;
+          const go = vs => {
+            job = runLines(this.ff.path, args(vs), {}, (l, st) => {
+              const m = st === 'out' && /^frame=(\d+)/.exec(l);
+              if (!m || !onEv) return;
+              const fr = +m[1], now = Date.now();
+              if (now - last < 200) return;
+              last = now;
+              let clip = 0;
+              for (let i = 0; i < ranges.length && ranges[i][0] <= fr; i++) clip = i + 1;
+              onEv({ phase: 'cut', pct: total ? Math.min(99, fr / total * 100) : 0, msg: 'Cutting', done: fr, total, clip: Math.max(1, clip), clips: ranges.length });
+            });
+            if (stopped) job.cancel();
+            return job.promise;
+          };
+          let r = await go(exact ? ['-fps_mode', 'passthrough'] : []);
+          if (r.code !== 0 && exact && /fps_mode/.test(r.tail)) r = await go(['-vsync', 'passthrough']); // ffmpeg before 5.1
+          if (r.code !== 0) throw new Error(lastLine(r.tail));
+          if (onEv) onEv({ phase: 'check', pct: 100, msg: 'Checking the clips', done: total, total });
+          // the pieces, in order, with their length
+          let segs = [];
+          try {
+            segs = fs.readFileSync(list, 'utf8').split(/\r?\n/).filter(Boolean).map(l => {
+              const c = l.split(','), e = parseFloat(c.pop()), s = parseFloat(c.pop());
+              return { name: c.join(','), s: Math.round(s * fps), e: Math.round(e * fps), len: Math.round((e - s) * fps) };
+            });
+          } catch (e) { /* no list: by the files */ }
+          if (!segs.length) segs = fs.readdirSync(tmp).filter(n => /^p_\d+/.test(n)).sort().map(n => ({ name: n, len: 99 }));
+          const byPlan = exact && segs.length === starts.length;
+          const keep = [], gone = [];
+          segs.forEach((g, i) => {
+            const p = path.join(tmp, g.name);
+            if (!exists(p)) return;
+            // exact: a piece is a scene to keep when it starts where one starts; dropped frames are pieces of their own
+            const sc = byPlan ? ranges.find(x => x[0] === starts[i]) : null;
+            let ok = byPlan ? !!sc : true;
+            if (opts.drop1 && g.len <= 1) ok = false;
+            if (ok) keep.push({ p, s: sc ? sc[0] : g.s, e: sc ? sc[1] : g.e }); else gone.push(p);
+          });
+          gone.forEach(p => { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } });
+          const clips = [];
+          keep.forEach((k, i) => {
+            const dst = path.join(opts.dir, base + '_' + String(i + 1).padStart(4, '0') + ext);
+            try { fs.unlinkSync(dst); } catch (e) { /* not there */ }
+            fs.renameSync(k.p, dst);
+            clips.push({ path: dst, s: k.s, e: k.e });
+          });
+          return { files: clips.map(c => c.path), clips, removed: gone.length };
+        } finally {
+          try { rmrf(tmp); } catch (e) { /* ignore */ }
+        }
       })();
       return { promise, cancel: () => { stopped = true; if (job) job.cancel(); } };
     }
@@ -2582,37 +2676,45 @@
     }
     // -> [{ a, score }] best first
     // scope: [] = everything, else ['<rootKey>|<rel>', …] (a folder includes its subfolders)
+    // AI search in: '<rootKey>|<rel>' = that folder with everything below it on disk, '=<rootKey>|<rel>' = only that folder
     aiScopeFilter(scope) {
       scope = (scope || []).filter(Boolean);
       if (!scope.length) return null;
       const by = new Map();
-      for (const x of scope) {
+      for (const x0 of scope) {
+        const ex = x0[0] === '=', x = ex ? x0.slice(1) : x0;
         const i = x.indexOf('|'), k = x.slice(0, i), rel = x.slice(i + 1);
-        if (!by.has(k)) by.set(k, []);
-        by.get(k).push(rel);
+        if (!by.has(k)) by.set(k, { rels: [], exact: new Set() });
+        if (ex) by.get(k).exact.add(rel); else by.get(k).rels.push(rel);
       }
       return by;
     }
     inAiScope(a, by) {
       if (!by) return true;
-      const rels = by.get(normKey(a.root));
-      if (!rels) return false;
-      return rels.some(rel => rel === '' || a.folder === rel || a.folder.indexOf(rel + '/') === 0);
+      const s = by.get(normKey(a.root));
+      if (!s) return false;
+      const f = a.folder || '';
+      return s.exact.has(f) || s.rels.some(rel => rel === '' || f === rel || f.indexOf(rel + '/') === 0);
     }
     // query: text, or { like: asset } (similar scenes), or { images: [paths] } (search by picture)
-    async aiSearch(text, limit, scope, query) {
+    // opts.dedupe: near-identical clips (cosine 0.9–0.99) come back as dupOf the best one
+    async aiSearch(text, limit, scope, query, opts) {
       query = query || {};
+      opts = opts || {};
       await this.aiStart();
       const by = this.aiScopeFilter(scope);
       const roots = this.roots.filter(r => !r.error && (!by || by.has(normKey(r.path))));
-      const only = roots.map(r => (!by || by.get(normKey(r.path)).indexOf('') >= 0) ? null : r.assets.filter(a => this.inAiScope(a, by)).map(a => a.ck));
+      const only = roots.map(r => (!by || by.get(normKey(r.path)).rels.indexOf('') >= 0) ? null : r.assets.filter(a => this.inAiScope(a, by)).map(a => a.ck));
       const req = { indexes: roots.map(r => this.aiIndexDir(r.path)), only, text: text || '', limit: limit || 600 };
       if (query.like) req.like = { index: this.aiIndexDir(query.like.root), ck: query.like.ck };
       if (query.images) req.images = query.images;
+      if (opts.dedupe) req.dedupe = opts.dedupe;
       const res = await this.ai.request('search', req, 120000);
       this._aiTouch();
       const maps = roots.map(r => new Map(r.assets.map(a => [a.ck, a])));
-      return (res.hits || []).map(h => ({ a: maps[h[0]] && maps[h[0]].get(h[1]), score: h[2] })).filter(x => x.a && !(query.like && x.a.key === query.like.key));
+      const raw = (res.hits || []).map(h => ({ a: maps[h[0]] && maps[h[0]].get(h[1]), score: h[2], lead: h.length > 3 ? h[3] : -1 }));
+      const out = raw.map(x => ({ a: x.a, score: x.score, dupOf: x.lead >= 0 && raw[x.lead] && raw[x.lead].a ? raw[x.lead].a.key : null }));
+      return out.filter(x => x.a && !(query.like && x.a.key === query.like.key));
     }
     // a picture pasted/dropped for "search by picture" (the AI worker reads files)
     saveTempImage(buf, ext) {
@@ -2830,8 +2932,35 @@
     }
   }
 
+  /* Scene cut: which scenes to keep, as frame ranges [first, end) – from the cut frames of the detection.
+     drop1: scenes of a single frame are left out (a gap; in clips/AE they are deleted).
+     minSec: shorter scenes are added to the scene they touch (the one before, else the one after). */
+  function planScenes(cutFrames, total, fps, minSec, drop1) {
+    total = Math.max(0, Math.round(total || 0));
+    const b = [0].concat(Array.from(new Set((cutFrames || []).map(f => Math.round(f)).filter(f => f > 0 && f < total))).sort((x, y) => x - y), [total]);
+    let sc = [];
+    for (let i = 0; i < b.length - 1; i++) if (b[i + 1] > b[i]) sc.push([b[i], b[i + 1]]);
+    const dropped = drop1 ? sc.filter(x => x[1] - x[0] <= 1).length : 0;
+    if (drop1) sc = sc.filter(x => x[1] - x[0] > 1);
+    const minF = Math.round((+minSec || 0) * (fps || 24));
+    let merged = 0;
+    if (minF > 1 && sc.length > 1) {
+      const out = [];
+      for (const x of sc) {
+        const p = out[out.length - 1];
+        if (x[1] - x[0] < minF && p && p[1] === x[0]) { p[1] = x[1]; merged++; continue; }
+        out.push([x[0], x[1]]);
+      }
+      for (let i = 0; i < out.length - 1; i++) {
+        if (out[i][1] - out[i][0] < minF && out[i][1] === out[i + 1][0]) { out[i + 1][0] = out[i][0]; out.splice(i, 1); merged++; i--; }
+      }
+      sc = out;
+    }
+    return { ranges: sc, total, dropped, merged };
+  }
+
   return {
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
-    Library, AiWorker, findAiEnv, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
+    Library, AiWorker, findAiEnv, planScenes, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
   };
 });

@@ -36,9 +36,12 @@
   const SC_METHOD = [['ai', 'AI – TransNetV2 (like AMVerge)'], ['ffmpeg', 'Simple – no AI (ffmpeg)']];
   const SC_TH = [['0.3', 'More cuts'], ['0.5', 'Normal'], ['0.7', 'Fewer cuts']];
   const SC_MIN = [['0', 'Keep all'], ['0.25', 'Merge under 0.25 s'], ['0.5', 'Merge under 0.5 s'], ['1', 'Merge under 1 s']];
+  const SC_ONE = [['del', 'Delete them'], ['keep', 'Keep them']];
   const SC_OUT = [['clips', 'Clips – one file per scene'], ['split', 'Split the layer in AE'], ['markers', 'Markers in AE']];
   const SC_CUT = [['exact', 'Exact cuts (new H.264)'], ['fast', 'Fast – no re-encode (cuts at keyframes)']];
-  const SC_WHERE = [['sub', 'Folder “<name> scenes” next to the file'], ['next', 'Next to the file'], ['custom', 'Choose a folder …']];
+  const SC_FLAT = [['sub', 'A folder “<name> scenes” per video'], ['flat', 'All clips directly in it']];
+  const SC_AE = [['none', 'Nothing'], ['import', 'Import into the project'], ['place', 'Put them where the scenes are']];
+  const SC_STEP = { detect: 'Finding cuts', cut: 'Cutting clips', ae: 'Into After Effects' };
 
   const T = { open: false, tab: 'upscale', items: { upscale: [], depth: [], scenes: [] }, sel: { upscale: null, depth: null, scenes: null }, run: null, check: null, nid: 1 };
 
@@ -47,17 +50,44 @@
     const d = {
       up: { model: 'fallin_soft', scale: '2', preset: 'high', fit: '' },
       depth: { model: 'vits', look: 'gray', cmap: 'inferno', size: '518' },
-      sc: { method: 'ai', th: '0.5', min: '0.25', out: 'clips', cut: 'exact', where: 'sub' },
+      sc: { method: 'ai', th: '0.5', min: '0.25', one: 'del', out: 'clips', cut: 'exact', where: 'sub', dir: '', flat: 'sub', ae: 'none' },
       where: 'sub', dir: '', ae: { upscale: 'replace', depth: 'add', sound: 'add' }
     };
     const o = s.tools && typeof s.tools === 'object' ? s.tools : (s.tools = {});
-    o.up = Object.assign({}, d.up, o.up);
-    o.depth = Object.assign({}, d.depth, o.depth);
-    o.sc = Object.assign({}, d.sc, o.sc);
-    o.ae = Object.assign({}, d.ae, o.ae);
+    // filled up in place: the objects stay the same, so a reference kept across an await still works
+    ['up', 'depth', 'sc', 'ae'].forEach(k => {
+      if (!o[k] || typeof o[k] !== 'object') o[k] = {};
+      Object.keys(d[k]).forEach(x => { if (o[k][x] === undefined) o[k][x] = d[k][x]; });
+    });
     if (!o.where) o.where = d.where;
     if (!o.dir) o.dir = '';
+    if (!Array.isArray(o.dirs)) o.dirs = o.dir ? [o.dir] : [];
+    // 1.11: one chosen folder for everything
+    if (o.sc.where === 'custom') { o.sc.where = o.dir ? 'dir' : 'sub'; o.sc.dir = o.dir; }
+    if (o.sc.where === 'dir' && !o.sc.dir) o.sc.where = 'sub';
     return o;
+  }
+  // folders chosen before – picked again from the list, no dialog
+  function addRecent(p) {
+    const o = O();
+    o.dirs = [p].concat(o.dirs.filter(x => Core.normKey(x) !== Core.normKey(p))).slice(0, 6);
+  }
+  const dirOpts = () => O().dirs.map((d, i) => ['dir:' + i, 'Folder: ' + (Core.path.basename(d) || d)]);
+  function scWhereOpts() {
+    return [['sub', 'Folder “<name> scenes” next to the file'], ['next', 'Next to the file']].concat(dirOpts(), [['pick', 'Choose a folder …']]);
+  }
+  function scWhereVal() {
+    const o = O(), c = o.sc;
+    if (c.where !== 'dir') return c.where;
+    const i = o.dirs.findIndex(x => Core.normKey(x) === Core.normKey(c.dir));
+    return i >= 0 ? 'dir:' + i : 'sub';
+  }
+  // where the clips of a video go
+  function scDir(src) {
+    const c = O().sc, name = Core.path.basename(src.path).replace(/\.[^.]+$/, '');
+    if (c.where === 'dir' && c.dir) return c.flat === 'flat' ? c.dir : Core.path.join(c.dir, name + ' scenes');
+    if (c.where === 'next') return Core.path.dirname(src.path);
+    return Core.path.join(Core.path.dirname(src.path), name + ' scenes');
   }
   const sel = (id, list, v, attrs) => '<select id="' + id + '"' + (attrs || '') + '>' + list.map(o => '<option value="' + esc(o[0]) + '"' + (String(v) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
   const field = (label, ctl, tip) => '<label class="tf"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><span>' + esc(label) + '</span>' + ctl + '</label>';
@@ -81,6 +111,7 @@
   }
   function open(tab, sources) {
     build();
+    if (!T.open) { T.modelsP = null; T.models = null; }
     T.open = true;
     $('#tools').classList.add('on');
     if (tab) T.tab = tab;
@@ -119,29 +150,46 @@
     if (T.tab === 'sound') { sndChange(e); return; }
     const o = O(), id = e.target.id, v = e.target.value;
     const map = { tUpModel: ['up', 'model'], tUpScale: ['up', 'scale'], tUpQ: ['up', 'preset'], tUpFit: ['up', 'fit'], tDpModel: ['depth', 'model'], tDpLook: ['depth', 'look'], tDpCmap: ['depth', 'cmap'], tDpSize: ['depth', 'size'],
-      tScMethod: ['sc', 'method'], tScTh: ['sc', 'th'], tScMin: ['sc', 'min'], tScOut: ['sc', 'out'], tScCut: ['sc', 'cut'] };
-    if (id === 'tScWhere') { if (v === 'custom' || v === 'pick') { chooseDir().then(() => { O().sc.where = O().dir ? 'custom' : 'sub'; L.saveSettings(); render(); }); return; } o.sc.where = v; L.saveSettings(); return; }
+      tScMethod: ['sc', 'method'], tScTh: ['sc', 'th'], tScMin: ['sc', 'min'], tScOne: ['sc', 'one'], tScOut: ['sc', 'out'], tScCut: ['sc', 'cut'], tScFlat: ['sc', 'flat'], tScAe: ['sc', 'ae'] };
+    if (id === 'tScWhere') {
+      const c = o.sc;
+      if (v === 'pick') { chooseDir().then(p => { if (p) { c.where = 'dir'; c.dir = p; } L.saveSettings(); render(); }); return; }
+      if (v.indexOf('dir:') === 0) { c.where = 'dir'; c.dir = o.dirs[+v.slice(4)] || ''; if (!c.dir) c.where = 'sub'; }
+      else c.where = v;
+      L.saveSettings();
+      render();
+      return;
+    }
     if (map[id]) {
       o[map[id][0]][map[id][1]] = v;
       if (id === 'tDpLook') $('#tDpCmap').disabled = v !== 'color';
-      if (id === 'tScOut') { $('#tScCut').disabled = v !== 'clips'; $('#tScWhere').disabled = v !== 'clips'; }
+      if (id === 'tScOut') { L.saveSettings(); render(); return; }
       if (id === 'tScMethod') { $('#tScTh').disabled = false; checkEngine().then(drawNote); }
+      if (id === 'tUpModel') { L.saveSettings(); render(); return; }
       drawItems();
     }
-    else if (id === 'tWhere') { if (v === 'custom' || v === 'pick') { chooseDir(); return; } o.where = v; }
+    else if (id === 'tWhere') {
+      if (v === 'pick') { chooseDir().then(p => { if (p) { o.dir = p; o.where = 'custom'; } L.saveSettings(); render(); }); return; }
+      if (v.indexOf('dir:') === 0) { o.dir = o.dirs[+v.slice(4)] || ''; o.where = o.dir ? 'custom' : 'sub'; L.saveSettings(); render(); return; }
+      o.where = v;
+    }
     else if (id === 'tAe') o.ae[T.tab] = v;
     L.saveSettings();
   }
   async function chooseDir() {
-    const o = O();
     const p = await A.pickFolder('Where should the results go?');
-    if (p) { o.dir = p; o.where = 'custom'; }
+    if (p) addRecent(p);
     L.saveSettings();
-    render();
+    return p || '';
   }
   function whereOpts() {
+    return WHERE.filter(w => w[0] !== 'custom').concat(dirOpts(), [['pick', 'Choose a folder …']]);
+  }
+  function whereVal() {
     const o = O();
-    return WHERE.map(w => w[0] === 'custom' && o.dir ? ['custom', 'Folder: ' + Core.path.basename(o.dir)] : w).concat(o.dir ? [['pick', 'Choose another folder …']] : []);
+    if (o.where !== 'custom') return o.where;
+    const i = o.dirs.findIndex(x => Core.normKey(x) === Core.normKey(o.dir));
+    return i >= 0 ? 'dir:' + i : 'sub';
   }
 
   /* ================= Upscale / Depth map ================= */
@@ -150,20 +198,23 @@
     const bar = sc
       ? field('Find cuts with', sel('tScMethod', SC_METHOD, o.sc.method), 'AI: TransNetV2, the scene detection AMVerge uses – sees real cuts, ignores flashes and camera moves. Simple: ffmpeg compares the pictures – no AI needed, but misses soft cuts and splits at flashes.') +
         field('Sensitivity', sel('tScTh', SC_TH, o.sc.th), 'More cuts: also finds cuts in dark or similar-looking scenes. Fewer: only clear cuts.') +
-        field('Very short scenes', sel('tScMin', SC_MIN, o.sc.min), 'Scenes shorter than this are added to the scene before.') +
+        field('1-frame scenes', sel('tScOne', SC_ONE, o.sc.one), 'Scenes that are only one frame long (flashes, a frame left over at a cut): Delete – no clip / the piece is removed from the layer. Keep – they stay as their own scene.') +
+        field('Very short scenes', sel('tScMin', SC_MIN, o.sc.min), 'Scenes shorter than this are added to the scene they touch (the one before).') +
         field('Result', sel('tScOut', SC_OUT, o.sc.out), 'Clips: one video per scene (named like AMVerge: name_0001.mp4 …) – in a library folder they show up in the library. Split the layer: the AE layer is cut at every scene change (like Ctrl+Shift+D). Markers: one marker per cut on the layer.') +
         field('Clips', sel('tScCut', SC_CUT, o.sc.cut, o.sc.out !== 'clips' ? ' disabled' : ''), 'Exact: frame-exact, new high-quality H.264 (slower). Fast: copies the video as it is – very fast, but each clip starts at the nearest keyframe.') +
-        field('Save clips to', sel('tScWhere', SC_WHERE.map(w => w[0] === 'custom' && o.dir ? ['custom', 'Folder: ' + Core.path.basename(o.dir)] : w), o.sc.where === 'custom' && !o.dir ? 'sub' : o.sc.where, o.sc.out !== 'clips' ? ' disabled' : ''))
+        field('Save clips to', sel('tScWhere', scWhereOpts(), scWhereVal(), o.sc.out !== 'clips' ? ' disabled' : ''), o.sc.where === 'dir' && o.sc.dir ? 'Now: ' + o.sc.dir + ' – folders you chose stay in this list.' : 'Folders you choose stay in this list – pick them again without searching.') +
+        field('In that folder', sel('tScFlat', SC_FLAT, o.sc.flat, o.sc.out !== 'clips' || o.sc.where !== 'dir' ? ' disabled' : ''), 'For a folder you chose: one subfolder per video, or all clips straight into it.') +
+        field('Then in After Effects', sel('tScAe', SC_AE, o.sc.ae, o.sc.out !== 'clips' ? ' disabled' : ''), 'Import: the clips go into the project (in their library folder, or a bin “<name> scenes”). Put them where the scenes are: for a layer from AE every clip lands exactly where its scene is (the original layer is switched off); for a library video they go one after another from the playhead.')
       : up
-      ? field('Model', sel('tUpModel', UP_MODELS, o.up.model), 'Anime upscalers. Fallin Soft is the safe choice (no oversharpening, removes compression artifacts); Fallin Strong is sharper; ShuffleCUGAN for everything else.') +
-        field('Scale', sel('tUpScale', SCALES, o.up.scale)) +
+      ? field('Model', sel('tUpModel', modelOpts('Upscale', UP_MODELS, 'upscale:'), o.up.model), 'Anime upscalers – ✓ = downloaded. Fallin Soft is the safe choice (no oversharpening, removes compression artifacts); Fallin Strong is sharper; ShuffleCUGAN for everything else. All of AMVerge’s upscalers are listed; one that is not downloaded yet is downloaded the first time (⚙ › Updates).') +
+        field('Scale', sel('tUpScale', scaleOpts(), upScale())) +
         field('File quality', sel('tUpQ', QUALITY, o.up.preset), 'H.264 quality of the result (Archival = biggest files).') +
         field('Size limit', sel('tUpFit', FIT, o.up.fit), 'Scales the result down if it would be bigger.')
-      : field('Model', sel('tDpModel', DEPTH_MODELS, o.depth.model), 'Depth Anything V2. Small is fast, Large has the most detail (1.3 GB download the first time).') +
+      : field('Model', sel('tDpModel', modelOpts('Depth map', DEPTH_MODELS, 'depth:'), o.depth.model), 'Depth Anything V2 – ✓ = downloaded. Small is fast, Large has the most detail (1.3 GB download the first time).') +
         field('Look', sel('tDpLook', LOOKS, o.depth.look), 'Grayscale: white = near, black = far – what effects like Displacement Map or Camera Lens Blur expect.') +
         field('Colors', sel('tDpCmap', CMAPS, o.depth.cmap, o.depth.look !== 'color' ? ' disabled' : '')) +
         field('Detail', sel('tDpSize', DETAIL, o.depth.size), 'Size the model looks at. Higher = finer edges, slower.');
-    const common = sc ? '' : field('Save to', sel('tWhere', whereOpts(), o.where === 'custom' && !o.dir ? 'sub' : o.where), 'Subfolder: "' + (up ? 'Upscaled' : 'Depth maps') + '" next to each file. Results in a library folder show up in the library too.') +
+    const common = sc ? '' : field('Save to', sel('tWhere', whereOpts(), whereVal()), 'Subfolder: "' + (up ? 'Upscaled' : 'Depth maps') + '" next to each file. Folders you choose stay in the list. Results in a library folder show up in the library too.' + (o.where === 'custom' && o.dir ? ' Now: ' + o.dir : '')) +
       field('Then in After Effects', sel('tAe', AE_DO[tab], o.ae[tab]), up ? 'Replace: the layer you picked in AE gets the upscaled file – scaled so it stays the same size in the comp.' : 'Add: the depth map goes right above the layer, same timing and position.');
     $('#tlBody').innerHTML =
       '<div class="tl-main"><div class="tl-prev" id="tlPrev"></div><div class="tl-list" id="tlList"></div></div>' +
@@ -176,8 +227,37 @@
     drawPreview();
     drawStart();
     const tab0 = T.tab;
+    if (!sc && !T.models) loadModels().then(() => { if (T.open && T.tab === tab0 && !T.run) render(); });
     const st = await checkEngine();
     if (T.tab === tab0) drawNote(st);
+  }
+  /* ---- the models of the AI (✓ = downloaded) ---- */
+  function loadModels() {
+    if (!T.modelsP) T.modelsP = (L.aiEnv(true) ? L.aiModelCmd('list') : Promise.resolve({ models: [] }))
+      .then(j => { T.models = (j && j.models) || []; return T.models; }).catch(() => { T.models = []; return T.models; });
+    return T.modelsP;
+  }
+  function modelOpts(group, fallback, pre) {
+    const list = (T.models || []).filter(m => m.group === group && m.id.indexOf(pre) === 0);
+    if (!list.length) return fallback;
+    const nice = {};
+    fallback.forEach(f => { nice[f[0]] = f[1]; });
+    return list.slice().sort((a, b) => (b.installed ? 1 : 0) - (a.installed ? 1 : 0)).map(m => {
+      const k = m.id.slice(pre.length);
+      const st = m.installed ? '✓ ' : '';
+      const tail = m.installed ? '' : m.elsewhere ? ' (from AMVerge)' : m.missing ? ' – needs ' + m.missing : ' (downloads first)';
+      return [k, st + (nice[k] || m.name) + tail];
+    });
+  }
+  function modelInfo(tab) {
+    const o = O(), id = tab === 'upscale' ? 'upscale:' + o.up.model : 'depth:' + o.depth.model;
+    return (T.models || []).find(m => m.id === id) || null;
+  }
+  const upScale = () => { const o = O(), l = scaleOpts(); return l.some(x => x[0] === String(o.up.scale)) ? String(o.up.scale) : l[0][0]; };
+  function scaleOpts() {
+    const m = modelInfo('upscale');
+    const sc = m && m.scales && m.scales.length ? m.scales.map(String) : null;
+    return sc ? SCALES.filter(x => sc.indexOf(x[0]) >= 0) : SCALES;
   }
   async function checkEngine(force) {
     if (!T.check || force) T.check = L.toolsCheck(force);
@@ -217,7 +297,7 @@
   function outInfo(s) {
     const o = O();
     if (T.tab !== 'upscale' || !s.w) return '';
-    let w = s.w * +o.up.scale, h = s.h * +o.up.scale;
+    let w = s.w * +upScale(), h = s.h * +upScale();
     if (o.up.fit) { const f = o.up.fit.split('x').map(Number); const k = Math.min(1, f[0] / w, f[1] / h); w = Math.round(w * k); h = Math.round(h * k); }
     return ' → ' + w + '×' + h;
   }
@@ -237,7 +317,7 @@
     el.innerHTML = list.map(it => {
       const s = it.src, th = it.thumb ? '<img src="' + esc(it.thumb) + '" alt="">' : '<i>' + esc((s.type === 'sequence' ? 'SEQ' : (Core.path.basename(s.path).split('.').pop() || '').toUpperCase())) + '</i>';
       let st = '';
-      if (it.state === 'run') st = '<span class="tl-pg"><i style="width:' + (it.pct || 0) + '%"></i></span><small>' + esc(it.msg || '') + '</small>';
+      if (it.state === 'run') st = it.prog ? progRow(it) : '<span class="tl-pg"><i style="width:' + (it.pct || 0) + '%"></i></span><small>' + esc(it.msg || '') + '</small>';
       else if (it.state === 'done') st = '<small class="ok">✓ ' + esc(it.doneMsg || 'Done') + '</small>' + (it.out ? ' <button class="btn sm" data-open>Show</button>' : '');
       else if (it.state === 'err') st = '<small class="err" title="' + esc(it.msg) + '">✕ ' + esc(it.msg) + '</small>';
       else if (it.state === 'stop') st = '<small>Stopped</small>';
@@ -258,6 +338,7 @@
     const img = it.live || it.thumb;
     el.innerHTML = img ? '<img src="' + esc(img) + '" alt="">' : '<span>' + esc(it.src.name) + '</span>';
     if (it.live) el.insertAdjacentHTML('beforeend', '<em>live</em>');
+    if (T.tab === 'scenes' && it.prog && it.state === 'run') el.insertAdjacentHTML('beforeend', '<div class="sc-card" id="scCard">' + progCard(it) + '</div>');
   }
   function drawStart() {
     const b = $('#tlStart');
@@ -374,7 +455,7 @@
   function cliArgs(tab) {
     const o = O();
     if (tab === 'upscale') {
-      const a = ['--model', o.up.model, '--scale', String(o.up.scale), '--preset', o.up.preset];
+      const a = ['--model', o.up.model, '--scale', upScale(), '--preset', o.up.preset];
       if (o.up.fit) { const f = o.up.fit.split('x'); a.push('--fit-w', f[0], '--fit-h', f[1]); }
       return a;
     }
@@ -390,6 +471,9 @@
     const st = await checkEngine();
     if (!st || !st.ok || !st[tab]) { drawNote(st); A.toast('The AI tools aren\'t set up yet – see the note above.', true); return; }
     const o = O();
+    // a model AMVerge already downloaded: copied over instead of downloaded again
+    const mi = modelInfo(tab);
+    if (mi && !mi.installed && mi.elsewhere) { try { A.toast('Copying ' + mi.name + ' from AMVerge …'); await L.aiModelCmd('download', mi.id); T.modelsP = null; T.models = null; } catch (e) { /* the tool downloads it itself */ } }
     const run = T.run = { tab, stop: false, cancel: null, item: null, ok: 0, fail: 0 };
     todo.forEach(x => { x.state = 'wait'; x.msg = ''; x.pct = 0; x.live = ''; });
     drawStart();
@@ -400,7 +484,7 @@
       redraw(tab);
       let tmp = null;
       try {
-        const target = await L.toolTarget(it.src, tab, { where: o.where, dir: o.dir, suffix: tab === 'upscale' ? '_up' + o.up.scale + 'x' : '_depth' });
+        const target = await L.toolTarget(it.src, tab, { where: o.where, dir: o.dir, suffix: tab === 'upscale' ? '_up' + upScale() + 'x' : '_depth' });
         const prep = await L.toolInput(it.src, L.toolsTmp());
         tmp = prep.tmp;
         if (run.stop) throw Object.assign(new Error('Stopped'), { stopped: true });
@@ -433,17 +517,76 @@
     if (run.ok) L.scanAll();
   }
   /* ---- scene cut ---- */
-  // [[start, end], …] from the cuts, scenes shorter than min joined to the one before
-  function scenesFrom(cuts, dur, min) {
-    const b = [0].concat(cuts.filter(t => t > 0.01 && (!dur || t < dur - 0.01)).sort((x, y) => x - y), [dur]);
-    const r = [];
-    for (let i = 0; i < b.length - 1; i++) {
-      if (b[i + 1] - b[i] <= 0.001) continue;
-      if (r.length && b[i + 1] - b[i] < min) r[r.length - 1][1] = b[i + 1];
-      else r.push([b[i], b[i + 1]]);
-    }
-    if (r.length > 1 && r[0][1] - r[0][0] < min) { r[1][0] = r[0][0]; r.shift(); }
-    return r;
+  // the scenes to keep from the cut frames (1-frame scenes out, short ones joined)
+  function scenePlan(d, c) {
+    return Core.planScenes(d.cutFrames, d.total, d.fps, +c.min, c.one !== 'keep');
+  }
+  const fmtN = n => Math.round(n || 0).toLocaleString('en-US');
+  const fmtClock = s => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+  // progress of one video: the steps, each with its share of the whole bar
+  function progStart(it, steps) {
+    const W = { detect: 40, cut: 58, ae: 2 };
+    if (steps.indexOf('cut') < 0) { W.detect = 96; W.ae = 4; }
+    const sum = steps.reduce((t, k) => t + W[k], 0);
+    const w = {};
+    steps.forEach(k => { w[k] = W[k] / sum; });
+    it.prog = { steps, w, step: steps[0], t0: Date.now(), ts: Date.now(), sp: 0, done: 0, total: 0, found: 0, clip: 0, clips: 0, msg: '' };
+    it.pct = 0;
+  }
+  function progEv(it, ev) {
+    const P = it.prog;
+    if (!P) return;
+    const step = ev.phase === 'check' ? 'cut' : ev.phase;
+    if (step && step !== P.step && P.steps.indexOf(step) >= 0) { P.step = step; P.ts = Date.now(); P.sp = 0; P.done = 0; P.total = 0; }
+    if (ev.pct != null) P.sp = Math.max(0, Math.min(100, ev.pct));
+    ['done', 'total', 'found', 'clip', 'clips'].forEach(k => { if (ev[k] != null) P[k] = ev[k]; });
+    P.msg = ev.phase === 'check' ? 'Checking the clips' : ev.msg && !/^(Finding cuts|Cutting|Done)$/.test(ev.msg) ? ev.msg : '';
+    let acc = 0;
+    for (const k of P.steps) { if (k === P.step) { acc += P.w[k] * P.sp / 100; break; } acc += P.w[k]; }
+    it.pct = Math.min(100, Math.round(acc * 1000) / 10);
+    drawProg(it);
+  }
+  function progText(it) {
+    const P = it.prog, now = Date.now(), el = (now - P.ts) / 1000;
+    const fps = (it.src.fps > 0 ? it.src.fps : 0) || P.fps || 24;
+    const meta = [];
+    if (P.total) meta.push('Frame ' + fmtN(P.done) + ' of ' + fmtN(P.total) + ' (' + fmtClock(P.done / fps) + ' of ' + fmtClock(P.total / fps) + ')');
+    if (P.done && el > 1.5) meta.push((P.done / el / fps).toFixed(1) + '× real time');
+    let what = SC_STEP[P.step] || '';
+    if (P.step === 'detect' && P.found) what += ' · ' + P.found + ' so far';
+    if (P.step === 'cut' && P.clips) what += ' · clip ' + fmtN(P.clip) + ' of ' + fmtN(P.clips);
+    if (P.msg) what += ' · ' + P.msg;
+    let left = '';
+    if (P.sp >= 1.5 && P.sp < 100 && el >= 2) left = 'about ' + fmtClock(el * (100 - P.sp) / P.sp) + ' left' + (P.step === 'detect' && P.steps.indexOf('cut') >= 0 ? ' for this step' : '');
+    return { what, meta, left, el: (now - P.t0) / 1000, n: P.steps.indexOf(P.step) + 1 };
+  }
+  function progRow(it) {
+    const t = progText(it), P = it.prog;
+    return '<span class="tl-pg big"><i style="width:' + it.pct + '%"></i></span><small><b>' + Math.floor(it.pct) + ' %</b> · ' + (P.steps.length > 1 ? t.n + '/' + P.steps.length + ' ' : '') + esc(t.what) + (t.left ? ' · ' + esc(t.left) : '') + '</small>';
+  }
+  function progCard(it) {
+    const P = it.prog, t = progText(it), run = T.run;
+    const steps = P.steps.map((k, i) => {
+      const pos = P.steps.indexOf(P.step), st = i < pos ? 'done' : i === pos ? 'run' : '';
+      return '<span class="' + st + '">' + (st === 'done' ? '✓' : st === 'run' ? '◐' : '○') + ' ' + SC_STEP[k] + '</span>';
+    }).join('<i>›</i>');
+    let marks = '', acc = 0;
+    P.steps.slice(0, -1).forEach(k => { acc += P.w[k]; marks += '<span class="mk" style="left:' + (acc * 100) + '%"></span>'; });
+    const queue = run && run.todo && run.todo.length > 1 ? 'Video ' + (run.todo.indexOf(it) + 1) + ' of ' + run.todo.length + ' · ' : '';
+    return '<div class="sc-steps">' + steps + '</div>' +
+      '<div class="sc-big"><b>' + Math.floor(it.pct) + ' %</b><span>' + esc(t.what) + '</span></div>' +
+      '<div class="sc-bar"><i style="width:' + it.pct + '%"></i>' + marks + '</div>' +
+      '<div class="sc-sub"><span>This step</span><span class="sc-bar2"><i style="width:' + P.sp + '%"></i></span><span>' + Math.floor(P.sp) + ' %</span></div>' +
+      (t.meta.length ? '<div class="sc-meta">' + esc(t.meta.join(' · ')) + '</div>' : '') +
+      '<div class="sc-meta">' + esc(queue + 'running ' + fmtClock(t.el) + (t.left ? ' · ' + t.left : '')) + '</div>';
+  }
+  // only the numbers change – no full redraw
+  function drawProg(it) {
+    if (!T.open || T.tab !== 'scenes' || !it.prog) return;
+    const row = $('#tlList .tl-it[data-id="' + it.id + '"] .tl-st');
+    if (row && it.state === 'run') row.innerHTML = progRow(it);
+    const card = $('#scCard');
+    if (card && T.run && T.run.item === it) card.innerHTML = progCard(it);
   }
   async function runScenes() {
     const tab = 'scenes', o = O(), c = o.sc;
@@ -453,55 +596,77 @@
       const st = await checkEngine();
       if (!st || !st.ok || !st.scenes) { drawNote(st); A.toast('The AI isn\'t set up yet – see the note above (or use “Simple – no AI”).', true); return; }
     }
-    if (c.out !== 'clips' && !A.CEP.available) { A.toast('Splitting and markers only work inside After Effects.', true); return; }
-    const run = T.run = { tab, stop: false, cancel: null, item: null, ok: 0, fail: 0 };
-    todo.forEach(x => { x.state = 'wait'; x.msg = ''; x.pct = 0; x.out = ''; });
-    drawStart();
-    for (const it of todo) {
-      if (run.stop) break;
-      run.item = it;
-      it.state = 'run'; it.pct = 0; it.msg = 'Looking for cuts …';
-      redraw(tab);
-      const prog = (base, span) => ev => {
-        it.pct = Math.round(base + (ev.pct || 0) * span / 100); if (ev.msg) it.msg = ev.msg;
-        if (T.tab === tab) { const row = $('#tlList .tl-it[data-id="' + it.id + '"]'); if (row) { const b = $('.tl-pg i', row), m = $('.tl-st small', row); if (b) b.style.width = it.pct + '%'; if (m) m.textContent = it.msg; } }
-      };
-      try {
-        const span = c.out === 'clips' ? 60 : 100;
-        const det = L.sceneDetect(it.src.path, { method: c.method, threshold: +c.th }, prog(0, span));
-        run.cancel = det.cancel;
-        const d = await det.promise;
-        const dur = d.duration || it.src.dur || 0;
-        const scenes = scenesFrom(d.cuts, dur, +c.min);
-        if (run.stop) throw Object.assign(new Error('Stopped'), { stopped: true });
-        if (c.out === 'clips') {
-          const name = Core.path.basename(it.src.path).replace(/\.[^.]+$/, '');
-          const dir = c.where === 'custom' && o.dir ? Core.path.join(o.dir, name + ' scenes') : c.where === 'next' ? Core.path.dirname(it.src.path) : Core.path.join(Core.path.dirname(it.src.path), name + ' scenes');
-          it.msg = 'Cutting ' + scenes.length + ' scenes …';
-          const job = L.cutScenes(it.src.path, scenes, { dir, name, exact: c.cut !== 'fast' }, prog(60, 40));
-          run.cancel = job.cancel;
-          const files = await job.promise;
-          it.out = files[0] || dir;
-          it.doneMsg = A.plural(files.length, 'clip');
-        } else {
-          const r = await A.jsx('tfLib_sceneApply', { mode: c.out, items: [{ src: it.src.ae && it.src.ae.comp ? it.src.ae : null, path: it.src.path, segs: it.src.segs || null, name: it.src.name, cuts: scenes.slice(1).map(x => x[0]) }] });
-          if (!r || !r.ok) throw new Error((r && r.error) || 'After Effects did not answer');
-          if (r.msgs && r.msgs.length) throw new Error(r.msgs.join(' | '));
-          it.doneMsg = A.plural(scenes.length, 'scene') + (c.out === 'split' ? ' – layer split' : ' – markers set');
-        }
-        run.cancel = null;
-        it.state = 'done'; it.pct = 100; run.ok++;
-      } catch (err) {
-        it.state = err.stopped ? 'stop' : 'err';
-        it.msg = err.message;
-        if (!err.stopped) run.fail++;
-      }
-      redraw(tab);
+    const clips = c.out === 'clips';
+    if (!clips && !A.CEP.available) { A.toast('Splitting and markers only work inside After Effects.', true); return; }
+    const exact = c.cut !== 'fast';
+    if (clips) {
+      // clips of an earlier cut in the same folders would mix with the new ones
+      const old = [];
+      todo.forEach(it => { old.push.apply(old, L.sceneClipsIn(scDir(it.src), Core.path.basename(it.src.path).replace(/\.[^.]+$/, ''), exact, it.src.path)); });
+      if (old.length && !window.confirm(A.plural(old.length, 'clip') + ' from an earlier cut of ' + (todo.length > 1 ? 'these videos' : 'this video') + ' are already there:\n' + Core.path.dirname(old[0]) + '\n\nThey are deleted and replaced by the new cut. Continue?')) return;
+      old.forEach(p => L.removeFile(p));
     }
+    const aeStep = clips ? (c.ae !== 'none' && A.CEP.available) : true;
+    const run = T.run = { tab, stop: false, cancel: null, item: null, ok: 0, fail: 0, todo };
+    todo.forEach(x => { x.state = 'wait'; x.msg = ''; x.pct = 0; x.out = ''; x.prog = null; });
+    drawStart();
+    const tick = setInterval(() => { if (run.item) drawProg(run.item); }, 1000);
+    try {
+      for (const it of todo) {
+        if (run.stop) break;
+        run.item = it;
+        it.state = 'run';
+        progStart(it, ['detect'].concat(clips ? ['cut'] : [], aeStep ? ['ae'] : []));
+        redraw(tab);
+        try {
+          const det = L.sceneDetect(it.src.path, { method: c.method, threshold: +c.th, fps: it.src.fps }, ev => progEv(it, ev));
+          run.cancel = det.cancel;
+          const d = await det.promise;
+          if (!d.fps && it.src.fps) d.fps = it.src.fps;
+          it.prog.fps = d.fps;
+          const plan = scenePlan(d, c);
+          if (run.stop) throw Object.assign(new Error('Stopped'), { stopped: true });
+          const extra = [];
+          if (plan.dropped) extra.push(A.plural(plan.dropped, 'single-frame scene') + ' deleted');
+          if (clips) {
+            const name = Core.path.basename(it.src.path).replace(/\.[^.]+$/, '');
+            const dir = scDir(it.src);
+            progEv(it, { phase: 'cut', pct: 0, clips: plan.ranges.length, clip: 0 });
+            const job = L.cutScenes(it.src.path, plan, { dir, name, exact, fps: d.fps, drop1: c.one !== 'keep' }, ev => progEv(it, ev));
+            run.cancel = job.cancel;
+            const res = await job.promise;
+            if (!exact && res.removed) extra.push(res.removed + ' single-frame piece' + (res.removed > 1 ? 's' : '') + ' deleted');
+            it.out = res.files[0] || dir;
+            it.doneMsg = A.plural(res.files.length, 'clip') + (extra.length ? ' · ' + extra.join(' · ') : '');
+            if (aeStep && res.files.length) {
+              progEv(it, { phase: 'ae', pct: 30 });
+              const r = await A.jsx('tfLib_sceneClips', { mode: c.ae, items: [{ src: it.src.ae && it.src.ae.comp ? it.src.ae : null, name, bin: Core.path.basename(dir), segs: A.segsForDir ? A.segsForDir(dir) : null, fps: d.fps, clips: res.clips }] });
+              if (!r || !r.ok) throw new Error('After Effects: ' + ((r && r.error) || 'no answer'));
+              if (r.msgs && r.msgs.length) A.toast(r.msgs.join(' | '), true);
+              it.doneMsg += c.ae === 'place' ? ' · in the comp' : ' · imported';
+            }
+          } else {
+            progEv(it, { phase: 'ae', pct: 30 });
+            const r = await A.jsx('tfLib_sceneApply', { mode: c.out, items: [{ src: it.src.ae && it.src.ae.comp ? it.src.ae : null, path: it.src.path, segs: it.src.segs || null, name: it.src.name, ranges: plan.ranges, total: plan.total, fps: d.fps }] });
+            if (!r || !r.ok) throw new Error((r && r.error) || 'After Effects did not answer');
+            if (r.msgs && r.msgs.length) throw new Error(r.msgs.join(' | '));
+            it.doneMsg = A.plural(plan.ranges.length, 'scene') + (c.out === 'split' ? ' – layer split' : ' – markers set') + (extra.length ? ' · ' + extra.join(' · ') : '');
+          }
+          run.cancel = null;
+          it.doneMsg += ' · ' + fmtClock((Date.now() - it.prog.t0) / 1000);
+          it.state = 'done'; it.pct = 100; run.ok++;
+        } catch (err) {
+          it.state = err.stopped ? 'stop' : 'err';
+          it.msg = err.message;
+          if (!err.stopped) run.fail++;
+        }
+        redraw(tab);
+      }
+    } finally { clearInterval(tick); }
     T.run = null;
     redraw(tab);
     A.toast('Scene cut: ' + A.plural(run.ok, 'video') + ' done' + (run.fail ? ' · ' + run.fail + ' failed' : '') + (run.stop ? ' · stopped' : ''), !!run.fail && !run.ok);
-    if (run.ok && c.out === 'clips') L.scanAll();
+    if (run.ok && clips) L.scanAll();
   }
   function stopRun() {
     if (!T.run) return;
@@ -1378,6 +1543,6 @@
     isOpen: () => T.open,
     sourcesFromAssets: list => list.map(fromAsset).filter(Boolean),
     // for tests
-    _T: T, _SND: SND, _posAt: posAt, _geo: geo, _render: () => sndRender(), _scenesFrom: scenesFrom
+    _T: T, _SND: SND, _posAt: posAt, _geo: geo, _render: () => sndRender(), _scenePlan: scenePlan, _scDir: scDir
   };
 })();

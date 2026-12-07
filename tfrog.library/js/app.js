@@ -231,6 +231,7 @@
     wrap.addEventListener('click', e => { if (e.target === wrap || e.target === grid || e.target.id === 'crumb') { S.sel.clear(); paintSel(); status(); } });
     $('#crumb').addEventListener('click', e => {
       if (e.target.closest('[data-act="clearAi"]')) { clearAi(); return; }
+      if (e.target.closest('[data-act="aiDup"]')) { if (S.ai) { S.ai.all = !S.ai.all; S.ai.open.clear(); renderGrid(); } return; }
       if (e.target.closest('[data-act="aiBack"]')) { backToAi(); return; }
       const sc = e.target.closest('[data-act="aiScope"]');
       if (sc) { if ($('#pop').classList.contains('on')) closePop(); else openAiScope(sc); return; }
@@ -550,7 +551,9 @@
       // AI results: the folders were picked in "in: …" – only the type chips filter here
       const byType = a => S.type === 'all' || (S.type === 'other' ? (a.type === 'project' || a.type === 'preset') : a.type === S.type);
       const fp0 = filterPred();
-      return S.ai.order.map(k => L.get(k)).filter(a => a && byType(a) && (!fp0 || fp0(a)));
+      const keys = [];
+      S.ai.order.forEach(k => { keys.push(k); const d = S.ai.dups && S.ai.dups.get(k); if (d && (S.ai.all || S.ai.open.has(k))) keys.push.apply(keys, d); });
+      return keys.map(k => L.get(k)).filter(a => a && byType(a) && (!fp0 || fp0(a)));
     }
     if (v.kind === 'fav') base = L.settings.favorites.map(k => L.get(k)).filter(Boolean);
     else if (v.kind === 'coll') { const c = L.settings.collections.find(x => x.id === v.id); base = c ? c.keys.map(k => L.get(k)).filter(Boolean) : []; }
@@ -677,7 +680,7 @@
     c.draggable = false;
     c.innerHTML = '<div class="th"><div class="ph">' + esc(phLabel(a)) + '</div><img alt="" draggable="false">' +
       '<span class="b b-type">' + esc(typeLabel(a)) + '</span><span class="b b-dur"></span>' +
-      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-ae">AE</span><span class="b b-rate"></span></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
+      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-ae">AE</span><span class="b b-rate"></span><span class="b b-dup"></span></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
       '<button class="pbtn" tabindex="-1">▶</button><div class="aprog"><i></i></div></div>' +
       '<div class="nm">' + esc(a.name) + '</div>';
     c._img = c.querySelector('img');
@@ -711,6 +714,13 @@
     c.querySelector('.nm').title = inf.tags.length ? '#' + inf.tags.join('  #') : '';
     c.classList.toggle('snd', canSound(a));
     c.classList.toggle('aplay', !!(P.a && P.a.key === a.key));
+    const dl = S.ai && S.ai.dups ? S.ai.dups.get(a.key) : null, db = c.querySelector('.b-dup');
+    c.classList.toggle('hasdup', !!(dl && dl.length));
+    c.classList.toggle('isdup', !!(S.ai && S.ai.dups && !S.ai.order.includes(a.key) && S.ai.score.has(a.key)));
+    if (db) {
+      db.textContent = dl && dl.length ? (S.ai.all || S.ai.open.has(a.key) ? '⧉ −' : '⧉ +' + dl.length) : '';
+      db.title = dl && dl.length ? (S.ai.all || S.ai.open.has(a.key) ? 'Hide the look-alikes again' : dl.length + ' more that look the same (e.g. the opening in other episodes) – click to show them') : '';
+    }
   }
   function refreshCard(key) {
     const c = S.cards.get(key), a = L.get(key);
@@ -748,7 +758,9 @@
     const v = S.view, el = $('#crumb');
     const scope = '<span class="scope" data-act="aiScope"' + TIP('Which folders AI search looks in – pick several or everything') + '>in: ' + esc(aiScopeLabel()) + ' ▾</span>';
     if (S.ai) {
-      el.innerHTML = '<b>✦ AI' + (S.ai.query ? '' : ':') + ' “' + esc(S.ai.q) + '”</b> · ' + plural(S.list.length, 'match', 'es') + ' ' + scope + ' <span data-act="clearAi">✕ clear</span>';
+      const nd = S.ai.nDup || 0;
+      const dup = nd ? ' <span class="scope" data-act="aiDup"' + TIP(S.ai.all ? 'Hide clips that look the same as a better match again' : 'Clips that look the same as a better match (the opening in every episode …) are hidden – the “+N” on a card shows them. Click to show all.') + '>' + (S.ai.all ? '⧉ hide look-alikes' : '⧉ ' + nd + ' look-alike' + (nd > 1 ? 's' : '') + ' hidden') + '</span>' : '';
+      el.innerHTML = '<b>✦ AI' + (S.ai.query ? '' : ':') + ' “' + esc(S.ai.q) + '”</b> · ' + plural(S.list.length, 'match', 'es') + ' ' + scope + dup + ' <span data-act="clearAi">✕ clear</span>';
       return;
     }
     if (S.aiMode) {
@@ -856,6 +868,7 @@
     if (!c) return;
     const k = c.dataset.k;
     if (e.target.closest('.pbtn')) { e.stopPropagation(); playSound(L.get(k)); return; }
+    if (e.target.closest('.b-dup') && S.ai) { e.stopPropagation(); if (S.ai.all) { S.ai.all = false; S.ai.open.clear(); } else if (S.ai.open.has(k)) S.ai.open.delete(k); else S.ai.open.add(k); renderGrid(); return; }
     // click into the waveform of the sound that is playing: jump there
     if (P.a && P.a.key === k && P.a.type === 'audio' && e.target.closest('.th') && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       const r = c.querySelector('.th').getBoundingClientRect();
@@ -1028,7 +1041,8 @@
       el.addEventListener('play', paintPlayer);
       el.addEventListener('pause', paintPlayer);
       el.addEventListener('loadedmetadata', () => { if (frac !== undefined && el.duration) el.currentTime = frac * el.duration; paintPlayer(); });
-      el.addEventListener('ended', () => { el.currentTime = 0; paintPlayer(); });
+      // at the end the bar stays full – Play starts from the beginning again
+      el.addEventListener('ended', () => { paintPlayer(); });
       el.addEventListener('error', () => {
         if (P.el !== el) return;
         if (src.direct) { L.directFailed(a); P.el = null; L.requestAudio(a).then(go).catch(fail); }
@@ -1083,6 +1097,47 @@
       }
     }
   }
+  function paintVol() {
+    const v = +$('#plVol').value, ic = $('.plv .vi');
+    if (ic) ic.textContent = v === 0 ? '🔇' : v < 40 ? '🔈' : v < 75 ? '🔉' : '🔊';
+    $('.plv').dataset.tip = 'Volume ' + v + ' % – click the speaker to mute, scroll to change';
+  }
+  /* Range sliders that always reach both ends: the knob follows the pointer even beyond the slider
+     (After Effects ends the drag at the panel border), the last pixels at either end snap to it,
+     the mouse wheel moves it. */
+  function edgeRange(inp, wheelStep) {
+    const set = x => {
+      const r = inp.getBoundingClientRect(), pad = Math.min(8, r.width / 6);
+      const t = Math.max(0, Math.min(1, (x - r.left - pad) / Math.max(1, r.width - 2 * pad)));
+      const min = +inp.min || 0, max = inp.max === '' ? 100 : +inp.max;
+      const v = String(Math.round(min + t * (max - min)));
+      if (v !== inp.value) { inp.value = v; inp.dispatchEvent(new Event('input')); }
+    };
+    inp.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      try { inp.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
+      inp._drag = true;
+      set(e.clientX);
+    });
+    inp.addEventListener('pointermove', e => { if (inp._drag) set(e.clientX); });
+    const end = e => {
+      if (!inp._drag) return;
+      inp._drag = false;
+      try { inp.releasePointerCapture(e.pointerId); } catch (x) { /* ignore */ }
+      inp.dispatchEvent(new Event('change'));
+    };
+    inp.addEventListener('pointerup', end);
+    inp.addEventListener('pointercancel', end);
+    inp.addEventListener('lostpointercapture', end);
+    if (wheelStep) inp.addEventListener('wheel', e => {
+      e.preventDefault();
+      const min = +inp.min || 0, max = +inp.max || 100;
+      inp.value = String(Math.max(min, Math.min(max, +inp.value + (e.deltaY < 0 ? wheelStep : -wheelStep))));
+      inp.dispatchEvent(new Event('input'));
+      inp.dispatchEvent(new Event('change'));
+    }, { passive: false });
+  }
   function tick() {
     cancelAnimationFrame(P.raf);
     const f = () => { paintPlayer(); if (P.el && !P.el.paused) P.raf = requestAnimationFrame(f); };
@@ -1093,11 +1148,19 @@
     $('#plClose').addEventListener('click', () => stopSound());
     $('#plLoop').addEventListener('click', () => { L.settings.playerLoop = !L.settings.playerLoop; L.saveSettings(); if (P.el) P.el.loop = L.settings.playerLoop; paintPlayer(); });
     const sk = $('#plSeek');
+    edgeRange(sk);
     sk.addEventListener('input', () => { P.seeking = true; if (P.el && P.el.duration) $('#plTime').textContent = fmtT(sk.value / 1000 * P.el.duration) + ' / ' + fmtT(P.el.duration); });
     sk.addEventListener('change', () => { P.seeking = false; seekSound(sk.value / 1000); tick(); });
     const vol = $('#plVol');
     vol.value = Math.round((L.settings.playerVolume == null ? 0.8 : L.settings.playerVolume) * 100);
-    vol.addEventListener('input', () => { const v = vol.value / 100; if (P.el) P.el.volume = v; L.settings.playerVolume = v; L.saveSettings(); });
+    edgeRange(vol, 5);
+    vol.addEventListener('input', () => { const v = vol.value / 100; if (P.el) P.el.volume = v; L.settings.playerVolume = v; L.saveSettings(); paintVol(); });
+    // the speaker: mute / back to the volume before
+    $('.plv .vi').addEventListener('click', () => {
+      if (+vol.value > 0) { P.lastVol = +vol.value; vol.value = 0; } else vol.value = P.lastVol || 80;
+      vol.dispatchEvent(new Event('input'));
+    });
+    paintVol();
     $('#plName').addEventListener('click', () => { if (P.a) { const i = S.list.findIndex(x => x.key === P.a.key); if (i >= 0) { S.sel.clear(); S.sel.add(P.a.key); S.anchor = P.a.key; paintSel(); ensureVisible(i); } } });
   }
 
@@ -1476,6 +1539,15 @@
     return {
       get L() { return L; }, Core, CEP, jsx, toast, esc, plural, fmtDur, showMenu, openModal, selected, segsFor,
       pickFolder, pickFiles, renderGrid, fmtBytes, openSettings,
+      // AE folders for a folder on disk inside the library (null outside it)
+      segsForDir: dir => {
+        for (const r of L.roots) {
+          const rel = Core.path.relative(r.path, dir).replace(/\\/g, '/');
+          if (rel === '..' || rel.indexOf('../') === 0 || /^[a-z]:/i.test(rel) || Core.path.isAbsolute(rel)) continue;
+          return segsFor({ root: r.path, folder: rel === '' ? '' : rel, type: 'video', ext: 'mp4', name: 'clip' });
+        }
+        return null;
+      },
       installAi: () => window.TFAI && window.TFAI.installDialog(),
       onAiChange: () => { L.aiStop(); if (window.TFTools && window.TFTools._T) window.TFTools._T.check = null; status(); renderAiButton(); }
     };
@@ -1727,27 +1799,47 @@
     });
   }
 
-  /* ---- AI search: which folders ---- */
+  /* ---- AI search: which folders – the same tree as the left bar (folders inside folders, AE names) ---- */
+  const scopeKey = (root, rel) => Core.normKey(root) + '|' + rel;
+  function scopeNode(x) {
+    const i = x.indexOf('|'), k = x.slice(0, i), rel = x.slice(i + 1);
+    const r = L.roots.find(rr => Core.normKey(rr.path) === k);
+    return r ? { root: r.path, rel, name: rel ? folderLabel(r.path, rel, rel.split('/').pop()) : folderLabel(r.path, '', r.name) } : null;
+  }
   function aiScopeLabel() {
     const sc = L.settings.aiScope || [];
     if (!sc.length) return 'all folders';
-    const names = sc.map(x => {
-      const i = x.indexOf('|'), k = x.slice(0, i), rel = x.slice(i + 1);
-      const r = L.roots.find(rr => Core.normKey(rr.path) === k);
-      return rel ? rel.split('/').pop() : (r ? r.name : '?');
-    });
+    const names = sc.map(x => { const n = scopeNode(x); return n ? n.name : '?'; });
     return names.length <= 2 ? names.join(', ') : names.length + ' folders';
+  }
+  // what the search really looks in: every picked folder with all folders shown inside it in the left bar
+  function aiScopeKeys() {
+    const sc = L.settings.aiScope || [];
+    if (!sc.length) return [];
+    const out = new Set(), v = vtree();
+    sc.forEach(x => {
+      const n = scopeNode(x);
+      if (!n) return;
+      vDescendants(fk(n.root, n.rel)).forEach(d => { const y = v.nodes.get(d); if (y) out.add('=' + scopeKey(y.root, y.n.rel)); });
+    });
+    return Array.from(out);
   }
   function openAiScope(anchor) {
     const pop = $('#pop');
     const sc = new Set(L.settings.aiScope || []);
-    let h = '<label class="schk"><input type="checkbox" data-all="1"' + (sc.size ? '' : ' checked') + '><span><b>Everything</b></span></label><div class="ms"></div><div class="plist">';
-    const walk = (r, n, d) => {
-      const key = Core.normKey(r.path) + '|' + n.rel;
-      h += '<label class="schk" style="padding-left:' + (d * 14) + 'px"><input type="checkbox" data-k="' + esc(key) + '"' + (sc.has(key) ? ' checked' : '') + '><span>' + esc(n.name) + ' <span class="hint">' + n.total + '</span></span></label>';
-      if (d < 3) for (const c of n.children) walk(r, c, d + 1);
+    const v = vtree(), memo = new Map();
+    const picked = k => { const y = v.nodes.get(k); return !!y && sc.has(scopeKey(y.root, y.n.rel)); };
+    const below = k => { for (const d of vDescendants(k)) if (d !== k && picked(d)) return true; return false; };
+    let h = '<label class="schk"><input type="checkbox" data-all="1"' + (sc.size ? '' : ' checked') + '><span><b>Everything</b></span></label><div class="ms"></div><div class="plist sctree">';
+    const walk = (k, d) => {
+      const x = v.nodes.get(k);
+      if (!x) return;
+      const kids = vChildren(k), open = kids.length && (d === 0 && kids.length <= 12 || below(k));
+      h += '<div class="scn" style="padding-left:' + (d * 14) + 'px"><span class="tw' + (open ? ' open' : '') + '">' + (kids.length ? '▶' : '') + '</span>' +
+        '<label class="schk"><input type="checkbox" data-k="' + esc(scopeKey(x.root, x.n.rel)) + '"' + (picked(k) ? ' checked' : '') + '><span>' + esc(folderLabel(x.root, x.n.rel, x.n.rel ? x.n.name : (L.roots.find(r => r.path === x.root) || {}).name || x.n.name)) + ' <span class="hint">' + vTotal(k, memo) + '</span></span></label></div>';
+      if (kids.length) { h += '<div class="sck"' + (open ? '' : ' hidden') + '>'; kids.forEach(c => walk(c, d + 1)); h += '</div>'; }
     };
-    L.roots.forEach(r => { if (r.tree) walk(r, r.tree, 0); });
+    L.roots.forEach(r => { if (r.tree && !v.moved.has(fk(r.path, ''))) walk(fk(r.path, ''), 0); });
     h += '</div><div class="row" style="justify-content:flex-end"><button class="btn sm pri" data-ok="1">Search</button></div>';
     pop.innerHTML = h;
     pop.classList.add('on');
@@ -1765,7 +1857,11 @@
       if (e.target.dataset.all) { if (e.target.checked) $$('input[data-k]', pop).forEach(i => { i.checked = false; }); }
       save();
     };
-    pop.onclick = e => { if (e.target.closest('[data-ok]')) { closePop(); if (S.ai) runAiSearch(S.ai.query ? '' : S.ai.q, S.ai.query, S.ai.query ? S.ai.q : undefined); else $('#q').focus(); } };
+    pop.onclick = e => {
+      const tw = e.target.closest('.scn .tw');
+      if (tw && tw.textContent) { const kids = tw.parentNode.nextElementSibling; if (kids && kids.classList.contains('sck')) { kids.hidden = !kids.hidden; tw.classList.toggle('open', !kids.hidden); } return; }
+      if (e.target.closest('[data-ok]')) { closePop(); if (S.ai) runAiSearch(S.ai.query ? '' : S.ai.q, S.ai.query, S.ai.query ? S.ai.q : undefined); else $('#q').focus(); }
+    };
   }
   function closePop() { const p = $('#pop'); if (p) p.classList.remove('on'); }
 
@@ -1922,6 +2018,7 @@
           srow('Model cache', '<input id="sAiHf" type="text" placeholder="automatic" value="' + esc(s.aiHfHome || '') + '">', 'Folder with the downloaded model (HF_HOME). Empty = AMVerge\'s or the default Hugging Face folder.') +
           srow('Unload after', '<input id="sAiIdle" type="number" min="0" max="600" value="' + (s.aiIdleMinutes == null ? 15 : s.aiIdleMinutes) + '" style="width:60px"> <span class="hint">min</span>', 'Frees the graphics memory (≈ 2 GB) when the AI wasn\'t used for this long. 0 = keep it loaded.') +
           schk('sAiDl', s.aiAllowDownload, 'Allow downloading the model if it\'s missing (≈ 4.5 GB)', 'Only needed without AMVerge: downloads google/siglip2-so400m from Hugging Face once.') +
+          srow('Look-alikes', '<select id="sAiDup">' + opt([['0', 'Show all'], ['0.97', 'Hide only identical ones'], ['0.95', 'Hide look-alikes (openings …)'], ['0.92', 'Hide very similar ones too']], String(s.aiDedupe == null ? 0.95 : s.aiDedupe)) + '</select>', 'The same scene several times – the opening or ending of every episode, a recap – is shown once in AI results, the best match. “+N” on its card shows the others.') +
           '<div class="row"><button class="btn sm" id="sAiLoad">Load model</button><button class="btn sm" id="sAiIndex">Build AI index now</button><button class="btn sm" id="sAiStop">Unload</button></div>' +
           '<p class="hint">Which folders AI search looks in: switch on ✦ AI in the search field, then click “in: …” above the results.</p>')],
       ['ae', 'After Effects',
@@ -2067,6 +2164,7 @@
       $('#sAiPyPick', md).addEventListener('click', () => { const r = CEP.openDialog(false, false, 'Choose python.exe'); if (r && r[0]) { $('#sAiPy', md).value = r[0]; s.aiPython = r[0]; L.saveSettings(); L.aiStop(); aiRefresh(); } });
       $('#sAiHf', md).addEventListener('change', e => { s.aiHfHome = e.target.value.trim(); L.saveSettings(); L.aiStop(); aiRefresh(); });
       $('#sAiIdle', md).addEventListener('change', e => { s.aiIdleMinutes = Math.max(0, parseInt(e.target.value, 10) || 0); L.saveSettings(); });
+      $('#sAiDup', md).addEventListener('change', e => { s.aiDedupe = +e.target.value; L.saveSettings(); });
       $('#sAiLoad', md).addEventListener('click', () => L.aiStart().catch(() => {}).then(aiRefresh));
       $('#sAiIndex', md).addEventListener('click', () => { L.aiIndex().catch(e => toast('AI index: ' + e.message, true)); setTimeout(aiRefresh, 300); });
       $('#sAiStop', md).addEventListener('click', () => { L.aiStop(); aiRefresh(); });
@@ -2749,8 +2847,12 @@
     renderAiButton();
     toast(L.aiState === 'ready' ? 'Searching …' : 'Loading the AI model … (first search takes a moment)');
     try {
-      const hits = await L.aiSearch(text, 600, L.settings.aiScope, query);
-      S.ai = { q: label || text, query: query || null, order: hits.map(h => h.a.key), score: new Map(hits.map(h => [h.a.key, h.score])) };
+      const dd = L.settings.aiDedupe == null ? 0.95 : +L.settings.aiDedupe;
+      const hits = await L.aiSearch(text, 600, aiScopeKeys(), query, { dedupe: dd });
+      // look-alikes (the opening in every episode …) sit behind the best one: “+3” on its card
+      const dups = new Map();
+      hits.forEach(h => { if (h.dupOf) { if (!dups.has(h.dupOf)) dups.set(h.dupOf, []); dups.get(h.dupOf).push(h.a.key); } });
+      S.ai = { q: label || text, query: query || null, order: hits.filter(h => !h.dupOf).map(h => h.a.key), dups, open: new Set(), all: false, nDup: hits.length - hits.filter(h => !h.dupOf).length, score: new Map(hits.map(h => [h.a.key, h.score])) };
       S.aiBack = null;
       $('#gridwrap').scrollTop = 0;
       renderGrid();

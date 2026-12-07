@@ -97,6 +97,72 @@ def transnet_entry():
     return e
 
 
+def cfg_dir():
+    try:
+        from amverge.core.infra.config import get_amverge_config_dir
+        return os.path.abspath(get_amverge_config_dir())
+    except Exception:
+        return ""
+
+
+def amv_dirs():
+    """AMVerge 2's own model folders - when this runs in the panel's own AI (AMVERGE_CONFIG_DIR points
+    somewhere else), models AMVerge already downloaded are copied instead of downloaded again"""
+    mine = cfg_dir()
+    out = []
+    if not mine:
+        return out
+    cands = []
+    try:
+        from amverge.core.infra import config as C
+        p = C._read_app_paths().get("ai_config_dir")
+        if p:
+            cands.append(os.path.abspath(os.path.expanduser(str(p))))
+    except Exception:
+        pass
+    appdata = os.environ.get("APPDATA", "")
+    cands.append(os.path.join(appdata, "com.amverge.cli") if appdata else os.path.join(os.path.expanduser("~"), ".config", "com.amverge.cli"))
+    for c in cands:
+        if os.path.normcase(c) != os.path.normcase(mine) and os.path.isdir(c) and c not in out:
+            out.append(c)
+    return out
+
+
+def size_of(p):
+    return dir_size(p) if os.path.isdir(p) else (os.path.getsize(p) if os.path.exists(p) else 0)
+
+
+def finish(e, files):
+    """installed size, or where AMVerge has it"""
+    if e.get("installed"):
+        e["disk"] = sum(size_of(f) for f in files)
+        return e
+    mine = cfg_dir()
+    if not mine or not files:
+        return e
+    for other in amv_dirs():
+        pairs = []
+        for f in files:
+            try:
+                rel = os.path.relpath(f, mine)
+            except ValueError:
+                pairs = []
+                break
+            if rel.startswith(".."):
+                pairs = []
+                break
+            src = os.path.join(other, rel)
+            if not (os.path.isdir(src) and os.listdir(src)) and not (os.path.isfile(src) and os.path.getsize(src) > 0):
+                pairs = []
+                break
+            pairs.append((src, f))
+        if pairs:
+            e["elsewhere"] = pairs[0][0]
+            e["_pairs"] = pairs
+            break
+    return e
+
+
 def depth_entries():
     out = []
     try:
@@ -108,27 +174,55 @@ def depth_entries():
     for k, c in MODEL_CONFIGS.items():
         p = _get_model_path(k)
         e = {"id": "depth:" + k, "group": "Depth map", "name": "Depth Anything V2 " + c.get("label", k), "note": c.get("summary", ""), "size": c.get("size_bytes", 0), "path": p, "installed": os.path.exists(p) and os.path.getsize(p) > 0}
-        if e["installed"]:
-            e["disk"] = os.path.getsize(p)
-        out.append(e)
+        out.append(finish(e, [p]))
     return out
 
 
 def upscale_entries():
+    """every upscaler AMVerge knows: PyTorch models (.pth), ArtCNN (ONNX) and the Anime4K shaders"""
     out = []
     try:
-        from amverge.core.upscaling.registry import get_ml_models
+        from amverge.core.upscaling.registry import UPSCALE_REGISTRY
         from amverge.core.upscaling.weight_loader import get_weight_path
     except Exception as ex:
         for k, n in (("fallin_soft", "Fallin Soft"), ("fallin_strong", "Fallin Strong"), ("shufflecugan", "ShuffleCUGAN")):
             out.append({"id": "upscale:" + k, "group": "Upscale", "name": n, "installed": False, "missing": "amverge (%s)" % ex.__class__.__name__})
         return out
-    for k, m in get_ml_models().items():
-        p = get_weight_path(k)
-        e = {"id": "upscale:" + k, "group": "Upscale", "name": m.get("name", k), "note": m.get("description", ""), "size": m.get("size_bytes", 0), "path": p, "hash": m.get("hash"), "installed": os.path.exists(p)}
-        if e["installed"]:
-            e["disk"] = os.path.getsize(p)
-        out.append(e)
+    try:
+        from amverge.core.upscaling import artcnn as AC
+    except Exception:
+        AC = None
+    try:
+        from amverge.core.upscaling import anime4k as A4
+    except Exception:
+        A4 = None
+    for k, m in UPSCALE_REGISTRY.items():
+        meth = m.get("method")
+        e = {"id": "upscale:" + k, "group": "Upscale", "name": m.get("name", k), "note": m.get("description", "") or m.get("credit", ""),
+             "size": m.get("size_bytes") or 0, "scales": m.get("scales") or [2, 4], "method": meth, "installed": False}
+        files = []
+        if meth == "ml":
+            p = get_weight_path(k)
+            files = [p]
+            e.update(path=p, hash=m.get("hash"), installed=os.path.exists(p))
+        elif meth == "onnx":
+            if AC is None:
+                e["missing"] = "ArtCNN support in amverge"
+            else:
+                files = [os.path.join(AC.get_artcnn_dir(), f) for f in [m.get("file")] + ([m["chroma_file"]] if m.get("chroma_file") else []) if f]
+                e.update(path=files[0] if files else "", installed=bool(files) and all(os.path.exists(f) for f in files))
+                if not has("onnxruntime"):
+                    e["missing"] = "onnxruntime"
+        elif meth == "shader":
+            if A4 is None:
+                e["missing"] = "Anime4K support in amverge"
+            else:
+                d = A4.get_shader_dir()
+                files = [d]
+                e.update(path=d, installed=bool(A4.is_anime4k_downloaded()))
+        else:
+            continue
+        out.append(finish(e, files))
     return out
 
 
@@ -136,11 +230,40 @@ def all_models():
     return [siglip_entry(), transnet_entry()] + depth_entries() + upscale_entries()
 
 
+def public(e):
+    return {k: v for k, v in e.items() if not k.startswith("_")}
+
+
 def find(mid):
     for e in all_models():
         if e["id"] == mid:
             return e
     raise SystemExit(json.dumps({"ok": False, "error": "unknown model " + mid}))
+
+
+def copy_from(pairs, name):
+    total = max(1, sum(size_of(s) for s, _ in pairs))
+    done = 0
+    for src, dst in pairs:
+        if os.path.isdir(src):
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+            done += size_of(src)
+            continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + ".part"
+        with open(src, "rb") as fi, open(tmp, "wb") as fo:
+            last = 0
+            while True:
+                b = fi.read(1 << 22)
+                if not b:
+                    break
+                fo.write(b)
+                done += len(b)
+                if time.time() - last > 0.3:
+                    last = time.time()
+                    emit(done * 100.0 / total, "Copying %s from AMVerge … %d / %d MB" % (name, done >> 20, total >> 20))
+        os.replace(tmp, dst)
+    emit(100, name + " copied from AMVerge")
 
 
 # ---------- download ----------
@@ -184,7 +307,23 @@ def download(mid, force):
     if mid == "transnet":
         emit(100, "TransNetV2 comes with its package")
         return
+    if e.get("_pairs") and not force and not e.get("installed"):
+        return copy_from(e["_pairs"], e["name"])
     cb = lambda p, m: emit(p, m)  # noqa: E731
+    if mid.startswith("upscale:") and e.get("method") == "onnx":
+        from amverge.core.upscaling.artcnn import download_artcnn
+        if force and e.get("path") and os.path.exists(e["path"]):
+            os.remove(e["path"])
+        download_artcnn(mid.split(":", 1)[1], progress_cb=cb)
+        emit(100, e["name"] + " ready")
+        return
+    if mid.startswith("upscale:") and e.get("method") == "shader":
+        from amverge.core.upscaling.anime4k import download_anime4k_shaders
+        if force and e.get("path") and os.path.isdir(e["path"]):
+            shutil.rmtree(e["path"], ignore_errors=True)
+        download_anime4k_shaders(progress_cb=cb)
+        emit(100, e["name"] + " ready")
+        return
     if mid.startswith("depth:"):
         from amverge.core.depth.depth_map import download_model
         if force and e.get("installed"):
@@ -205,6 +344,12 @@ def delete(mid):
     if mid == "siglip":
         if p and os.path.isdir(p):
             shutil.rmtree(p, ignore_errors=True)
+    elif mid.startswith("upscale:") and e.get("method") == "shader":
+        if p and os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+    elif mid.startswith("upscale:") and e.get("method") == "onnx":
+        if p and os.path.exists(p):
+            os.remove(p)
     elif mid.startswith("upscale:"):
         if p and os.path.exists(p):
             shutil.rmtree(os.path.dirname(p), ignore_errors=True)
@@ -240,7 +385,7 @@ def main():
     cmd = a[0] if a else "list"
     try:
         if cmd == "list":
-            res = {"ok": True, "models": all_models(), "packages": {m: has(m) for m in ("torch", "transformers", "amverge", "spandrel", "transnetv2_pytorch", "cv2")}}
+            res = {"ok": True, "models": [public(e) for e in all_models()], "packages": {m: has(m) for m in ("torch", "transformers", "amverge", "spandrel", "transnetv2_pytorch", "cv2", "onnxruntime")}}
             try:
                 import importlib.metadata as md
                 res["versions"] = {}

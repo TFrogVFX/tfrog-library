@@ -1,6 +1,6 @@
 {
-  "version": "1.11.0",
-  "notes": "Install AI (own Python/PyTorch/models, independent of AMVerge), Scene cut (AI TransNetV2 or ffmpeg → clips, split layer, markers), Settings › Updates › AI with per-model updates, Color correct ignores black bars and burnt-in lines.",
+  "version": "1.12.0",
+  "notes": "Scene cut: frame-exact cuts, 1-frame scenes deleted, detailed progress, remembered folders, clips into AE. Upscale: all AMVerge upscalers, downloaded ones marked. AI search: folder picker like the left bar, look-alikes (openings) shown once. Sound player sliders reach both ends.",
   "files": [
     {
       "path": ".debug",
@@ -9,33 +9,33 @@
     },
     {
       "path": "index.html",
-      "sha256": "9b35104300475bf2a5cbcde6c1c7227b6d29ee352730bf1602c77e22cf112291",
-      "size": 4209
+      "sha256": "8ce30fe1ee549dba8d4fafe52f225171281c10f92fb8c528d17d7481befcddab",
+      "size": 4233
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "355424616feb85d16cb5359fcd172acac4480b80005fd90044521c9abe814111",
+      "sha256": "5ed0e4e791361c4389c5924b9f64f2dceafb28cf006da307d10c50befbf420fe",
       "size": 1851
     },
     {
       "path": "ai/tfrog_ai.py",
-      "sha256": "966086ffcf9e9e85390d172f4a586b5a51902a750407d2e2d3c2ec6e36a77a42",
-      "size": 13773
+      "sha256": "387e5ab586d58c2377189859856d0f7555c6efd4cb9c40b57a5bac088403228e",
+      "size": 15705
     },
     {
       "path": "ai/tfrog_models.py",
-      "sha256": "e179f193475a4102f62ec4d40af94b070088b4a798d93befa3e62ed47d060fec",
-      "size": 9499
+      "sha256": "7fd42608522da2d6efd6a2423ce280f434abd2a26160da71d9bc102b45e62d6b",
+      "size": 14948
     },
     {
       "path": "ai/tfrog_scenes.py",
-      "sha256": "c74c6ead7f456548812b8e96b4dab127dae83e33efe496d5d17733818adbab27",
-      "size": 1304
+      "sha256": "fece66aba366bda20250298e5d4254c49451d40505bebf04c6103b14ede71ccb",
+      "size": 3731
     },
     {
       "path": "css/style.css",
-      "sha256": "8dc1780564ba35cd8e9b9ac1e2d2202393afcc26d8995ae3c84166c30ff766ef",
-      "size": 43575
+      "sha256": "b1f8fdcedb4757a432e7f993d8393cb10267b04fe61b299983e76d733638fe20",
+      "size": 46225
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -69,13 +69,13 @@
     },
     {
       "path": "js/aisetup.js",
-      "sha256": "cf7a1d46265f34da8de14aa88d1e024049152a9df46eb364bbcf68bae9bcbe72",
-      "size": 16731
+      "sha256": "c8440830c9eb27094346aa8dbe160c655055490ab558f9f63fb255d106732a18",
+      "size": 17197
     },
     {
       "path": "js/app.js",
-      "sha256": "1041c9488a7a88c731cd0101e9a2845620ebcce72bdb537eb204bf1f9373d405",
-      "size": 177423
+      "sha256": "91cc7b70a6648e20f0e5a0fa118c53d7907574d1e80500b71ac14678596f3bee",
+      "size": 184700
     },
     {
       "path": "js/cep.js",
@@ -84,18 +84,18 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "473b559a27809984e05fbce99c0206d9b1bda02383d6c296e24f2a4a6b914ab6",
-      "size": 146310
+      "sha256": "ac3be586c6b5abfb48de4954f11f698fba2cbe4a9aa44d35f2027cb4fd4bd4bc",
+      "size": 153961
     },
     {
       "path": "js/tools.js",
-      "sha256": "07f3327cdd6f2d62421dadcc2fe7e875781d0049b8a23f0573da925d782b8f0d",
-      "size": 84404
+      "sha256": "347bd71740e63a3834de06eba9240c8d6ad33fd7dc437a05121a1d2bfa9bb585",
+      "size": 95969
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "a8ea1d362c0f07b78379cf260ba2e24857f8a961c5aa07e2464345d43e9c23a9",
-      "size": 36895
+      "sha256": "53a8922b20f38e1b97aa7e471ede39cfb65b11f38f6bfa3a4830185410cfcaa3",
+      "size": 42828
     }
   ]
 }

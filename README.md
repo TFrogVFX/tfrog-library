@@ -146,20 +146,25 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 
 **Search by picture:** drop a picture from Explorer onto the search field, or copy one (screenshot, browser …) and paste it into the search field with `Ctrl+V`.
 
-**Search in several folders:** with ✦ AI on, click **in: all folders ▾** above the results and tick the folders (or *Everything*).
+**Search in several folders:** with ✦ AI on, click **in: all folders ▾** above the results and tick the folders (or *Everything*). The list looks like the left bar – folders you put inside other folders are there too, with their After Effects names; a ticked folder includes everything shown inside it.
+
+**Look-alikes:** the same scene several times – the opening or ending of every episode, a recap – shows up only once in AI results, the best match. **⧉ +3** on its card shows the others, *⧉ N look-alikes hidden* above the results shows all of them. ⚙ › *AI search* › *Look-alikes*: show all, hide only identical ones, look-alikes (default) or very similar ones too.
 
 ## Tools: Upscale, Depth map, Scene cut, Sound in space
 
 **Tools** in the header (the wand), or right-click assets › *Tools*. Sources: the library selection, files dropped onto the tools window, or **Selected in After Effects** (the selected layers of the active comp, else footage selected in the Project panel).
 
-- **Upscale** – Fallin Soft / Fallin Strong / ShuffleCUGAN, 2× or 4×, file quality and a size limit. Videos, pictures and image sequences.
+- **Upscale** – every upscaler AMVerge has (Fallin Soft / Fallin Strong / ShuffleCUGAN, Real-ESRGAN, ArtCNN, Anime4K); **✓** = downloaded, the others are downloaded the first time (or copied from AMVerge if it already has them). 2× or 4× (what the model can), file quality and a size limit. Videos, pictures and image sequences.
 - **Depth map** – Depth Anything V2 (Small / Base / Large), grayscale (white = near) or colors, detail.
 - Both run AMVerge's open AI tools (`python -m amverge …`) on your graphics card – in the panel's own AI install (see *AI search › Install AI*) or AMVerge 2's.
 - Results go into a subfolder next to the file (*Upscaled*, *Depth maps*), next to it, or a folder you choose. **Then in After Effects:** *Replace the layer* (upscale: the picked layer gets the new file and is scaled so it stays the same size in the comp), *Add above the layer* (depth map: same timing and position), *Import into the project* or nothing.
 
-**Scene cut** – finds the cuts in a video and splits it into its scenes, like AMVerge: **AI (TransNetV2)** or **Simple** (ffmpeg's scene change detection – works without the AI). Sensitivity, very short scenes merged into the one before.
-- *Clips*: one file per scene into a folder `<name> scenes` (or next to it / a folder you choose) – **exact cuts** (new H.264, frame-exact) or **fast** (no re-encode, cuts on the nearest keyframe). They show up in the library right away.
-- *In After Effects*: **Split the layer** at every cut (one layer per scene, like `Ctrl+Shift+D`) or only **markers** (“Scene 1, 2 …”) – for the selected layers, or a library clip is added at the playhead and split there.
+**Scene cut** – finds the cuts in a video and splits it into its scenes, like AMVerge: **AI (TransNetV2)** or **Simple** (ffmpeg's scene change detection – works without the AI). Sensitivity, very short scenes merged into the one before. Everything is cut by frame number, so every clip starts exactly on its first frame.
+- **1-frame scenes** (a flash, a frame left over at a cut): *Delete them* (default – no clip for it, in AE the piece is removed) or *Keep them*.
+- *Clips*: one file per scene (`name_0001.mp4` … numbered without gaps) – into a folder `<name> scenes` next to the video, next to it, or a folder you choose. **Folders you chose stay in the list** and can be picked again; *In that folder*: one subfolder per video or all clips straight into it. **Exact cuts** (new H.264, frame-exact) or **fast** (no re-encode, cuts on the nearest keyframe). Clips of an earlier cut of the same video are replaced (the panel asks first). They show up in the library right away.
+- *Then in After Effects* (clips): **Import into the project** (into their library folder, else a bin `<name> scenes`) or **Put them where the scenes are** – for a layer from AE every clip lands exactly where its scene is (the original layer is switched off), a library video goes in one after another from the playhead.
+- *In After Effects* instead of clips: **Split the layer** at every cut (one layer per scene, like `Ctrl+Shift+D`) or only **markers** (“Scene 1, 2 …”) – for the selected layers, or a library clip is added at the playhead and split there.
+- **Progress:** the steps (finding cuts › cutting clips › into After Effects), the whole bar and this step, frame X of Y with the time in the video, clip N of M, how fast (× real time) and about how long it still takes.
 
 **Sound in space** – makes a sound come from somewhere in the scene: what plays it (natural, old radio, phone, TV, walkie-talkie, megaphone, through a wall, underwater …), where it is (plan from above + height, 5–100 m, stereo or binaural for headphones, Doppler & delay for moving sounds) and the space around it (small room, bathroom, car, hall, church, street, open field …).
 - **Animate:** tick *Animate position* – every move sets a keyframe at the playhead (like the stopwatch in AE); `K` or ◆ adds one. **● Record** plays the sound and records how you drag it. The **◷** next to a slider (filters, compression, hiss, width, distance, air, pre-delay, reverb amount, volume) animates that slider the same way – presets set keyframes on animated sliders too. *Smooth* or *Linear* between keyframes.
@@ -172,7 +177,7 @@ Select footage layers in the comp, then type **`color correct`** (or `cc`) into 
 
 ## Listening to sounds
 
-Audio files (WAV, MP3, AIFF, M4A …) and videos with sound get a **▶** on their card (videos: on hover). Click it – or select the card and press **Space** – and it plays in the bar at the bottom: pause, seek, loop, volume. On a playing audio card, click into the waveform to jump there. WAV/MP3 play directly; AIFF/M4A and the sound of videos are converted once by ffmpeg into a small OGG next to the thumbnails.
+Audio files (WAV, MP3, AIFF, M4A …) and videos with sound get a **▶** on their card (videos: on hover). Click it – or select the card and press **Space** – and it plays in the bar at the bottom: pause, seek, loop, volume (drag all the way to 0 or 100, scroll over it, click the speaker to mute). At the end the bar stays full; ▶ plays it again from the start. On a playing audio card, click into the waveform to jump there. WAV/MP3 play directly; AIFF/M4A and the sound of videos are converted once by ffmpeg into a small OGG next to the thumbnails.
 
 ## Thumbnails & big libraries
 
@@ -201,7 +206,7 @@ Folders with thousands of clips stay fast: only the visible cards exist in the p
 - Settings, favorites, collections, filter buttons: `%APPDATA%\tfrog\library\settings.json`
 - Ratings, labels, tags: `%APPDATA%\tfrog\library\library-meta.json`
 - Downloaded ffmpeg: `%APPDATA%\tfrog\library\ffmpeg`
-- Own AI install: `%LOCALAPPDATA%\tfrog\Library\AI` (`venv/` Python + packages, `hf/` and `amverge/` models). ⚙ › *Updates* › *AI*: what is installed, *Check for updates*, *Update packages* (PyTorch, amverge, transformers …), *Open folder*, *Remove*, and every model on its own – *Download*, *Update* (when a newer one is online), *Re-download*, ×.
+- Own AI install: `%LOCALAPPDATA%\tfrog\Library\AI` (`venv/` Python + packages, `hf/` and `amverge/` models). ⚙ › *Updates* › *AI*: what is installed, *Check for updates*, *Update packages* (PyTorch, amverge, transformers …), *Open folder*, *Remove*, and every model on its own – *Download*, *Update* (when a newer one is online), *Re-download*, ×, or *Copy from AMVerge* when AMVerge 2 already downloaded it.
 - Thumbnails: **one thumbnail folder** – `%LOCALAPPDATA%\tfrog\Library\Thumbnails` – with one subfolder per library folder (`030_Grunge-1a2b3c4d/` with `thumbs/`, `strips/`, `audio/`, `previews/`, `ai/`, `index.json`). ⚙ › *Thumbnails*: another place (e.g. a fast SSD), *Open*, *Clean up* (deletes thumbnails of folders no longer in the library), or *Inside each library folder* (hidden `.tfrog_library`, travels with the library). Switching moves the existing thumbnails – nothing is made twice. Thumbnails from older versions (inside the library folders) are moved into the thumbnail folder automatically.
 
 ## Troubleshooting
