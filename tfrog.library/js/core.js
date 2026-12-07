@@ -976,7 +976,7 @@
       try { fs.mkdirSync(this.dir, { recursive: true }); } catch (e) { /* ignore */ }
       const s = readJson(path.join(this.dir, 'settings.json'), {});
       this.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), s && typeof s === 'object' ? s : {});
-      ['favorites', 'recent', 'roots'].forEach(k => { if (!Array.isArray(this.settings[k])) this.settings[k] = []; });
+      ['favorites', 'recent', 'roots', 'collections', 'filters'].forEach(k => { if (!Array.isArray(this.settings[k])) this.settings[k] = []; });
       if (!this.settings.expanded || typeof this.settings.expanded !== 'object') this.settings.expanded = {};
       ['rootOpts', 'subView'].forEach(k => { if (!this.settings[k] || typeof this.settings[k] !== 'object') this.settings[k] = {}; });
       if (!Array.isArray(this.settings.aiScope)) this.settings.aiScope = [];
@@ -1595,6 +1595,79 @@
 
     get(key) { return this.map.get(key); }
 
+    /* --- Tags, rating, color label (per file, in "library-meta.json" next to the settings) --- */
+    _metaStore() {
+      if (!this._ms) {
+        const j = readJson(path.join(this.dir, 'library-meta.json'), null);
+        this._ms = j && typeof j === 'object' && j.items ? j : { v: 1, items: {} };
+      }
+      return this._ms;
+    }
+    info(a) {
+      const x = this._metaStore().items[a.key];
+      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: (x && x.c) || '' };
+    }
+    // patch: { rating } | { label } | { addTags: [...] } | { removeTags: [...] }
+    setInfo(list, patch) {
+      const items = this._metaStore().items;
+      for (const a of list) {
+        const x = Object.assign({}, items[a.key] || {});
+        if (patch.rating !== undefined) { if (patch.rating) x.r = patch.rating; else delete x.r; }
+        if (patch.label !== undefined) { if (patch.label) x.c = patch.label; else delete x.c; }
+        if (patch.addTags || patch.removeTags) {
+          const rm = (patch.removeTags || []).map(g => String(g).trim().toLowerCase());
+          const t = (x.t || []).filter(g => rm.indexOf(g.toLowerCase()) < 0);
+          (patch.addTags || []).forEach(g => { g = String(g).trim(); if (g && !t.some(y => y.toLowerCase() === g.toLowerCase())) t.push(g); });
+          if (t.length) x.t = t; else delete x.t;
+        }
+        if (Object.keys(x).length) items[a.key] = x; else delete items[a.key];
+      }
+      this._tagCache = null;
+      clearTimeout(this._mT);
+      this._mT = setTimeout(() => this.flushMeta(), 400);
+      this.emit('info', list);
+    }
+    flushMeta() {
+      clearTimeout(this._mT);
+      if (!this._ms) return;
+      try { writeJsonSync(path.join(this.dir, 'library-meta.json'), this._ms, true); } catch (e) { this.emit('error', e); }
+    }
+    // all tags with how many assets of the library have them
+    allTags() {
+      if (this._tagCache) return this._tagCache;
+      const m = new Map(), items = this._metaStore().items;
+      for (const k in items) {
+        if (!items[k].t || !this.map.has(k)) continue;
+        for (const g of items[k].t) { const lk = g.toLowerCase(); const e = m.get(lk) || { name: g, n: 0 }; e.n++; m.set(lk, e); }
+      }
+      this._tagCache = Array.from(m.values()).sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true }));
+      return this._tagCache;
+    }
+    renameTag(from, to) {
+      const items = this._metaStore().items, f = String(from).toLowerCase();
+      to = String(to || '').trim();
+      for (const k in items) {
+        const t = items[k].t;
+        if (!t || !t.some(g => g.toLowerCase() === f)) continue;
+        let n = t.filter(g => g.toLowerCase() !== f);
+        if (to && !n.some(g => g.toLowerCase() === to.toLowerCase())) n.push(to);
+        if (n.length) items[k].t = n; else delete items[k].t;
+        if (!Object.keys(items[k]).length) delete items[k];
+      }
+      this._tagCache = null;
+      this.flushMeta();
+      this.emit('info', []);
+    }
+    // a file moved inside the panel keeps its tags/rating/label/favorite
+    _rekey(from, to) {
+      if (from === to) return;
+      const items = this._metaStore().items;
+      if (items[from]) { items[to] = items[from]; delete items[from]; this.flushMeta(); }
+      ['favorites', 'recent'].forEach(k => { const i = this.settings[k].indexOf(from); if (i >= 0) this.settings[k][i] = to; });
+      this.settings.collections.forEach(c => { const i = (c.keys || []).indexOf(from); if (i >= 0) c.keys[i] = to; });
+      this.saveSettings();
+    }
+
     /* --- Favorites / recent --- */
     isFav(a) { return this.settings.favorites.indexOf(a.key) >= 0; }
     toggleFav(list) {
@@ -1699,7 +1772,9 @@
       for (const a of assets) {
         if (a.seqFolder) {
           if (path.resolve(path.dirname(a.dir)) === dest || isInside(dest, a.dir)) continue;
-          await movePath(a.dir, await uniquePath(dest, path.basename(a.dir)));
+          const nd = await uniquePath(dest, path.basename(a.dir));
+          await movePath(a.dir, nd);
+          this._rekey(a.key, normKey(path.join(nd, path.relative(a.dir, a.path))));
           n++;
           continue;
         }
@@ -1715,6 +1790,7 @@
           if (exists(dst)) throw new Error('Already exists in target: ' + f);
         }
         for (const f of files) await movePath(path.join(a.dir, f), path.join(dest, f));
+        this._rekey(a.key, normKey(path.join(dest, path.basename(a.path))));
         n++;
       }
       return n;
@@ -1921,15 +1997,26 @@
       if (!rels) return false;
       return rels.some(rel => rel === '' || a.folder === rel || a.folder.indexOf(rel + '/') === 0);
     }
-    async aiSearch(text, limit, scope) {
+    // query: text, or { like: asset } (similar scenes), or { images: [paths] } (search by picture)
+    async aiSearch(text, limit, scope, query) {
+      query = query || {};
       await this.aiStart();
       const by = this.aiScopeFilter(scope);
       const roots = this.roots.filter(r => !r.error && (!by || by.has(normKey(r.path))));
       const only = roots.map(r => (!by || by.get(normKey(r.path)).indexOf('') >= 0) ? null : r.assets.filter(a => this.inAiScope(a, by)).map(a => a.ck));
-      const res = await this.ai.request('search', { indexes: roots.map(r => this.aiIndexDir(r.path)), only, text, limit: limit || 600 }, 120000);
+      const req = { indexes: roots.map(r => this.aiIndexDir(r.path)), only, text: text || '', limit: limit || 600 };
+      if (query.like) req.like = { index: this.aiIndexDir(query.like.root), ck: query.like.ck };
+      if (query.images) req.images = query.images;
+      const res = await this.ai.request('search', req, 120000);
       this._aiTouch();
       const maps = roots.map(r => new Map(r.assets.map(a => [a.ck, a])));
-      return (res.hits || []).map(h => ({ a: maps[h[0]] && maps[h[0]].get(h[1]), score: h[2] })).filter(x => x.a);
+      return (res.hits || []).map(h => ({ a: maps[h[0]] && maps[h[0]].get(h[1]), score: h[2] })).filter(x => x.a && !(query.like && x.a.key === query.like.key));
+    }
+    // a picture pasted/dropped for "search by picture" (the AI worker reads files)
+    saveTempImage(buf, ext) {
+      const p = path.join(os.tmpdir(), 'tfrog-ai-query-' + Date.now() + '.' + (String(ext || 'png').replace(/[^a-z0-9]/gi, '') || 'png'));
+      fs.writeFileSync(p, Buffer.from(buf));
+      return p;
     }
     aiShouldAutoIndex() {
       if (!this.settings.aiEnabled || !this.settings.aiAutoIndex || this.aiState === 'error' || this.aiState === 'loading') return false;
@@ -1939,6 +2026,7 @@
 
     flushAll() {
       this.flushSettings();
+      this.flushMeta();
       this.caches.forEach(c => c.flush());
     }
 

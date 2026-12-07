@@ -281,8 +281,25 @@ def embed(folder, items):
     return done
 
 
-def search(folders, text, limit, only=None):
-    t = text_vectors([text])[0]
+def query_vectors(text="", like=None, images=None):
+    """What to look for: a text, the frames of a clip in the index ("similar scenes") or pictures."""
+    if like:
+        it = get_index(like["index"]).items.get(like["ck"])
+        if not it:
+            raise RuntimeError("this clip is not in the AI index yet")
+        q = it[1].astype(np.float32)
+        return q / np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-6)
+    if images:
+        ims = []
+        for p in images:
+            with Image.open(p) as im:
+                ims.append(im.convert("RGB"))
+        return image_vectors(ims)
+    return text_vectors([text])
+
+
+def search(folders, text, limit, only=None, like=None, images=None):
+    q = query_vectors(text, like, images)  # k x dim
     hits = []
     for no, folder in enumerate(folders):
         mat, cks, starts = get_index(folder).matrix()
@@ -291,7 +308,8 @@ def search(folders, text, limit, only=None):
         allowed = None
         if only and no < len(only) and only[no] is not None:
             allowed = set(only[no])  # search only some subfolders of this library folder
-        best = np.maximum.reduceat(mat @ t, starts)  # best frame per clip
+        # best frame per clip for every query vector, then the average over the query vectors
+        best = np.maximum.reduceat(mat @ q.T, starts, axis=0).mean(axis=1)
         for ck, score in zip(cks, best.tolist()):
             if allowed is None or ck in allowed:
                 hits.append([no, ck, round(float(score), 5)])
@@ -320,7 +338,8 @@ def handle(req):
         get_index(req["index"]).save()
         return {}
     if cmd == "search":
-        return {"hits": search(req.get("indexes") or [], str(req.get("text") or ""), req.get("limit") or 500, req.get("only"))}
+        return {"hits": search(req.get("indexes") or [], str(req.get("text") or ""), req.get("limit") or 500, req.get("only"),
+                               req.get("like"), req.get("images"))}
     raise RuntimeError("unknown command: %s" % cmd)
 
 

@@ -205,9 +205,12 @@ function _tfStyle(layer, comp, item, a) {
     if (a.fit && a.fit !== 'none') _tfFit(layer, comp, item, a.fit);
 }
 
-function _tfAddLayer(comp, item, a, opts, target) {
+function _tfAddLayer(comp, item, a, opts, target, at) {
     var L = comp.layers.add(item), t, still = false;
-    if (opts.atPlayhead) {
+    if (at !== undefined && at !== null) {
+        // "one after another": this layer starts where the previous one ends
+        try { L.startTime = at - (L.inPoint - L.startTime); } catch (e4) {}
+    } else if (opts.atPlayhead) {
         t = comp.time;
         try { still = (item instanceof FootageItem) && item.mainSource.isStill; } catch (e) {}
         try {
@@ -282,6 +285,7 @@ function tfLib_insert(json) {
                 for (i = 0; i < sel.length; i++) { if (!target || sel[i].index < target.index) target = sel[i]; }
             }
             added = [];
+            var seqT = (comp && opts.sequence) ? comp.time : null, prev = null, Ln;
             for (j = 0; j < assets.length; j++) {
                 a = assets[j];
                 try {
@@ -292,7 +296,13 @@ function tfLib_insert(json) {
                     res = _tfImport(a, opts, map);
                     if (res.reused) r.reused++; else r.imported++;
                     if (comp && a.type !== 'project' && ((res.item instanceof FootageItem) || (res.item instanceof CompItem))) {
-                        added.push(_tfAddLayer(comp, res.item, a, opts, target));
+                        Ln = _tfAddLayer(comp, res.item, a, opts, prev ? null : target, seqT);
+                        if (seqT !== null) {
+                            if (prev) { try { Ln.moveAfter(prev); } catch (e5) {} } // first clip on top, the next ones below
+                            seqT = Ln.outPoint;
+                            prev = Ln;
+                        }
+                        added.push(Ln);
                         r.added++;
                     }
                 } catch (e2) { r.msgs.push(a.name + ": " + e2.toString()); }

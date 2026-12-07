@@ -18,8 +18,12 @@
     fsel: new Set(), // folders selected in the left bar (Ctrl/Shift-click)
     fanchor: null,
     ai: null,        // AI search result: { q, order: [keys], score: Map }
-    aiMode: false
+    aiMode: false,
+    filt: new Set(), // filter buttons that are on ('unused' + own filters)
+    inProj: new Set() // keys of assets that are in the open AE project
   };
+  const LABELS = [['red', 'Red', '#e5484d'], ['orange', 'Orange', '#f08c3a'], ['yellow', 'Yellow', '#e8c93a'], ['green', 'Green', '#46a758'], ['blue', 'Blue', '#3e8bf5'], ['purple', 'Purple', '#9e6cf0'], ['gray', 'Gray', '#8b8d98']];
+  const labelColor = id => { const l = LABELS.find(x => x[0] === id); return l ? l[2] : ''; };
   const G = { cols: 4, gap: 8, cardH: 0, rowH: 0, nameH: 0, first: -1, last: -1, raf: 0 };
 
   /* ================= Start ================= */
@@ -38,9 +42,10 @@
     applyTheme();
     CEP.onThemeChange(() => applyTheme());
     L.on('scan-start', () => { $('#btnRefresh').classList.add('spin'); status(); });
-    L.on('scan', () => { $('#btnRefresh').classList.remove('spin'); labelsChanged(); onScan(); refreshAeNames(true); });
-    window.addEventListener('focus', () => refreshAeNames());
-    document.documentElement.addEventListener('mouseenter', () => refreshAeNames());
+    L.on('scan', () => { $('#btnRefresh').classList.remove('spin'); labelsChanged(); onScan(); refreshAeNames(true); refreshInProject(true); });
+    window.addEventListener('focus', () => { refreshAeNames(); refreshInProject(); });
+    document.documentElement.addEventListener('mouseenter', () => { refreshAeNames(); refreshInProject(); });
+    L.on('info', onInfo);
     L.on('thumb', a => { refreshCard(a.key); onThumbForHover(a); });
     L.on('preview', a => onPreviewReady(a));
     L.on('progress', throttle(status, 250));
@@ -89,9 +94,9 @@
       });
     });
   }
-  function hostOpts() {
+  function hostOpts(seq) {
     const s = L.settings;
-    return { projectFolder: '', mirror: false, aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead };
+    return { projectFolder: '', mirror: false, aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead, sequence: !!seq };
   }
   function hostAsset(a, blend) {
     return {
@@ -100,9 +105,10 @@
     };
   }
 
-  function insert(assets, mode, blend) {
+  // seq: several clips one after another on the timeline (hold Ctrl)
+  function insert(assets, mode, blend, seq) {
     if (!assets.length) return;
-    return runHost('tfLib_insert', { mode: mode || 'insert', opts: hostOpts(), assets: assets.map(a => hostAsset(a, blend)) }, assets);
+    return runHost('tfLib_insert', { mode: mode || 'insert', opts: hostOpts(seq && assets.length > 1), assets: assets.map(a => hostAsset(a, blend)) }, assets);
   }
   async function runHost(fn, payload, assets) {
     if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
@@ -111,6 +117,7 @@
     L.addRecent(assets);
     if (S.view.kind === 'recent') renderGrid(true);
     renderTreeCounts();
+    setTimeout(() => refreshInProject(true), 400);
     if (r.nativeDrop) return; // After Effects imported the drop itself
     const parts = [];
     if (r.added) parts.push(r.added + ' added');
@@ -147,13 +154,35 @@
     if (window.ResizeObserver) new ResizeObserver(debounce(() => { layoutGrid(); renderRange(true); }, 60)).observe($('#gridwrap'));
     $('#qAi').addEventListener('click', () => setAiMode(!S.aiMode));
     q.addEventListener('keydown', e => { if (e.key === 'Enter' && S.aiMode) { e.preventDefault(); runAiSearch(q.value.trim()); } });
+    q.addEventListener('paste', e => {
+      const cd = e.clipboardData;
+      if (cd && cd.files && cd.files.length && /^image\//.test(cd.files[0].type)) { e.preventDefault(); searchByPicture(cd); }
+    });
 
-    $$('#chips button').forEach(b => b.addEventListener('click', () => {
+    $$('#chips button[data-t]').forEach(b => b.addEventListener('click', () => {
       S.type = b.dataset.t;
-      $$('#chips button').forEach(x => x.classList.toggle('on', x === b));
+      $$('#chips button[data-t]').forEach(x => x.classList.toggle('on', x === b));
       renderGrid();
     }));
     $('#rec').addEventListener('change', e => setSubOn(e.target.checked));
+    renderFilterChips();
+    $('#fchips').addEventListener('click', e => {
+      const b = e.target.closest('button[data-f]');
+      if (!b) return;
+      const id = b.dataset.f;
+      if (id === '+') { editFilter(null); return; }
+      if (S.filt.has(id)) S.filt.delete(id); else S.filt.add(id);
+      renderFilterChips();
+      if (id === 'unused' && S.filt.has(id)) refreshInProject(true);
+      renderGrid();
+    });
+    $('#fchips').addEventListener('contextmenu', e => {
+      const b = e.target.closest('button[data-f]');
+      const f = b && L.settings.filters.find(x => x.id === b.dataset.f);
+      if (!f) return;
+      e.preventDefault(); e.stopPropagation();
+      showMenu(e, [{ label: 'Edit filter …', act: () => editFilter(f) }, { label: 'Delete filter', act: () => deleteFilter(f) }]);
+    });
     document.addEventListener('mousedown', e => { if (!e.target.closest('#pop') && !e.target.closest('[data-act="aiScope"]')) closePop(); });
 
     $('#btnSide').addEventListener('click', () => { L.settings.sidebarOpen = !L.settings.sidebarOpen; L.saveSettings(); applyPrefs(); });
@@ -291,7 +320,7 @@
     let i = S.list.findIndex(x => x.key === a.key);
     if (i < 0 && S.type !== 'all') {
       S.type = 'all';
-      $$('#chips button').forEach(x => x.classList.toggle('on', x.dataset.t === 'all'));
+      $$('#chips button[data-t]').forEach(x => x.classList.toggle('on', x.dataset.t === 'all'));
       renderGrid();
       i = S.list.findIndex(x => x.key === a.key);
     }
@@ -311,7 +340,7 @@
     S.aiBack = null;
     S.view = b.view;
     S.type = b.type;
-    $$('#chips button').forEach(x => x.classList.toggle('on', x.dataset.t === b.type));
+    $$('#chips button[data-t]').forEach(x => x.classList.toggle('on', x.dataset.t === b.type));
     S.ai = b.ai;
     S.aiMode = true;
     document.body.classList.add('ai-mode');
@@ -372,6 +401,9 @@
     h += special('all', 'All', '◆', L.assets.length);
     h += special('fav', 'Favorites', '★', countKeys(L.settings.favorites));
     h += special('recent', 'Recently used', '↺', countKeys(L.settings.recent));
+    L.settings.collections.forEach(c => {
+      h += '<div class="tn coll' + (v.kind === 'coll' && v.id === c.id ? ' on' : '') + '" data-coll="' + esc(c.id) + '" style="padding-left:8px"' + TIP('Collection – drag assets here to add them, right-click to rename') + '><span class="tw"></span><span class="ic">▦</span><span class="nm">' + esc(c.name) + '</span><span class="ct" data-ct="c:' + esc(c.id) + '">' + countKeys(c.keys) + '</span></div>';
+    });
     h += '<div class="sep"></div>';
     L.roots.forEach(r => {
       if (r.error) {
@@ -407,6 +439,7 @@
     const f = $('[data-ct="fav"]'), r = $('[data-ct="recent"]');
     if (f) f.textContent = countKeys(L.settings.favorites);
     if (r) r.textContent = countKeys(L.settings.recent);
+    L.settings.collections.forEach(c => { const e = $('[data-ct="c:' + c.id + '"]'); if (e) e.textContent = countKeys(c.keys); });
   }
 
   // AE names of the folders an asset is in (only those that differ from the disk names)
@@ -429,9 +462,11 @@
     if (S.ai) {
       // AI results: the folders were picked in "in: …" – only the type chips filter here
       const byType = a => S.type === 'all' || (S.type === 'other' ? (a.type === 'project' || a.type === 'preset') : a.type === S.type);
-      return S.ai.order.map(k => L.get(k)).filter(a => a && byType(a));
+      const fp0 = filterPred();
+      return S.ai.order.map(k => L.get(k)).filter(a => a && byType(a) && (!fp0 || fp0(a)));
     }
     if (v.kind === 'fav') base = L.settings.favorites.map(k => L.get(k)).filter(Boolean);
+    else if (v.kind === 'coll') { const c = L.settings.collections.find(x => x.id === v.id); base = c ? c.keys.map(k => L.get(k)).filter(Boolean) : []; }
     else if (v.kind === 'recent') base = L.settings.recent.map(k => L.get(k)).filter(Boolean);
     else if (v.kind === 'folder') {
       const rec = subOn(v) || !!S.q;
@@ -440,12 +475,17 @@
     } else base = L.assets;
     if (S.type !== 'all') base = base.filter(a => S.type === 'other' ? (a.type === 'project' || a.type === 'preset') : a.type === S.type);
     if (S.q) {
-      const toks = norm(S.q).split(/\s+/).filter(Boolean);
+      const all = norm(S.q).split(/\s+/).filter(Boolean);
+      const toks = all.filter(t => t[0] !== '#' || t.length < 2), tags = all.filter(t => t[0] === '#' && t.length > 1).map(t => t.slice(1));
       base = base.filter(a => {
-        const h = a._h || (a._h = norm(a.name + ' ' + a.folder + ' ' + a.file + ' ' + a.type + ' ' + aliasPath(a)));
-        return toks.every(t => h.indexOf(t) >= 0);
+        const inf = L.info(a);
+        const h = a._h || (a._h = norm(a.name + ' ' + a.folder + ' ' + a.file + ' ' + a.type + ' ' + aliasPath(a) + ' ' + inf.tags.join(' ')));
+        if (!toks.every(t => h.indexOf(t) >= 0)) return false;
+        return !tags.length || tags.every(t => inf.tags.some(g => norm(g).indexOf(t) === 0));
       });
     }
+    const fp = filterPred();
+    if (fp) base = base.filter(fp);
     return base;
   }
 
@@ -547,7 +587,7 @@
     c.draggable = false;
     c.innerHTML = '<div class="th"><div class="ph">' + esc(phLabel(a)) + '</div><img alt="" draggable="false">' +
       '<span class="b b-type">' + esc(typeLabel(a)) + '</span><span class="b b-dur"></span>' +
-      '<span class="b b-alpha">α</span><span class="b b-fav">★</span>' +
+      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-ae">AE</span><span class="b b-rate"></span></span><span class="b b-fav">★</span>' +
       '<button class="pbtn" tabindex="-1">▶</button><div class="aprog"><i></i></div></div>' +
       '<div class="nm">' + esc(a.name) + '</div>';
     c._img = c.querySelector('img');
@@ -572,6 +612,12 @@
     c.querySelector('.b-dur').textContent = d;
     c.classList.toggle('alpha', !!m.alpha);
     c.classList.toggle('fav', L.isFav(a));
+    const inf = L.info(a), lc = labelColor(inf.label);
+    c.querySelector('.b-rate').textContent = inf.rating ? '★'.repeat(inf.rating) : '';
+    c.classList.toggle('lab', !!lc);
+    if (lc) c.style.setProperty('--lbl', lc);
+    c.classList.toggle('inproj', S.inProj.has(a.key));
+    c.querySelector('.nm').title = inf.tags.length ? '#' + inf.tags.join('  #') : '';
     c.classList.toggle('snd', canSound(a));
     c.classList.toggle('aplay', !!(P.a && P.a.key === a.key));
   }
@@ -611,7 +657,7 @@
     const v = S.view, el = $('#crumb');
     const scope = '<span class="scope" data-act="aiScope"' + TIP('Which folders AI search looks in – pick several or everything') + '>in: ' + esc(aiScopeLabel()) + ' ▾</span>';
     if (S.ai) {
-      el.innerHTML = '<b>✦ AI: “' + esc(S.ai.q) + '”</b> · ' + plural(S.list.length, 'match', 'es') + ' ' + scope + ' <span data-act="clearAi">✕ clear</span>';
+      el.innerHTML = '<b>✦ AI' + (S.ai.query ? '' : ':') + ' “' + esc(S.ai.q) + '”</b> · ' + plural(S.list.length, 'match', 'es') + ' ' + scope + ' <span data-act="clearAi">✕ clear</span>';
       return;
     }
     if (S.aiMode) {
@@ -621,6 +667,7 @@
     if (v.kind === 'all') { el.innerHTML = '<b>All assets</b>'; return; }
     if (v.kind === 'fav') { el.innerHTML = '<b>Favorites</b>'; return; }
     if (v.kind === 'recent') { el.innerHTML = '<b>Recently used</b>'; return; }
+    if (v.kind === 'coll') { const c = L.settings.collections.find(x => x.id === v.id); el.innerHTML = '<b>▦ ' + esc(c ? c.name : 'Collection') + '</b>'; return; }
     const r = L.roots.find(x => x.path === v.rootPath);
     const parts = v.rel ? v.rel.split('/') : [];
     let h = '', acc = '';
@@ -644,6 +691,8 @@
       if (S.q) h = 'Nothing found for <b>“' + esc(S.q) + '”</b>.';
       else if (S.view.kind === 'fav') h = 'No favorites yet.<br>Right-click an asset → <b>Add to favorites</b> (or press F).';
       else if (S.view.kind === 'recent') h = 'Nothing used yet.';
+      else if (S.filt.size) h = 'Nothing matches the filter buttons that are on.';
+      else if (S.view.kind === 'coll') h = 'This collection is empty.<br>Right-click assets → <b>Add to collection</b>,<br>or drag them onto it on the left.';
       else if (S.view.kind === 'folder') h = 'This folder is empty.<br>Drop files from Explorer here<br><button class="btn" data-act="addFiles">Add files …</button> <button class="btn" data-act="openFolder">Open folder</button>';
       else h = 'No assets found.';
     }
@@ -724,7 +773,7 @@
     const a = L.get(c.dataset.k);
     if (!a) return;
     const list = S.sel.has(a.key) && S.sel.size > 1 ? selected() : [a];
-    insert(list, a.type === 'project' ? 'import' : 'insert');
+    insert(list, a.type === 'project' ? 'import' : 'insert', undefined, e.ctrlKey || e.metaKey);
   }
 
   function hoverIn(c) {
@@ -984,6 +1033,8 @@
       if (!d.active) return;
     }
     d.lx = e.clientX; d.ly = e.clientY;
+    d.seq = !!(e.ctrlKey || e.metaKey) && d.list.length > 1;
+    if (S.ghost) S.ghost.classList.toggle('seq', d.seq);
     const inside = isInside(e.clientX, e.clientY);
     const g = S.ghost;
     if (g) {
@@ -991,7 +1042,7 @@
       g.style.transform = 'translate(' + (e.clientX + 14) + 'px,' + (e.clientY + 10) + 'px)';
     }
     const el = inside ? document.elementFromPoint(e.clientX, e.clientY) : null;
-    hiTree(el && el.closest ? el.closest('.tn[data-rel]:not([data-broken])') : null);
+    hiTree(el && el.closest ? el.closest('.tn[data-rel]:not([data-broken]), .tn[data-coll]') : null);
     document.body.classList.toggle('drag-out', !inside);
   }
   function isInside(x, y) { return x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight; }
@@ -1010,7 +1061,8 @@
     g.id = 'ghost';
     const img = d.card.querySelector('.th img');
     g.innerHTML = (img && img.src && d.card.classList.contains('has') ? '<img src="' + esc(img.src) + '" alt="">' : '<div class="gph">' + esc(phLabel(list[0])) + '</div>') +
-      '<span>' + esc(list.length > 1 ? list.length + ' assets' : list[0].name) + '</span>';
+      '<span>' + esc(list.length > 1 ? list.length + ' assets' : list[0].name) + '</span>' +
+      (list.length > 1 ? '<em>one after another</em>' : '');
     document.body.appendChild(g);
     S.ghost = g;
     S.dragSince = CEP.available ? jsx('tfLib_maxId') : null;
@@ -1041,13 +1093,15 @@
     const pending = S.dragSince;
     S.dragSince = null;
     if (isInside(x, y)) {
-      if (tn) moveAssets(d.list, nodeDir(tn));
+      if (tn && tn.dataset.coll) addToColl(tn.dataset.coll, d.list);
+      else if (tn) moveAssets(d.list, nodeDir(tn));
       return;
     }
     if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
     const list = d.list;
+    const seq = e && typeof e.ctrlKey === 'boolean' ? !!(e.ctrlKey || e.metaKey) && list.length > 1 : !!d.seq;
     (pending || Promise.resolve(null)).then(r => {
-      const payload = { sinceId: r && r.ok && typeof r.maxId === 'number' ? r.maxId : null, cleanup: !!L.settings.dropCleanup, opts: hostOpts(), assets: list.map(a => hostAsset(a)) };
+      const payload = { sinceId: seq ? null : (r && r.ok && typeof r.maxId === 'number' ? r.maxId : null), cleanup: !!L.settings.dropCleanup, opts: hostOpts(seq), assets: list.map(a => hostAsset(a)) };
       runHost('tfLib_dropped', payload, list);
     });
   }
@@ -1090,9 +1144,22 @@
     hideDZ(); hiTree(null);
     if (!hasFiles(e)) return;
     e.preventDefault();
+    if (e.target.closest && e.target.closest('.search')) { searchByPicture(e.dataTransfer); return; }
     const dir = tn ? nodeDir(tn) : currentDir();
     if (!dir) { toast('Pick a folder on the left first.', true); return; }
     await importDropped(e.dataTransfer, dir);
+  }
+  // ✦ AI: drop a picture on the search field or paste one (Ctrl+V) -> scenes that look like it
+  async function searchByPicture(dt) {
+    const files = Array.prototype.slice.call((dt && dt.files) || []);
+    const f = files.find(x => /^image\//.test(x.type) || /\.(png|jpe?g|webp|bmp|gif|tiff?)$/i.test(x.name || ''));
+    if (!f) { toast('Drop or paste a picture (PNG/JPG) to search by picture.', true); return; }
+    let p = f.path || null;
+    if (!p) {
+      try { p = L.saveTempImage(await readBuf(f), (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')); }
+      catch (err) { toast('Couldn\'t read the picture: ' + err.message, true); return; }
+    }
+    runAiSearch('', { images: [p] }, 'like ' + (f.path ? f.name : 'pasted picture'));
   }
   function readBuf(f) {
     if (f.arrayBuffer) return f.arrayBuffer();
@@ -1131,12 +1198,20 @@
     if (!tn) return;
     if (tn.dataset.act) { runAct(tn.dataset.act); return; }
     if (tn.dataset.v) { S.fsel = new Set(); setView({ kind: tn.dataset.v }); return; }
+    if (tn.dataset.coll) { S.fsel = new Set(); setView({ kind: 'coll', id: tn.dataset.coll }); return; }
     if (tn.dataset.rel !== undefined && !tn.dataset.broken && !(e.target.closest('.tw') && e.target.textContent) && treeSelectClick(e, tn)) return;
     if (tn.dataset.broken) { openSettings('folders'); return; }
     if (e.target.closest('.tw') && e.target.textContent) { toggleExpand(tn.dataset.root, tn.dataset.rel); return; }
     setView({ kind: 'folder', rootPath: tn.dataset.root, rel: tn.dataset.rel });
   }
   function onTreeContext(e) {
+    const cn = e.target.closest('.tn[data-coll]');
+    if (cn) {
+      e.preventDefault();
+      const c = L.settings.collections.find(x => x.id === cn.dataset.coll);
+      if (c) showMenu(e, [{ label: 'Rename collection …', act: () => renameColl(c) }, { label: 'Delete collection', hint: 'files stay', act: () => deleteColl(c) }]);
+      return;
+    }
     const tn = e.target.closest('.tn[data-rel]');
     if (!tn) return;
     e.preventDefault();
@@ -1197,6 +1272,8 @@
     else if (a.type === 'project' && n === 1) items.push({ label: 'Import project', hint: '↵', act: () => insert(list, 'import') });
     else {
       items.push({ label: n > 1 ? 'Add ' + n + ' assets to comp' : 'Add to comp', hint: '↵', act: () => insert(list) });
+      if (n > 1) items.push({ label: 'Add one after another', hint: 'Ctrl+↵', act: () => insert(list, 'insert', undefined, true) });
+      if (n === 1 && /^(video|sequence|image)$/.test(a.type) && L.settings.aiEnabled !== false) items.push({ label: 'Find similar scenes', hint: '✦ AI', act: () => runAiSearch('', { like: a }, 'like ' + a.name) });
       items.push({ head: 'Add with blend mode' });
       [['screen', 'Screen'], ['add', 'Add'], ['multiply', 'Multiply'], ['overlay', 'Overlay'], ['soft_light', 'Soft Light'], ['normal', 'Normal']]
         .forEach(b => items.push({ label: b[1], sub: true, act: () => insert(list, 'insert', b[0]) }));
@@ -1209,6 +1286,12 @@
     if (!inFolder) items.push({ sep: true }, { label: 'Show in its folder', hint: 'scenes around it', act: () => revealAsset(a), dis: n !== 1 });
     items.push({ sep: true });
     items.push({ label: allFav ? 'Remove from favorites' : 'Add to favorites', hint: 'F', act: () => toggleFav(list) });
+    const inf0 = L.info(a);
+    items.push({ label: 'Rating', row: [1, 2, 3, 4, 5].map(i => ({ t: '★', on: inf0.rating >= i, tip: plural(i, 'star') + ' (key ' + i + ')', act: () => setRating(list, n === 1 && inf0.rating === i ? 0 : i) })).concat([{ t: '✕', tip: 'No rating (key 0)', act: () => setRating(list, 0) }]) });
+    items.push({ label: 'Label', row: LABELS.map(l => ({ cls: 'dot', color: l[2], on: inf0.label === l[0], tip: l[1], act: () => setLabel(list, n === 1 && inf0.label === l[0] ? '' : l[0]) })).concat([{ t: '✕', tip: 'No label', act: () => setLabel(list, '') }]) });
+    items.push({ label: 'Tags …', hint: 'T', act: () => tagsDialog(list) });
+    items.push({ label: 'Add to collection …', act: () => collMenu(e, list) });
+    if (S.view.kind === 'coll' && !S.ai) items.push({ label: 'Remove from this collection', act: () => removeFromColl(S.view.id, list) });
     items.push({ label: 'Show in Explorer', act: () => L.reveal(a.path), dis: n !== 1 });
     items.push({ label: 'Copy path', act: () => { copyText(list.map(x => x.path).join('\n')); toast('Path copied'); } });
     if (list.some(x => L.thumbable(x))) items.push({ label: 'Rebuild preview', act: () => { list.forEach(x => L.regenerate(x)); list.forEach(x => refreshCard(x.key)); } });
@@ -1248,6 +1331,19 @@
       const d = document.createElement('div');
       if (it.sep) d.className = 'ms';
       else if (it.head) { d.className = 'mh'; d.textContent = it.head; }
+      else if (it.row) {
+        d.className = 'mi mrow';
+        d.innerHTML = '<span>' + esc(it.label) + '</span><span class="opts"></span>';
+        it.row.forEach(o => {
+          const b = document.createElement('b');
+          b.className = (o.cls || '') + (o.on ? ' on' : '');
+          b.textContent = o.t || '';
+          if (o.tip) b.title = o.tip;
+          if (o.color) b.style.background = o.color;
+          b.addEventListener('click', ev => { ev.stopPropagation(); closeMenu(); o.act(); });
+          d.lastChild.appendChild(b);
+        });
+      }
       else {
         d.className = 'mi' + (it.dis ? ' dis' : '') + (it.sub ? ' sub' : '');
         d.innerHTML = '<span>' + esc(it.label) + '</span>' + (it.hint ? '<span class="k">' + esc(it.hint) + '</span>' : '');
@@ -1486,7 +1582,7 @@
       if (e.target.dataset.all) { if (e.target.checked) $$('input[data-k]', pop).forEach(i => { i.checked = false; }); }
       save();
     };
-    pop.onclick = e => { if (e.target.closest('[data-ok]')) { closePop(); if (S.ai) runAiSearch(S.ai.q); else $('#q').focus(); } };
+    pop.onclick = e => { if (e.target.closest('[data-ok]')) { closePop(); if (S.ai) runAiSearch(S.ai.query ? '' : S.ai.q, S.ai.query, S.ai.query ? S.ai.q : undefined); else $('#q').focus(); } };
   }
   function closePop() { const p = $('#pop'); if (p) p.classList.remove('on'); }
 
@@ -2455,13 +2551,21 @@
     $('.search').classList.remove('has');
     renderGrid();
   }
-  async function runAiSearch(text) {
-    if (!text) { clearAi(); return; }
+  // text search, or query = { like: asset } ("similar scenes") / { images: [path] } ("search by picture")
+  async function runAiSearch(text, query, label) {
+    if (!text && !query) { clearAi(); return; }
+    if (!S.aiMode) {
+      if (!L.aiEnv()) { aiSetupDialog(); return; }
+      S.aiMode = true;
+      document.body.classList.add('ai-mode');
+      $('#q').placeholder = 'Describe a scene … ↵';
+    }
+    if (query) { $('#q').value = ''; $('.search').classList.remove('has'); }
     renderAiButton();
     toast(L.aiState === 'ready' ? 'Searching …' : 'Loading the AI model … (first search takes a moment)');
     try {
-      const hits = await L.aiSearch(text, 600, L.settings.aiScope);
-      S.ai = { q: text, order: hits.map(h => h.a.key), score: new Map(hits.map(h => [h.a.key, h.score])) };
+      const hits = await L.aiSearch(text, 600, L.settings.aiScope, query);
+      S.ai = { q: label || text, query: query || null, order: hits.map(h => h.a.key), score: new Map(hits.map(h => [h.a.key, h.score])) };
       S.aiBack = null;
       $('#gridwrap').scrollTop = 0;
       renderGrid();
@@ -2661,8 +2765,10 @@
     }
     if (e.key === '/') { e.preventDefault(); $('#q').focus(); return; }
     if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); S.list.forEach(a => S.sel.add(a.key)); paintSel(); status(); return; }
-    if (e.key === 'Enter') { e.preventDefault(); const l = selected(); if (l.length) insert(l, l.length === 1 && l[0].type === 'project' ? 'import' : 'insert'); return; }
+    if (e.key === 'Enter') { e.preventDefault(); const l = selected(); if (l.length) insert(l, l.length === 1 && l[0].type === 'project' ? 'import' : 'insert', undefined, e.ctrlKey || e.metaKey); return; }
     if (e.key.toLowerCase() === 'f' && !mod) { const l = selected(); if (l.length) toggleFav(l); return; }
+    if (/^[0-5]$/.test(e.key) && !mod && !e.altKey) { const l = selected(); if (l.length) { setRating(l, +e.key); toast(+e.key ? '★'.repeat(+e.key) + ' · ' + plural(l.length, 'asset') : 'Rating removed'); } return; }
+    if (e.key.toLowerCase() === 't' && !mod) { const l = selected(); if (l.length) tagsDialog(l); return; }
     if (e.key === ' ') {
       e.preventDefault();
       const a = S.anchor ? L.get(S.anchor) : null;
@@ -2674,6 +2780,229 @@
     else if (e.key === 'ArrowLeft') { e.preventDefault(); moveSel(-1); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); moveSel(gridCols()); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveSel(-gridCols()); }
+  }
+
+  /* ================= Rating, labels, tags, collections ================= */
+  function onInfo(list) {
+    (list || []).forEach(a => { delete a._h; refreshCard(a.key); });
+    if (!list || !list.length) L.assets.forEach(a => { delete a._h; });
+    if (S.filt.size || /#/.test(S.q)) renderGrid(true);
+  }
+  function setRating(list, r) { L.setInfo(list, { rating: r }); }
+  function setLabel(list, l) { L.setInfo(list, { label: l }); }
+  async function tagsDialog(list) {
+    const who = list.length > 1 ? list.length + ' assets' : list[0].name;
+    await openModal('Tags · <em>' + esc(who) + '</em>',
+      '<div class="tagbox" id="tgBox"></div>' +
+      '<div class="fr"><input id="tgIn" type="text" placeholder="New tag … ↵   (comma for several)" list="tgList"><datalist id="tgList"></datalist></div>' +
+      '<div class="tagsugg" id="tgSugg"></div>' +
+      '<p class="hint">The search field finds tags too – <span class="mono">#fire</span> shows only assets with that tag. Kept on this computer, the files are not changed.</p>',
+      [{ label: 'Done', pri: true, value: true }],
+      md => {
+        const body = $('.dbody', md), inp = $('#tgIn', md);
+        const draw = () => {
+          const cnt = new Map();
+          list.forEach(a => L.info(a).tags.forEach(t => { const k = t.toLowerCase(); const x = cnt.get(k) || { name: t, n: 0 }; x.n++; cnt.set(k, x); }));
+          $('#tgBox', md).innerHTML = Array.from(cnt.values()).map(x => '<span class="tg2' + (x.n < list.length ? ' part' : '') + '" data-tag="' + esc(x.name) + '"' + (x.n < list.length ? ' title="Only on ' + x.n + ' of ' + list.length + ' – click to give it to all"' : '') + '>' + esc(x.name) + (list.length > 1 ? ' <small>' + x.n + '</small>' : '') + '<i data-rm title="Remove">×</i></span>').join('') || '<span class="hint">No tags yet.</span>';
+          const rest = L.allTags().filter(t => !cnt.has(t.name.toLowerCase()));
+          $('#tgList', md).innerHTML = rest.map(t => '<option value="' + esc(t.name) + '">').join('');
+          $('#tgSugg', md).innerHTML = rest.slice(0, 40).map(t => '<span data-tag="' + esc(t.name) + '">+ ' + esc(t.name) + '</span>').join('');
+        };
+        inp.addEventListener('keydown', e => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault(); e.stopPropagation();
+          const v = inp.value.split(',').map(x => x.trim().replace(/^#+/, '')).filter(Boolean);
+          if (!v.length) { closeModal(true); return; }
+          L.setInfo(list, { addTags: v });
+          inp.value = '';
+          draw();
+        });
+        body.addEventListener('click', e => {
+          const t = e.target.closest('[data-tag]');
+          if (!t) return;
+          if (e.target.closest('[data-rm]')) L.setInfo(list, { removeTags: [t.dataset.tag] });
+          else if (t.closest('#tgSugg') || t.classList.contains('part')) L.setInfo(list, { addTags: [t.dataset.tag] });
+          else return;
+          draw();
+        });
+        draw();
+        inp.focus();
+      });
+  }
+
+  function collMenu(e, list) {
+    const items = [{ head: 'Add ' + (list.length > 1 ? list.length + ' assets ' : '') + 'to collection' }];
+    L.settings.collections.forEach(c => items.push({ label: c.name, sub: true, hint: String(countKeys(c.keys)), act: () => addToColl(c.id, list) }));
+    if (L.settings.collections.length) items.push({ sep: true });
+    items.push({ label: 'New collection …', act: async () => { const nm = await askText('New collection', 'Name', ''); if (nm && nm.trim()) addToColl(newColl(nm).id, list); } });
+    showMenu(e, items);
+  }
+  function newColl(name) {
+    const c = { id: 'c' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), name: String(name).trim(), keys: [] };
+    L.settings.collections.push(c);
+    L.saveSettings();
+    renderTree();
+    return c;
+  }
+  function addToColl(id, list) {
+    const c = L.settings.collections.find(x => x.id === id);
+    if (!c) return;
+    let n = 0;
+    list.forEach(a => { if (c.keys.indexOf(a.key) < 0) { c.keys.push(a.key); n++; } });
+    L.saveSettings();
+    renderTreeCounts();
+    if (S.view.kind === 'coll' && S.view.id === id) renderGrid(true);
+    toast(n ? plural(n, 'asset') + ' added to “' + c.name + '”' : 'Already in “' + c.name + '”');
+  }
+  function removeFromColl(id, list) {
+    const c = L.settings.collections.find(x => x.id === id);
+    if (!c) return;
+    const ks = new Set(list.map(a => a.key));
+    c.keys = c.keys.filter(k => !ks.has(k));
+    L.saveSettings();
+    S.sel.clear();
+    renderTreeCounts();
+    renderGrid(true);
+  }
+  async function renameColl(c) {
+    const nm = await askText('Rename collection', 'Name', c.name);
+    if (!nm || !nm.trim()) return;
+    c.name = nm.trim();
+    L.saveSettings();
+    renderTree();
+    renderCrumb();
+  }
+  async function deleteColl(c) {
+    const ok = await openModal('Delete collection', 'Delete the collection <b>' + esc(c.name) + '</b>?<br><span class="hint">Only the collection – the files stay where they are.</span>',
+      [{ label: 'Cancel', value: false }, { label: 'Delete', pri: true, value: true }]);
+    if (!ok) return;
+    L.settings.collections = L.settings.collections.filter(x => x !== c);
+    L.saveSettings();
+    if (S.view.kind === 'coll' && S.view.id === c.id) setView({ kind: 'all' }); else renderTree();
+  }
+
+  /* ---- filter buttons next to Video / Image …: "Unused" + own filters ---- */
+  function renderFilterChips() {
+    const el = $('#fchips');
+    if (!el) return;
+    const ids = new Set(['unused'].concat(L.settings.filters.map(f => f.id)));
+    S.filt.forEach(id => { if (!ids.has(id)) S.filt.delete(id); });
+    let h = CEP.available ? '<button class="fc' + (S.filt.has('unused') ? ' on' : '') + '" data-f="unused"' + TIP('Only what is not in the open After Effects project yet. Assets that are in it have a green AE badge.') + '>Unused</button>' : '';
+    L.settings.filters.forEach(f => { h += '<button class="fc' + (S.filt.has(f.id) ? ' on' : '') + '" data-f="' + esc(f.id) + '"' + TIP((filterDesc(f) || 'everything') + ' – right-click to edit') + '>' + esc(f.name) + '</button>'; });
+    h += '<button class="add" data-f="+"' + TIP('Make your own filter button: length, resolution, sound, alpha, rating, label, tag …') + '>+</button>';
+    el.innerHTML = h;
+  }
+  function durOf(a, m) { return a.type === 'sequence' ? a.seq.count / ((m && m.fps) || 24) : (m && m.dur) || 0; }
+  function passFilter(f, a) {
+    if (f.type && (f.type === 'other' ? !(a.type === 'project' || a.type === 'preset') : a.type !== f.type)) return false;
+    const m = L.meta(a) || {};
+    if (f.dmin || f.dmax) {
+      if (!/^(video|audio|sequence)$/.test(a.type)) return false;
+      const d = durOf(a, m);
+      if ((f.dmin && d < f.dmin) || (f.dmax && d > f.dmax)) return false;
+    }
+    if (f.res && Math.max(m.w || 0, m.h || 0) < f.res) return false;
+    if (f.orient) {
+      if (!m.w || !m.h) return false;
+      if ((m.w > m.h * 1.05 ? 'land' : m.h > m.w * 1.05 ? 'port' : 'square') !== f.orient) return false;
+    }
+    if (f.audio && (f.audio === 'yes') !== L.hasSound(a)) return false;
+    if (f.alpha && (f.alpha === 'yes') !== !!m.alpha) return false;
+    if (f.rmin || f.label || f.tag) {
+      const inf = L.info(a);
+      if (f.rmin && inf.rating < f.rmin) return false;
+      if (f.label && inf.label !== f.label) return false;
+      if (f.tag && !inf.tags.some(t => t.toLowerCase() === f.tag.toLowerCase())) return false;
+    }
+    return true;
+  }
+  function filterPred() {
+    if (!S.filt.size) return null;
+    const fs = L.settings.filters.filter(f => S.filt.has(f.id));
+    const unused = S.filt.has('unused');
+    return a => (!unused || !S.inProj.has(a.key)) && fs.every(f => passFilter(f, a));
+  }
+  const RES_OPTS = [['', 'any'], ['1280', '720p or more'], ['1920', '1080p or more'], ['2560', '1440p / 2K or more'], ['3840', '4K or more']];
+  const FTYPE_OPTS = [['', 'any'], ['video', 'Video'], ['image', 'Image'], ['sequence', 'Sequence'], ['audio', 'Audio'], ['other', 'AEP/FFX']];
+  function filterDesc(f) {
+    const p = [];
+    const lb = (o, v) => { const x = o.find(y => y[0] === String(v)); return x ? x[1] : v; };
+    if (f.type) p.push(lb(FTYPE_OPTS, f.type));
+    if (f.dmin && f.dmax) p.push(f.dmin + '–' + f.dmax + ' s'); else if (f.dmin) p.push('≥ ' + f.dmin + ' s'); else if (f.dmax) p.push('≤ ' + f.dmax + ' s');
+    if (f.res) p.push(lb(RES_OPTS, f.res));
+    if (f.orient) p.push({ land: 'landscape', port: 'portrait', square: 'square' }[f.orient]);
+    if (f.audio) p.push(f.audio === 'yes' ? 'with sound' : 'no sound');
+    if (f.alpha) p.push(f.alpha === 'yes' ? 'with alpha' : 'no alpha');
+    if (f.rmin) p.push('★'.repeat(f.rmin) + (f.rmin < 5 ? '+' : ''));
+    if (f.label) p.push(lb(LABELS, f.label) + ' label');
+    if (f.tag) p.push('#' + f.tag);
+    return p.join(' · ');
+  }
+  async function editFilter(f) {
+    const x = f || {};
+    const sel = (id, opts, v) => '<select id="' + id + '">' + opts.map(o => '<option value="' + esc(o[0]) + '"' + (String(v || '') === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
+    const body = '<div class="fgrid">' +
+      '<label>Name</label><input id="ffN" type="text" value="' + esc(x.name || '') + '" placeholder="e.g. Short 4K">' +
+      '<label>Type</label>' + sel('ffT', FTYPE_OPTS, x.type) +
+      '<label>Length</label><div class="two"><input id="ffD0" type="number" min="0" step="0.5" placeholder="min s" value="' + (x.dmin || '') + '"> – <input id="ffD1" type="number" min="0" step="0.5" placeholder="max s" value="' + (x.dmax || '') + '"><span class="hint">seconds</span></div>' +
+      '<label>Resolution</label>' + sel('ffR', RES_OPTS, x.res) +
+      '<label>Format</label>' + sel('ffO', [['', 'any'], ['land', 'Landscape'], ['port', 'Portrait (9:16 …)'], ['square', 'Square']], x.orient) +
+      '<label>Sound</label>' + sel('ffA', [['', 'any'], ['yes', 'with sound'], ['no', 'without sound']], x.audio) +
+      '<label>Alpha</label>' + sel('ffX', [['', 'any'], ['yes', 'transparent (alpha)'], ['no', 'no alpha']], x.alpha) +
+      '<label>Rating</label>' + sel('ffS', [['', 'any'], ['1', '★ or more'], ['2', '★★ or more'], ['3', '★★★ or more'], ['4', '★★★★ or more'], ['5', '★★★★★']], x.rmin) +
+      '<label>Label</label>' + sel('ffL', [['', 'any']].concat(LABELS.map(l => [l[0], l[1]])), x.label) +
+      '<label>Tag</label><input id="ffG" type="text" list="ffGl" value="' + esc(x.tag || '') + '" placeholder="any"><datalist id="ffGl">' + L.allTags().map(t => '<option value="' + esc(t.name) + '">').join('') + '</datalist>' +
+      '</div><p class="hint">Becomes a button next to Video, Image … Several buttons can be on at once – then everything has to match.</p>';
+    const btns = [{ label: 'Cancel', value: null }, {
+      label: f ? 'Save' : 'Add filter', pri: true, value: md => {
+        const num = id => Math.max(0, parseFloat($(id, md).value) || 0);
+        const o = {
+          id: x.id || 'f' + Date.now().toString(36),
+          type: $('#ffT', md).value, dmin: num('#ffD0'), dmax: num('#ffD1'), res: parseInt($('#ffR', md).value, 10) || 0,
+          orient: $('#ffO', md).value, audio: $('#ffA', md).value, alpha: $('#ffX', md).value,
+          rmin: parseInt($('#ffS', md).value, 10) || 0, label: $('#ffL', md).value, tag: $('#ffG', md).value.trim().replace(/^#+/, '')
+        };
+        Object.keys(o).forEach(k => { if (!o[k]) delete o[k]; });
+        o.name = $('#ffN', md).value.trim() || filterDesc(o) || 'Filter';
+        return o;
+      }
+    }];
+    if (f) btns.unshift({ label: 'Delete', value: 'del' });
+    const res = await openModal(f ? 'Edit filter' : 'New filter button', body, btns, md => $('#ffN', md).focus());
+    if (!res) return;
+    if (res === 'del') { deleteFilter(f); return; }
+    const i = L.settings.filters.findIndex(y => y.id === res.id);
+    if (i >= 0) L.settings.filters[i] = res; else { L.settings.filters.push(res); S.filt.add(res.id); }
+    L.saveSettings();
+    renderFilterChips();
+    renderGrid();
+  }
+  function deleteFilter(f) {
+    L.settings.filters = L.settings.filters.filter(y => y.id !== f.id);
+    S.filt.delete(f.id);
+    L.saveSettings();
+    renderFilterChips();
+    renderGrid();
+  }
+
+  /* ---- what is already in the open AE project (green AE badge, "Unused" button) ---- */
+  const IP = { t: 0, busy: false, sig: null };
+  async function refreshInProject(force) {
+    if (!CEP.available || IP.busy || (!force && Date.now() - IP.t < 2000)) return;
+    IP.busy = true;
+    try {
+      const r = await jsx('tfLib_footage');
+      IP.t = Date.now();
+      if (!r || !r.ok) return;
+      const set = new Set();
+      (r.items || []).forEach(it => { const k = Core.normKey(it.path); if (L.get(k)) set.add(k); });
+      const sig = Array.from(set).sort().join('|');
+      if (sig === IP.sig) return;
+      IP.sig = sig;
+      S.inProj = set;
+      if (S.filt.has('unused')) renderGrid(true);
+      else S.cards.forEach((c, k) => c.classList.toggle('inproj', set.has(k)));
+    } finally { IP.busy = false; }
   }
 
   /* ================= Misc ================= */
@@ -2697,5 +3026,5 @@
   }
 
   // for tests
-  window.__tfrog = { S, get L() { return L; }, render, insert, segsFor, refreshAeNames, aeTree };
+  window.__tfrog = { S, get L() { return L; }, render, insert, segsFor, refreshAeNames, aeTree, refreshInProject, editFilter, tagsDialog };
 })();
