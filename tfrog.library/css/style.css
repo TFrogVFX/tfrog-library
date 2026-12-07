@@ -135,6 +135,8 @@ body.noside #side, body.noside #resizer { display: none; }
 .bl .b { position: static; }
 .b-alpha { color: var(--acc); display: none; }
 .card.alpha .b-alpha { display: block; }
+.b-trk { display: none; color: var(--acc); }
+.card.trk .b-trk { display: block; }
 .b-ae { display: none; color: #7ee787; }
 .card.inproj .b-ae { display: block; }
 .b-rate { color: #f5c542; letter-spacing: -1px; }

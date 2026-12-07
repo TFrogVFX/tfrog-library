@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.0
+- **Audio track in After Effects:** After Effects plays only the first audio track of a video. Right-click a clip › *Audio track in After Effects* picks another one (name, language, channels are listed), or set a rule for all clips in ⚙ › After Effects › *Audio track* (track number, or a word in the track's name such as “dialogue” or “japanese”). When the clip is added to a comp, the panel makes a WAV of that track once, puts it right under the clip with the same timing and mutes the clip's own sound – also for Scene cut › *Put them where the scenes are* and after a drag.
+- Cards with several audio tracks show **♪2/3**; the tooltip lists the tracks; the sound player and *Sound in space* use the picked track.
+- Clips from earlier versions get their tracks read quietly in the background.
+
 ## 1.12.4
 - **Scene cut keeps every audio track:** clips now carry all audio tracks of the video – e.g. RawPrep's AI version, the original and other languages – with their names and languages, in exact and fast mode. Before, only the first track was kept. (After Effects itself plays only the first track of a file; Premiere shows them all.)
 

@@ -1,6 +1,6 @@
 {
-  "version": "1.12.4",
-  "notes": "Scene cut keeps every audio track of the video (e.g. RawPrep's AI version, original and other languages) with names and languages – before only the first one.",
+  "version": "1.13.0",
+  "notes": "Pick which audio track of a clip After Effects gets (right-click › Audio track, or a rule in ⚙ › After Effects) – the panel puts a WAV of it under the clip. Scene cut keeps every audio track.",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "3d3a692325194db47fa245bc7e1e4dfb28eadee580deb07b7e3789047dd985d5",
+      "sha256": "69e5302327f959431bbc590b9037770ce6524597a16d623d2d21fe0bcc4ec563",
       "size": 1851
     },
     {
@@ -34,8 +34,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "396a19395534b4dd0b39a47b8c5fd3aa4a39472dab23ab174a0f91fb1020beb2",
-      "size": 47108
+      "sha256": "8b8d444ba94b9b1ee7e9bbdbc3b19d5f1612340ea545d82396b80579c72476d9",
+      "size": 47190
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -74,8 +74,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "4b617ea48f8b514e4d178f469a6a57e89ecff269c5f157eb9e4af5046a0dbc3e",
-      "size": 187944
+      "sha256": "7bb7d845d9a8673e135dadfe882fb103d33fa5dbd40c04364c26edd7c3b3268e",
+      "size": 194387
     },
     {
       "path": "js/cep.js",
@@ -84,18 +84,18 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "57270fc6ca93681c90955bbd4ba4711303fa8800fab074b0bec326deb447217e",
-      "size": 159213
+      "sha256": "2cb3d95098f896710ace3ac54e1229020d9e865615d5cdc6df284a599b822fc8",
+      "size": 169381
     },
     {
       "path": "js/tools.js",
-      "sha256": "9175eafd099e1aa671ec3968e32bcf931954176ebab9aafb35ca58f32a231831",
-      "size": 97390
+      "sha256": "f8f917ac6cc8d41ce4ad717c43df7c272dd2a75a02b20ed069728c6990d11806",
+      "size": 98215
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "24fdd0a7de86042966cacb8fcfa1e6beab0a8509c42564850bd703b9267c1097",
-      "size": 43168
+      "sha256": "76ed8c9fd10a6f2a0486dcad1158f4d63563a77788309daba14dbefb2d9e5b0f",
+      "size": 46974
     }
   ]
 }

@@ -639,8 +639,21 @@
             it.out = res.files[0] || dir;
             it.doneMsg = A.plural(res.files.length, 'clip') + (extra.length ? ' · ' + extra.join(' · ') : '');
             if (aeStep && res.files.length) {
+              progEv(it, { phase: 'ae', pct: 10 });
+              // After Effects plays only the first audio track: for another picked track every clip gets a WAV of it
+              let trackLabel = '';
+              if (c.ae === 'place') {
+                const ft = await L.fileTracks(it.src.path).catch(() => null);
+                if (ft && ft.pick) {
+                  trackLabel = L.trackLabel(ft.tracks[ft.pick], ft.pick);
+                  for (let k = 0; k < res.clips.length && !run.stop; k++) {
+                    progEv(it, { phase: 'ae', pct: 10 + 20 * k / res.clips.length });
+                    try { res.clips[k].wav = await L.trackWav(res.clips[k].path, ft.pick, ft.tracks[ft.pick]); } catch (e) { /* that clip keeps its first track */ }
+                  }
+                }
+              }
               progEv(it, { phase: 'ae', pct: 30 });
-              const r = await A.jsx('tfLib_sceneClips', { mode: c.ae, items: [{ src: it.src.ae && it.src.ae.comp ? it.src.ae : null, name, bin: Core.path.basename(dir), segs: A.segsForDir ? A.segsForDir(dir) : null, fps: d.fps, clips: res.clips }] });
+              const r = await A.jsx('tfLib_sceneClips', { mode: c.ae, items: [{ src: it.src.ae && it.src.ae.comp ? it.src.ae : null, name, bin: Core.path.basename(dir), segs: A.segsForDir ? A.segsForDir(dir) : null, fps: d.fps, clips: res.clips, trackLabel }] });
               if (!r || !r.ok) throw new Error('After Effects: ' + ((r && r.error) || 'no answer'));
               if (r.msgs && r.msgs.length) A.toast(r.msgs.join(' | '), true);
               it.doneMsg += c.ae === 'place' ? ' · in the comp' : ' · imported';

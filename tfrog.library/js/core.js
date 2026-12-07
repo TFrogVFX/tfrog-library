@@ -89,6 +89,7 @@
     aiDedupe: 0.95,          // AI results: near-identical clips (openings …) only once – 0 = show all
     aboveSelection: true,
     atPlayhead: true,
+    audioTrack: { mode: 'first', n: 2, text: '' }, // which audio track of a video goes to AE (AE plays only the first)
     fit: 'none',
     dropCleanup: true,
     audioHover: false,
@@ -256,8 +257,63 @@
       }
       if (ln.indexOf('Audio: ') >= 0) m.audio = true;
     }
+    m.tracks = parseTracks(txt);
     return m;
   }
+
+  /* The audio tracks of a file, from ffmpeg's text: [{ lang, name, ch, bits, codec }] in stream order.
+     Names come from "title" (MKV, MP4) or "handler_name" (MOV) – generic handler names are ignored. */
+  const GENERIC_HANDLER = /^(?:.*(?:sound|audio)\s*(?:media\s*)?handler|core media audio|soun|.*iso media.*|.*gpac.*|.*l-smash.*)$/i;
+  function chCount(s) {
+    s = String(s || '').trim();
+    const n = /^(\d+) channels?/.exec(s);
+    if (n) return +n[1];
+    if (/^mono/.test(s)) return 1;
+    if (/^stereo|^downmix/.test(s)) return 2;
+    if (/^2\.1/.test(s)) return 3;
+    if (/^(quad|4\.0)/.test(s)) return 4;
+    if (/^(4\.1|5\.0)/.test(s)) return 5;
+    if (/^(5\.1|6\.0)/.test(s)) return 6;
+    if (/^(6\.1|7\.0)/.test(s)) return 7;
+    if (/^7\.1/.test(s)) return 8;
+    return 2;
+  }
+  function parseTracks(txt) {
+    const out = [];
+    let cur = null;
+    for (const ln of String(txt || '').split(/\r?\n/)) {
+      if (/^\s*Stream #/.test(ln)) {
+        cur = null;
+        const m = /Stream #\d+:\d+(?:\[[^\]]*\])?(?:\(([A-Za-z]{2,3})\))?(?:\[[^\]]*\])?: Audio: ([^,\s]+)[^,]*(?:, (\d+) Hz)?(?:, ([^,]+))?(?:, ([^,]+))?/.exec(ln);
+        if (m) {
+          const lang = (m[1] || '').toLowerCase();
+          cur = { lang: lang === 'und' ? '' : lang, name: '', ch: chCount(m[4]), bits: /24 bit|s32/.test(ln) ? 24 : 16, codec: m[2] };
+          out.push(cur);
+        }
+        continue;
+      }
+      if (!cur) continue;
+      const t = /^\s+(title|handler_name)\s*:\s*(.*)$/i.exec(ln);
+      if (t) {
+        const v = t[2].trim(), isTitle = t[1].toLowerCase() === 'title';
+        if (v && (isTitle || !GENERIC_HANDLER.test(v)) && (isTitle || !cur.name)) cur.name = v;
+      } else if (/^\s*(Stream|Chapter|Input|Output|Duration)/.test(ln)) cur = null;
+    }
+    return out;
+  }
+  const LANGS = { jpn: 'Japanese', ja: 'Japanese', eng: 'English', en: 'English', ger: 'German', deu: 'German', de: 'German', fre: 'French',
+    fra: 'French', fr: 'French', spa: 'Spanish', es: 'Spanish', ita: 'Italian', it: 'Italian', kor: 'Korean', ko: 'Korean', chi: 'Chinese',
+    zho: 'Chinese', zh: 'Chinese', por: 'Portuguese', pt: 'Portuguese', rus: 'Russian', ru: 'Russian', pol: 'Polish', dut: 'Dutch', nld: 'Dutch',
+    swe: 'Swedish', tur: 'Turkish', ara: 'Arabic', hin: 'Hindi', tha: 'Thai', vie: 'Vietnamese', ind: 'Indonesian' };
+  // how a track is shown: its name, else its language, else "Track N"
+  function trackLabel(t, i) {
+    if (!t) return 'Track ' + (i + 1);
+    const lang = LANGS[t.lang] || (t.lang ? t.lang.toUpperCase() : '');
+    if (t.name) return t.name.indexOf(lang) >= 0 || !lang ? t.name : t.name + ' (' + lang + ')';
+    return lang || 'Track ' + (i + 1);
+  }
+  // where the WAVs of picked tracks live (After Effects refers to them, so not in the thumbnail folder)
+  function audioTrackDir() { return path.join(path.dirname(defaultThumbDir()), 'Audio tracks'); }
 
   const scaleF = n => `scale='min(${n},iw)':'min(${n},ih)':force_original_aspect_ratio=decrease`;
   // what the ffmpeg build can do (filled by Library.detectFfmpeg)
@@ -470,14 +526,14 @@
   }
 
   // sound preview for the player: Opus/Vorbis in OGG (plays in the panel), else plain WAV; at most 15 min
-  async function genAudio(ff, a, dir, ck) {
+  async function genAudio(ff, a, dir, ck, ti) {
     await fsp.mkdir(path.join(dir, 'audio'), { recursive: true });
     const ogg = CAPS.opus || CAPS.vorbis;
-    const rel = 'audio/' + ck + (ogg ? '.ogg' : '.wav');
+    const rel = 'audio/' + ck + (ti ? '_t' + ti : '') + (ogg ? '.ogg' : '.wav');
     const out = path.join(dir, rel);
     try { fs.unlinkSync(out); } catch (e) { /* ignore */ }
     const enc = CAPS.opus ? ['-c:a', 'libopus', '-b:a', '128k'] : CAPS.vorbis ? ['-c:a', 'libvorbis', '-q:a', '5'] : ['-c:a', 'pcm_s16le'];
-    const r = await run(ff, PRE.concat(['-i', a.path, '-vn', '-map', '0:a:0', '-ac', '2', '-ar', '48000', '-t', '900'], enc, [out]), 300000);
+    const r = await run(ff, PRE.concat(['-i', a.path, '-vn', '-map', '0:a:' + (ti || 0), '-ac', '2', '-ar', '48000', '-t', '900'], enc, [out]), 300000);
     if (exists(out) && fs.statSync(out).size > 0) return rel;
     throw new Error(lastLine(r.err));
   }
@@ -706,6 +762,10 @@
     _unlinkFiles(e, keep) {
       ['thumb', 'preview', 'strip', 'audio'].forEach(k => {
         if (e[k] && (!keep || keep[k] !== e[k])) { try { fs.unlinkSync(path.join(this.dir, e[k])); } catch (x) { /* ignore */ } }
+      });
+      const ka = (keep && keep.at) || {};
+      Object.keys(e.at || {}).forEach(i => {
+        if (e.at[i] && ka[i] !== e.at[i]) { try { fs.unlinkSync(path.join(this.dir, e.at[i])); } catch (x) { /* ignore */ } }
       });
     }
     invalidate(a) { const e = this.items[a.ck]; if (e) { this._unlinkFiles(e); delete this.items[a.ck]; this.save(); } }
@@ -1319,11 +1379,14 @@
       const m = this.meta(a);
       return !!(m && m.audio);
     }
-    // WAV/MP3 play directly; everything else (AIFF, M4A, sound of videos) gets a small OGG made by ffmpeg once
+    // WAV/MP3 play directly; everything else (AIFF, M4A, sound of videos) gets a small OGG made by ffmpeg once.
+    // Videos with several audio tracks: the player plays the picked track (see pickTrack)
     audioFor(a) {
-      if (a.type === 'audio' && (a.ext === 'wav' || a.ext === 'mp3') && !(this._noDirect && this._noDirect.has(a.key))) return { path: a.path, direct: true };
+      const ti = this.trackOf(a);
+      if (!ti && a.type === 'audio' && (a.ext === 'wav' || a.ext === 'mp3') && !(this._noDirect && this._noDirect.has(a.key))) return { path: a.path, direct: true };
       const e = this.entry(a);
-      return e && e.audio ? { path: this.cacheFor(a.root).abs(e.audio), direct: false } : null;
+      const rel = e ? (ti ? e.at && e.at[ti] : e.audio) : null;
+      return rel ? { path: this.cacheFor(a.root).abs(rel), direct: false } : null;
     }
     directFailed(a) { (this._noDirect || (this._noDirect = new Set())).add(a.key); }
     requestAudio(a) {
@@ -1331,14 +1394,140 @@
       if (cur) return Promise.resolve(cur);
       if (!this.ff) return Promise.reject(new Error('ffmpeg is needed to play this file'));
       this._aud = this._aud || new Map();
-      if (this._aud.has(a.key)) return this._aud.get(a.key);
-      const c = this.cacheFor(a.root);
-      const p = genAudio(this.ff.path, a, c.dir, a.ck)
-        .then(rel => { c.patch(a, { audio: rel }); return { path: c.abs(rel), direct: false }; })
-        .finally(() => this._aud.delete(a.key));
-      this._aud.set(a.key, p);
+      const go = async () => {
+        if (a.type === 'video' && !this.tracksOf(a)) await this.audioTracks(a).catch(() => []);
+        const ti = this.trackOf(a), done = this.audioFor(a);
+        if (done) return done;
+        const k = a.key + '#' + ti;
+        if (this._aud.has(k)) return this._aud.get(k);
+        const c = this.cacheFor(a.root);
+        const p = genAudio(this.ff.path, a, c.dir, a.ck, ti)
+          .then(rel => {
+            const e = c.get(a) || {};
+            c.patch(a, ti ? { at: Object.assign({}, e.at, { [ti]: rel }) } : { audio: rel });
+            return { path: c.abs(rel), direct: false };
+          })
+          .finally(() => this._aud.delete(k));
+        this._aud.set(k, p);
+        return p;
+      };
+      return go();
+    }
+
+    /* --- Audio tracks: After Effects plays only the first audio track of a file. For another track the panel
+       makes a WAV of it once, puts it under the video layer and mutes the video's own sound. --- */
+    // the tracks as far as known (null = not probed with this version yet)
+    tracksOf(a) {
+      if (a.type !== 'video') return [];
+      const m = this.meta(a);
+      return m && Array.isArray(m.tracks) ? m.tracks : null;
+    }
+    async audioTracks(a) {
+      const known = this.tracksOf(a);
+      if (known) return known;
+      if (!this.ff) return [];
+      const m = await probe(this.ff.path, a);
+      if (this.caches.has(a.root)) {
+        const c = this.cacheFor(a.root), cur = c.get(a) || {};
+        c.patch(a, { meta: Object.assign({}, cur.meta || {}, m) });
+      }
+      return m.tracks || [];
+    }
+    trackLabel(t, i) { return trackLabel(t, i); }
+    // clips thumbnailed before 1.13 don't know their audio tracks yet: read them quietly in the background
+    // (one small ffmpeg call per clip, low priority) – cards with several tracks then get their ♪ badge
+    _probeTracksLater() {
+      if (this._trkRun || !this.ff) return;
+      const todo = this.assets.filter(a => a.type === 'video' && this.tracksOf(a) === null && (this.meta(a) || {}).audio);
+      if (!todo.length) return;
+      this._trkRun = true;
+      (async () => {
+        for (const a of todo) {
+          if (!this.ff || !this.caches.has(a.root) || this.tracksOf(a) !== null) continue;
+          try {
+            const m = await probe(this.ff.path, a, PRIO_SLOW);
+            const c = this.cacheFor(a.root), cur = c.get(a);
+            if (cur && cur.meta) {
+              c.patch(a, { meta: Object.assign({}, cur.meta, { tracks: m.tracks || [] }) });
+              if ((m.tracks || []).length > 1) this.emit('meta', a);
+            }
+          } catch (e) { /* next scan */ }
+          await new Promise(r => setTimeout(r, 10));
+        }
+      })().finally(() => { this._trkRun = false; });
+    }
+    // the track picked for this asset by hand (0-based), or undefined
+    trackChoice(a) {
+      const x = this._metaStore().items[a.key];
+      return x && Number.isInteger(x.at) ? x.at : undefined;
+    }
+    setTrackChoice(list, idx) {
+      const items = this._metaStore().items;
+      for (const a of list) {
+        const x = items[a.key] || (items[a.key] = {});
+        if (idx === null || idx === undefined) delete x.at; else x.at = idx;
+        if (!Object.keys(x).length) delete items[a.key];
+      }
+      this.flushMeta();
+      // the player's sound follows the track
+      this.emit('tracks', list);
+    }
+    /* Which track goes to After Effects (0-based): picked by hand, else Settings › After Effects › Audio track:
+       a number, or the first track whose name or language contains one of the words (comma-separated). */
+    pickTrack(tracks, key) {
+      if (!tracks || tracks.length < 2) return 0;
+      const x = key ? this._metaStore().items[key] : null;
+      if (x && Number.isInteger(x.at) && x.at >= 0 && x.at < tracks.length) return x.at;
+      const r = this.settings.audioTrack || {};
+      if (r.mode === 'number') {
+        const n = (parseInt(r.n, 10) || 1) - 1;
+        return n >= 0 && n < tracks.length ? n : 0;
+      }
+      if (r.mode === 'name') {
+        const words = String(r.text || '').toLowerCase().split(/[,;|]/).map(w => w.trim()).filter(Boolean);
+        for (const w of words) {
+          const i = tracks.findIndex((t, k) => (trackLabel(t, k) + ' ' + (t.lang || '')).toLowerCase().indexOf(w) >= 0);
+          if (i >= 0) return i;
+        }
+      }
+      return 0;
+    }
+    trackOf(a) { return a.type === 'video' ? this.pickTrack(this.tracksOf(a), a.key) : 0; }
+    // the tracks of any video file (in the library or not) and the one to use in After Effects
+    async fileTracks(file) {
+      const a = this.get(normKey(file));
+      if (a && a.type === 'video') { const tr = await this.audioTracks(a); return { tracks: tr, pick: this.pickTrack(tr, a.key) }; }
+      if (!this.ff) return { tracks: [], pick: 0 };
+      const m = await probe(this.ff.path, { type: 'video', path: file, ext: path.extname(file).slice(1).toLowerCase() });
+      const tr = m.tracks || [];
+      return { tracks: tr, pick: this.pickTrack(tr, null) };
+    }
+    /* A WAV of one audio track (made once, kept for After Effects): stereo at most (AE plays mono/stereo),
+       24 bit when the source is, else 16 bit. t = the track's probe entry (channels, bits) if known. */
+    trackWav(file, idx, t) {
+      if (!this.ff) return Promise.reject(new Error('ffmpeg is needed'));
+      this._wav = this._wav || new Map();
+      const key = normKey(file) + '#' + idx;
+      if (this._wav.has(key)) return this._wav.get(key);
+      const p = (async () => {
+        const st = fs.statSync(file);
+        const h = sha(normKey(file) + '|' + st.size + '|' + Math.round(st.mtimeMs)).slice(0, 8);
+        const dir = audioTrackDir();
+        await fsp.mkdir(dir, { recursive: true });
+        const out = path.join(dir, safeName(stem(path.basename(file))) + ' [track ' + (idx + 1) + '] ' + h + '.wav');
+        if (exists(out) && fs.statSync(out).size > 44) return out;
+        const tmp = out + '.part';
+        const enc = ['-c:a', t && t.bits === 24 ? 'pcm_s24le' : 'pcm_s16le'].concat(!t || t.ch > 2 ? ['-ac', '2'] : []);
+        const r = await run(this.ff.path, PRE.concat(['-i', file, '-map', '0:a:' + idx, '-vn', '-sn', '-dn'], enc, ['-rf64', 'auto', '-f', 'wav', tmp]), 30 * 60000);
+        if (r.code !== 0 || !exists(tmp)) { try { fs.unlinkSync(tmp); } catch (e) { /* ignore */ } throw new Error(lastLine(r.err)); }
+        try { fs.unlinkSync(out); } catch (e) { /* not there */ }
+        fs.renameSync(tmp, out);
+        return out;
+      })().finally(() => this._wav.delete(key));
+      this._wav.set(key, p);
       return p;
     }
+    audioTrackDir() { return audioTrackDir(); }
 
     _needsPreview(a) {
       if (a.type !== 'video' && a.type !== 'sequence') return false;
@@ -1672,6 +1861,7 @@
       this.queueAll();
       this.emit('scan', this);
       if (this._again) { this._again = false; return this.scanAll(); }
+      this._probeTracksLater();
     }
 
     setupWatchers() {
@@ -2083,7 +2273,10 @@
       if (!this.ff) throw new Error('ffmpeg is needed to read this file');
       await fsp.mkdir(tmpDir, { recursive: true });
       const out = path.join(tmpDir, 'snd-' + Date.now().toString(36) + '.wav');
-      const r = await run(this.ff.path, PRE.concat(['-i', src, '-vn', '-c:a', 'pcm_s24le', out]), 10 * 60000);
+      // a video with several audio tracks: the picked one (the one the player plays and After Effects gets)
+      let pick = [];
+      try { const ft = await this.fileTracks(src); if (ft.tracks.length > 1) pick = ['-map', '0:a:' + ft.pick]; } catch (e) { /* ffmpeg's choice */ }
+      const r = await run(this.ff.path, PRE.concat(['-i', src, '-vn'], pick, ['-c:a', 'pcm_s24le', out]), 10 * 60000);
       if (r.code !== 0 || !exists(out)) throw new Error(/does not contain any stream|matches no streams/i.test(r.err) ? 'This file has no sound' : 'Could not read the sound: ' + lastLine(r.err));
       return { path: out, tmp: out };
     }
@@ -3049,6 +3242,6 @@
 
   return {
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
-    Library, AiWorker, findAiEnv, planScenes, videoFrameCount, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
+    Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
   };
 });

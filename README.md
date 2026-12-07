@@ -87,6 +87,7 @@ Scene cutters like AMVerge save a picture next to every clip (`Show_0001.mp4` + 
 | `F`                                      | Toggle favorite                                                                         |
 | `1`–`5` / `0`                            | Star rating / remove rating                                                             |
 | `T`                                      | Tags of the selected assets                                                             |
+| Right-click › **Audio track**            | Which audio track of the clip After Effects gets (it plays only the first one by itself) |
 | `F5`                                     | Rescan                                                                                  |
 | FFX preset: double-click or drag into AE | Applied to the selected layers                                                          |
 
@@ -181,6 +182,20 @@ Select footage layers in the comp, then type **`color correct`** (or `cc`) into 
 
 Audio files (WAV, MP3, AIFF, M4A …) and videos with sound get a **▶** on their card (videos: on hover). Click it – or select the card and press **Space** – and it plays in the bar at the bottom: pause, seek, loop, volume (drag all the way to 0 or 100, scroll over it, click the speaker to mute). At the end the bar stays full; ▶ plays it again from the start. On a playing audio card, click into the waveform to jump there. WAV/MP3 play directly; AIFF/M4A and the sound of videos are converted once by ffmpeg into a small OGG next to the thumbnails.
 
+## Audio tracks (RawPrep, several languages)
+
+After Effects plays only the **first audio track** of a video – a clip from RawPrep with *No music + Original*, or a Blu-ray with Japanese and German, would always sound like track 1. Library can give After Effects another track:
+
+- **Right-click a clip › Audio track in After Effects** – every track with its name, language and channels (*2 · Japanese · Original · stereo*). Pick one; **Automatic** follows the rule below. Works on several selected clips at once.
+- **⚙ › After Effects › Audio track** – the rule for all clips: *First track* (as After Effects does), *Track number …* (e.g. always 2), or *Track whose name contains …* – the first track whose name or language contains one of the words (comma-separated, e.g. `dialogue, japanese`).
+- Cards with several tracks show **♪2/3** (the track After Effects gets / how many there are); the tooltip lists them all. The sound player (▶ / Space) plays that track, so you hear what you get.
+- **Adding to the comp** (double-click, Enter, drag, one after another): for any track but the first, the panel makes a WAV of that track once, puts it **right under the clip** with the same timing and **mutes the clip's own sound**. The WAV lands in the same project folder as the clip.
+- **Scene cut › Put them where the scenes are** does the same for every clip. If the source layer's sound was already off (e.g. a track below it plays), the clips stay silent too.
+- **Sound in space** reads the picked track as well.
+- The WAVs are kept in `%LOCALAPPDATA%\tfrog\Library\Audio tracks` (After Effects refers to them – they are not part of the thumbnails and *Clean up* doesn't touch them).
+
+Clips cut by Scene cut keep **all** audio tracks of the video (with names and languages), so the choice works on them too. Premiere shows every track of a file anyway.
+
 ## Thumbnails & big libraries
 
 When you add a folder you choose:
@@ -208,6 +223,7 @@ Folders with thousands of clips stay fast: only the visible cards exist in the p
 - Settings, favorites, collections, filter buttons: `%APPDATA%\tfrog\library\settings.json`
 - Ratings, labels, tags: `%APPDATA%\tfrog\library\library-meta.json`
 - Downloaded ffmpeg: `%APPDATA%\tfrog\library\ffmpeg`
+- WAVs of picked audio tracks: `%LOCALAPPDATA%\tfrog\Library\Audio tracks`
 - Own AI install: `%LOCALAPPDATA%\tfrog\Library\AI` (`venv/` Python + packages, `hf/` and `amverge/` models). ⚙ › *Updates* › *AI*: what is installed, *Check for updates*, *Update packages* (PyTorch, amverge, transformers …), *Open folder*, *Remove*, and every model on its own – *Download*, *Update* (when a newer one is online), *Re-download*, ×, or *Copy from AMVerge* when AMVerge 2 already downloaded it.
 - Thumbnails: **one thumbnail folder** – `%LOCALAPPDATA%\tfrog\Library\Thumbnails` – with one subfolder per library folder (`030_Grunge-1a2b3c4d/` with `thumbs/`, `strips/`, `audio/`, `previews/`, `ai/`, `index.json`). ⚙ › *Thumbnails*: another place (e.g. a fast SSD), *Open*, *Clean up* (deletes thumbnails of folders no longer in the library), or *Inside each library folder* (hidden `.tfrog_library`, travels with the library). Switching moves the existing thumbnails – nothing is made twice. Thumbnails from older versions (inside the library folders) are moved into the thumbnail folder automatically.
 

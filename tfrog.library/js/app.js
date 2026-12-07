@@ -47,6 +47,7 @@
     document.documentElement.addEventListener('mouseenter', () => { refreshAeNames(); refreshInProject(); });
     L.on('info', onInfo);
     L.on('thumb', a => { refreshCard(a.key); onThumbForHover(a); });
+    L.on('meta', a => refreshCard(a.key));
     L.on('preview', a => onPreviewReady(a));
     L.on('progress', throttle(status, 250));
     L.on('ffmpeg', () => status());
@@ -116,9 +117,62 @@
   }
 
   // seq: several clips one after another on the timeline (hold Ctrl)
-  function insert(assets, mode, blend, seq) {
+  async function insert(assets, mode, blend, seq) {
     if (!assets.length) return;
-    return runHost('tfLib_insert', { mode: mode || 'insert', opts: hostOpts(seq && assets.length > 1), assets: assets.map(a => hostAsset(a, blend)) }, assets);
+    const tracks = (mode === 'import' || mode === 'replace') ? {} : await prepTracks(assets);
+    return runHost('tfLib_insert', { mode: mode || 'insert', opts: hostOpts(seq && assets.length > 1), assets: assets.map(a => withTrack(hostAsset(a, blend), tracks, a)) }, assets);
+  }
+  /* Audio tracks: After Effects plays only the first audio track of a file. For clips where another track is picked
+     (right-click › Audio track, or Settings › After Effects › Audio track), a WAV of that track is made once;
+     After Effects puts it under the clip and mutes the clip's own sound. Returns { key: { wav, label, n } }. */
+  async function prepTracks(assets) {
+    const out = {};
+    if (!L.ff || !CEP.available) return out;
+    for (const a of assets) {
+      if (a.type !== 'video' || !L.hasSound(a)) continue;
+      let tr;
+      try { tr = await L.audioTracks(a); } catch (e) { continue; }
+      const ti = L.pickTrack(tr, a.key);
+      if (!ti) continue;
+      const label = L.trackLabel(tr[ti], ti);
+      // a long episode takes a moment the first time – say so if it isn't done right away
+      const slow = setTimeout(() => toast('Preparing audio track ' + (ti + 1) + ' of “' + a.name + '” …'), 400);
+      try { out[a.key] = { wav: await L.trackWav(a.path, ti, tr[ti]), label: label, n: ti + 1 }; }
+      catch (e) { toast('Audio track ' + (ti + 1) + ' of “' + a.name + '” failed: ' + e.message + ' – added with track 1', true); }
+      clearTimeout(slow);
+    }
+    return out;
+  }
+  function withTrack(h, tracks, a) { if (tracks[a.key]) h.track = tracks[a.key]; return h; }
+  const chLabel = t => !t ? '' : t.ch === 1 ? 'mono' : t.ch === 2 ? 'stereo' : t.ch === 6 ? '5.1' : t.ch === 8 ? '7.1' : t.ch + ' ch';
+  function trackRuleText() {
+    const r = L.settings.audioTrack || {};
+    if (r.mode === 'number') return 'track ' + (parseInt(r.n, 10) || 1);
+    if (r.mode === 'name' && String(r.text || '').trim()) return '“' + String(r.text).trim() + '”';
+    return 'first track';
+  }
+  // the right-click entries: one per track + Automatic (the rule in the settings)
+  function trackItems(list, tr) {
+    const a = list[0], man = L.trackChoice(a), auto = L.pickTrack(tr, null);
+    const items = [{ head: 'Audio track in After Effects' }];
+    tr.forEach((t, i) => items.push({ label: (man === i ? '✓ ' : '    ') + (i + 1) + ' · ' + L.trackLabel(t, i), hint: chLabel(t), sub: true, act: () => setTrack(list, i) }));
+    items.push({ label: (man === undefined ? '✓ ' : '    ') + 'Automatic → ' + (auto + 1), hint: trackRuleText(), sub: true, act: () => setTrack(list, null) });
+    return items;
+  }
+  async function trackMenu(e, list) {
+    let tr;
+    try { tr = await L.audioTracks(list[0]); } catch (x) { toast('Can\'t read the audio tracks: ' + x.message, true); return; }
+    list.forEach(x => refreshCard(x.key));
+    if (tr.length < 2) { toast(tr.length ? 'This clip has only one audio track.' : 'This clip has no audio track.'); return; }
+    showMenu(e, trackItems(list, tr));
+  }
+  function setTrack(list, idx) {
+    L.setTrackChoice(list, idx);
+    list.forEach(x => refreshCard(x.key));
+    const tr = L.tracksOf(list[0]) || [], ti = L.trackOf(list[0]);
+    toast((list.length > 1 ? plural(list.length, 'clip') + ': ' : '') + 'audio track ' + (ti + 1) + (tr[ti] ? ' · ' + L.trackLabel(tr[ti], ti) : '') + (idx === null ? ' (automatic)' : '') + ' – used when adding to After Effects');
+    // the player plays the picked track
+    if (P.a && list.some(x => x.key === P.a.key)) { const a = P.a, was = P.el && !P.el.paused; stopSound(true); if (was) playSound(a); else stopSound(); }
   }
   async function runHost(fn, payload, assets) {
     if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
@@ -131,6 +185,7 @@
     if (r.nativeDrop) return; // After Effects imported the drop itself
     const parts = [];
     if (r.added) parts.push(r.added + ' added');
+    if (r.tracks) parts.push(plural(r.tracks, 'audio track') + ' under the clip' + (r.tracks > 1 ? 's' : ''));
     if (r.replaced) parts.push(plural(r.replaced, 'layer') + ' replaced');
     if (r.imported && !r.added && !r.replaced) parts.push(r.imported + ' imported');
     if (r.applied) parts.push('preset applied to ' + plural(r.applied, 'layer'));
@@ -680,7 +735,7 @@
     c.draggable = false;
     c.innerHTML = '<div class="th"><div class="ph">' + esc(phLabel(a)) + '</div><img alt="" draggable="false">' +
       '<span class="b b-type">' + esc(typeLabel(a)) + '</span><span class="b b-dur"></span>' +
-      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-ae">AE</span><span class="b b-rate"></span><span class="b b-dup"></span></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
+      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-trk"></span><span class="b b-ae">AE</span><span class="b b-rate"></span><span class="b b-dup"></span></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
       '<button class="pbtn" tabindex="-1">▶</button><div class="aprog"><i></i></div></div>' +
       '<div class="nm">' + esc(a.name) + '</div>';
     c._img = c.querySelector('img');
@@ -706,6 +761,9 @@
     else if (a.type === 'image' && m.w) d = m.w + '×' + m.h;
     c.querySelector('.b-dur').textContent = d;
     c.classList.toggle('alpha', !!m.alpha);
+    const tr = a.type === 'video' ? L.tracksOf(a) : null, many = !!(tr && tr.length > 1);
+    c.classList.toggle('trk', many);
+    if (many) c.querySelector('.b-trk').textContent = '♪' + (L.trackOf(a) + 1) + '/' + tr.length;
     c.classList.toggle('fav', L.isFav(a));
     const inf = L.info(a), lc = labelColor(inf.label);
     c.querySelector('.b-rate').textContent = inf.rating ? '★'.repeat(inf.rating) : '';
@@ -747,6 +805,11 @@
     if (m.codec) tech.push(m.codec + (m.alpha ? ' + alpha' : ''));
     if (a.type !== 'sequence') tech.push(fmtSize(a.size));
     if (tech.length) t.push(tech.join(' · '));
+    const tr = a.type === 'video' ? L.tracksOf(a) : null;
+    if (tr && tr.length > 1) {
+      const ti = L.trackOf(a);
+      tr.forEach((x, i) => t.push((i === ti ? '♪ ' : '   ') + 'Track ' + (i + 1) + ': ' + L.trackLabel(x, i) + ' · ' + chLabel(x) + (i === ti ? '  ← in After Effects' : '')));
+    }
     const cfg = [];
     if (a.cfg.blendMode) cfg.push('Blend: ' + a.cfg.blendMode);
     if (a.cfg.fit && a.cfg.fit !== 'none') cfg.push('Fit: ' + a.cfg.fit);
@@ -1284,8 +1347,9 @@
     if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
     const list = d.list;
     const seq = e && typeof e.ctrlKey === 'boolean' ? !!(e.ctrlKey || e.metaKey) && list.length > 1 : !!d.seq;
-    (pending || Promise.resolve(null)).then(r => {
-      const payload = { sinceId: seq ? null : (r && r.ok && typeof r.maxId === 'number' ? r.maxId : null), cleanup: !!L.settings.dropCleanup, opts: hostOpts(seq), assets: list.map(a => hostAsset(a)) };
+    (pending || Promise.resolve(null)).then(async r => {
+      const tracks = await prepTracks(list);
+      const payload = { sinceId: seq ? null : (r && r.ok && typeof r.maxId === 'number' ? r.maxId : null), cleanup: !!L.settings.dropCleanup, opts: hostOpts(seq), assets: list.map(a => withTrack(hostAsset(a), tracks, a)) };
       runHost('tfLib_dropped', payload, list);
     });
   }
@@ -1461,6 +1525,11 @@
       items.push({ label: n > 1 ? 'Add ' + n + ' assets to comp' : 'Add to comp', hint: '↵', act: () => insert(list) });
       if (n > 1) items.push({ label: 'Add one after another', hint: 'Ctrl+↵', act: () => insert(list, 'insert', undefined, true) });
       if (n === 1 && /^(video|sequence|image)$/.test(a.type) && L.settings.aiEnabled !== false) items.push({ label: 'Find similar scenes', hint: '✦ AI', act: () => runAiSearch('', { like: a }, 'like ' + a.name) });
+      if (a.type === 'video' && L.hasSound(a) && list.every(x => x.type === 'video')) {
+        const tr = L.tracksOf(a);
+        if (!tr) items.push({ label: 'Audio track …', hint: 'for AE', act: () => trackMenu(e, [a].concat(list.filter(x => x !== a))) });
+        else if (tr.length > 1) items.push.apply(items, trackItems([a].concat(list.filter(x => x !== a)), tr));
+      }
       if (window.TFTools) items.push.apply(items, [{ head: 'Tools' }].concat(toolMenuItems(list).map(x => Object.assign(x, { sub: true }))));
       items.push({ head: 'Add with blend mode' });
       [['screen', 'Screen'], ['add', 'Add'], ['multiply', 'Multiply'], ['overlay', 'Overlay'], ['soft_light', 'Soft Light'], ['normal', 'Normal']]
@@ -2080,6 +2149,10 @@
           schk('sAbove', s.aboveSelection, 'Add above the selected layer', 'New layers go directly above the selected layer instead of on top of the comp.') +
           schk('sPlay', s.atPlayhead, 'Start at the playhead', 'New layers start at the current time instead of at 0.') +
           srow('Scale', '<select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select>', 'Scales new layers to the comp. Folder settings (right-click a folder) can override this per folder.') +
+          srow('Audio track', '<select id="sTrkMode">' + opt([['first', 'First track (as After Effects does)'], ['number', 'Track number …'], ['name', 'Track whose name contains …']], (s.audioTrack && s.audioTrack.mode) || 'first') + '</select>' +
+            ' <input id="sTrkN" type="number" min="1" max="32" style="width:52px" value="' + ((s.audioTrack && s.audioTrack.n) || 2) + '">' +
+            ' <input id="sTrkText" type="text" spellcheck="false" placeholder="e.g. no music, dialogue" value="' + esc((s.audioTrack && s.audioTrack.text) || '') + '">',
+            'After Effects plays only the first audio track of a video. For clips with several tracks (e.g. from RawPrep: the AI version, the original, other languages) the panel can use another one: it makes a WAV of that track, puts it right under the clip and mutes the clip\'s own sound. Track number: e.g. 2 = always the second track. Name: the first track whose name or language contains one of the words (comma-separated, e.g. “no music, japanese”). Right-click a clip › Audio track picks one for that clip.') +
           schk('sDrop', s.dropCleanup, 'Tidy up after drag & drop', 'After dropping into a comp: move the footage into the project structure above, merge duplicates and apply the folder\'s blend mode / scale.'))],
       ['updates', 'Updates',
         sgroup('Updates',
@@ -2120,6 +2193,21 @@
       bindSel('#sTheme', 'theme', () => applyTheme());
       bindSel('#sHover', 'hoverMode', () => L.queueAll());
       bindSel('#sFit', 'fit');
+      const trk = () => {
+        const mode = $('#sTrkMode', md).value;
+        $('#sTrkN', md).style.display = mode === 'number' ? '' : 'none';
+        $('#sTrkText', md).style.display = mode === 'name' ? '' : 'none';
+        return mode;
+      };
+      const saveTrk = () => {
+        s.audioTrack = { mode: trk(), n: Math.max(1, parseInt($('#sTrkN', md).value, 10) || 1), text: $('#sTrkText', md).value.trim() };
+        L.saveSettings();
+        S.cards.forEach((c, k) => refreshCard(k));
+      };
+      trk();
+      $('#sTrkMode', md).addEventListener('change', saveTrk);
+      $('#sTrkN', md).addEventListener('change', saveTrk);
+      $('#sTrkText', md).addEventListener('change', saveTrk);
       bindSel('#sNewThumbs', 'newFolderThumbs');
       bindSel('#sGpu', 'gpuDecode');
       bindSel('#sUpdMode', 'autoUpdate');

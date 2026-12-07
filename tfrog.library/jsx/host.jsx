@@ -223,6 +223,34 @@ function _tfAddLayer(comp, item, a, opts, target, at) {
     return L;
 }
 
+/* Audio tracks: After Effects plays only the first audio track of a file. For another track the panel hands over
+   a WAV of it - it goes right under the video layer with the same timing, and the video's own sound is muted. */
+function _tfWavItem(wav, map, fold, nm) {
+    var k = _tfNorm(wav), it, f;
+    if (map[k] && map[k].length) return map[k][0];
+    f = new File(wav);
+    if (!f.exists) throw new Error("File not found: " + wav);
+    it = app.project.importFile(new ImportOptions(f));
+    try { if (fold) it.parentFolder = fold; } catch (e) {}
+    try { if (nm) it.name = nm; } catch (e2) {}
+    if (!map[k]) map[k] = [];
+    map[k].push(it);
+    return it;
+}
+
+function _tfTrackUnder(comp, V, item, label) {
+    var L = comp.layers.add(item);
+    try { if (V.stretch !== 100) L.stretch = V.stretch; } catch (e0) {}
+    L.startTime = V.startTime;
+    L.inPoint = V.inPoint;
+    L.outPoint = V.outPoint;
+    L.moveAfter(V);
+    try { L.name = V.name + " \u00B7 " + label; } catch (e1) {}
+    try { L.label = V.label; } catch (e2) {}
+    try { V.audioEnabled = false; } catch (e3) {}
+    return L;
+}
+
 function _tfApplyPreset(a, comp, r) {
     var sel, f, i, n = 0;
     if (!comp) { r.msgs.push(a.name + ": no active composition"); return 0; }
@@ -236,7 +264,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.12.4";
+var TFLIB_HOST_VERSION = "1.13.0";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -252,8 +280,8 @@ function tfLib_maxId() {
 /* mode: insert | import | replace */
 function tfLib_insert(json) {
     _tfTags = null;
-    var r = { ok: true, added: 0, imported: 0, reused: 0, replaced: 0, applied: 0, msgs: [] };
-    var p, opts, mode, assets, map, comp, target, sel, i, j, k, a, res, added, sl, a0, res0, Lq;
+    var r = { ok: true, added: 0, imported: 0, reused: 0, replaced: 0, applied: 0, tracks: 0, msgs: [] };
+    var p, opts, mode, assets, map, comp, target, sel, i, j, k, a, res, added, sl, a0, res0, Lq, La;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
     opts = p.opts || {};
     mode = p.mode || 'insert';
@@ -305,6 +333,14 @@ function tfLib_insert(json) {
                         }
                         added.push(Ln);
                         r.added++;
+                        if (a.track && a.track.wav) {
+                            try {
+                                La = _tfTrackUnder(comp, Ln, _tfWavItem(a.track.wav, map, _tfTargetFolder(opts, a.folder, a.segs), a.name + " \u00B7 " + a.track.label), a.track.label);
+                                added.push(La);
+                                r.tracks++;
+                                if (seqT !== null) prev = La;
+                            } catch (e6) { r.msgs.push(a.name + ": audio track - " + e6.toString()); }
+                        }
                     }
                 } catch (e2) { r.msgs.push(a.name + ": " + e2.toString()); }
             }
@@ -403,12 +439,40 @@ function tfLib_dropped(json) {
         } catch (e1) {}
     }
     if (aeImported) {
-        if (!p.cleanup) return _tfJSON({ ok: true, nativeDrop: true });
-        r = _tfParse(tfLib_postDrop(json));
+        r = p.cleanup ? _tfParse(tfLib_postDrop(json)) : { ok: true };
         r.nativeDrop = true;
+        r.tracks = _tfDropTracks(p);
         return _tfJSON(r);
     }
     return tfLib_insert(json);
+}
+
+/* After a native drop: the picked audio tracks under the freshly dropped (selected) layers */
+function _tfDropTracks(p) {
+    var n = 0, comp, sel, i, s, a, L, f, map, fold;
+    comp = _tfActiveComp();
+    if (!comp) return 0;
+    app.beginUndoGroup("Library: Audio track");
+    try {
+        map = _tfFootageMap();
+        sel = comp.selectedLayers;
+        for (i = 0; i < p.assets.length; i++) {
+            a = p.assets[i];
+            if (!a.track || !a.track.wav) continue;
+            fold = null;
+            try { fold = _tfTargetFolder(p.opts || {}, a.folder, a.segs); } catch (e0) {}
+            for (s = 0; s < sel.length; s++) {
+                L = sel[s];
+                f = null;
+                try { f = L.source && L.source.file; } catch (e1) {}
+                if (!f || _tfNorm(f.fsName) !== _tfNorm(a.path)) continue;
+                try { if (!L.audioEnabled) continue; } catch (e2) {}
+                try { _tfTrackUnder(comp, L, _tfWavItem(a.track.wav, map, fold, a.name + " \u00B7 " + a.track.label), a.track.label); n++; } catch (e3) {}
+            }
+        }
+    } catch (e) {}
+    app.endUndoGroup();
+    return n;
 }
 
 /* Footage in the project that comes from files (for "Sort imported items now") */
@@ -887,7 +951,7 @@ function tfLib_sceneApply(json) {
 // mode "place" put them where the scenes are on the layer (the original is switched off) or one after another
 // at the playhead (library videos).
 function tfLib_sceneClips(json) {
-    var p, r = { ok: true, imported: 0, placed: 0, msgs: [] }, i, j, x, L, comp, map, fold, items, c, it, f, tm, a, b, nl, prev, t0, srcFold;
+    var p, r = { ok: true, imported: 0, placed: 0, tracks: 0, msgs: [] }, i, j, x, L, comp, map, fold, items, c, it, f, tm, a, b, nl, prev, t0, srcFold, muted, wl;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
     app.beginUndoGroup("Library: Scene cut clips");
     try {
@@ -919,6 +983,8 @@ function tfLib_sceneClips(json) {
                 if (p.mode !== 'place') continue;
                 if (L) {
                     comp = L.containingComp;
+                    muted = false;
+                    try { muted = L.hasAudio && !L.audioEnabled; } catch (eM) {}
                     tm = _tfSceneTimes(L, x);
                     if (tm.st < 0) throw new Error("the layer plays backwards - clips imported, not placed");
                     for (j = 0; j < items.length; j++) {
@@ -933,6 +999,12 @@ function tfLib_sceneClips(json) {
                         nl.outPoint = Math.min(b, L.outPoint);
                         nl.moveBefore(L);
                         r.placed++;
+                        // the layer's sound was off (e.g. a picked track plays below it): the clips stay silent too
+                        if (muted) { try { nl.audioEnabled = false; } catch (eA) {} }
+                        else if (c.wav) {
+                            try { _tfTrackUnder(comp, nl, _tfWavItem(c.wav, map, fold, null), x.trackLabel || "audio"); r.tracks++; }
+                            catch (eW) { r.msgs.push(c.path + ": audio track - " + eW.toString()); }
+                        }
                     }
                     if (r.placed) {
                         try { L.enabled = false; } catch (e4) {}
@@ -950,6 +1022,10 @@ function tfLib_sceneClips(json) {
                         if (prev) nl.moveAfter(prev);
                         prev = nl;
                         r.placed++;
+                        if (x.clips[j].wav) {
+                            try { wl = _tfTrackUnder(comp, nl, _tfWavItem(x.clips[j].wav, map, fold, null), x.trackLabel || "audio"); prev = wl; r.tracks++; }
+                            catch (eW2) { r.msgs.push(x.clips[j].path + ": audio track - " + eW2.toString()); }
+                        }
                     }
                 }
             } catch (e6) { r.msgs.push(String((x.src && x.src.layerName) || x.name || "") + ": " + e6.toString()); }
