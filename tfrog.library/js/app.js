@@ -22,8 +22,25 @@
     filt: new Set(), // filter buttons that are on ('unused' + own filters)
     inProj: new Set() // keys of assets that are in the open AE project
   };
-  const LABELS = [['red', 'Red', '#e5484d'], ['orange', 'Orange', '#f08c3a'], ['yellow', 'Yellow', '#e8c93a'], ['green', 'Green', '#46a758'], ['blue', 'Blue', '#3e8bf5'], ['purple', 'Purple', '#9e6cf0'], ['gray', 'Gray', '#8b8d98']];
-  const labelColor = id => { const l = LABELS.find(x => x[0] === id); return l ? l[2] : ''; };
+  // colors = After Effects' 16 labels: [number, name, color] – names and colors are read from AE (readAeLabels)
+  let LABELS = Core.AE_LABELS.map(l => l.slice());
+  const labelColor = id => { const l = LABELS[Core.labelId(id) - 1]; return l ? l[2] : ''; };
+  const labelName = id => { const l = LABELS[Core.labelId(id) - 1]; return l ? l[1] : ''; };
+  async function readAeLabels(quiet) {
+    if (!CEP.available) return false;
+    try {
+      const r = await jsx('tfLib_labels');
+      const list = r && r.ok && Array.isArray(r.labels) ? r.labels : [];
+      const ok = list.length === 16 && list.every(x => /^#[0-9a-f]{6}$/.test(x.color || ''));
+      if (!ok) { if (!quiet) toast('Couldn\'t read the label colors from After Effects – using AE\'s defaults.', true); return false; }
+      LABELS = list.map((x, i) => [i + 1, String(x.name || '').trim() || Core.AE_LABELS[i][1], x.color]);
+      L.setLabelPalette(LABELS);
+      renderTree();
+      S.cards.forEach((c, k) => refreshCard(k));
+      if (!quiet) toast('Label colors read from After Effects');
+      return true;
+    } catch (e) { return false; }
+  }
   const G = { cols: 4, gap: 8, cardH: 0, rowH: 0, nameH: 0, first: -1, last: -1, raf: 0 };
 
   /* ================= Start ================= */
@@ -40,6 +57,8 @@
     let moved = null;
     try { moved = L.relocatePanel(); if (!moved) L.removeOldPanelFolder(); } catch (e) { console.warn('[library] move:', e.message); }
     if (moved && moved.moved) setTimeout(() => toast('Library moved to its new folder “' + Core.APP_NAME + '” – restart After Effects once to finish.', true), 1500);
+    // the label colors and names as set in AE › Preferences › Labels
+    setTimeout(() => readAeLabels(true), 800);
     S.view = L.settings.lastView || { kind: 'all' };
     bindUI();
     applyPrefs();
@@ -114,9 +133,12 @@
     return { projectFolder: '', mirror: false, aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead, sequence: !!seq };
   }
   function hostAsset(a, blend) {
+    // added while one of My folders is open: its settings (blend, scale, color) come first
+    const v = S.view.kind === 'coll' ? vfCfg(S.view.id) : {};
+    const lb = L.settings.aeLabels !== false ? (L.info(a).label || v.label || Core.labelId(a.cfg.label)) : 0;
     return {
       path: a.path, type: a.type, name: a.name, folder: a.folder, segs: segsFor(a),
-      blend: blend || a.cfg.blendMode || '', fit: a.cfg.fit || L.settings.fit || 'none'
+      blend: blend || v.blendMode || a.cfg.blendMode || '', fit: v.fit || a.cfg.fit || L.settings.fit || 'none', label: lb || 0
     };
   }
 
@@ -173,6 +195,11 @@
     list.forEach(x => refreshCard(x.key));
     if (tr.length < 2) { toast(tr.length ? 'This clip has only one audio track.' : 'This clip has no audio track.'); return; }
     showMenu(e, trackItems(list, tr));
+  }
+  function setXl(list, layer) {
+    const n = L.setExrChoice(list, layer);
+    list.forEach(x => refreshCard(x.key));
+    toast('Preview: ' + (layer === null ? 'automatic' : L.exrLayerName(layer)) + (n ? ' – ' + plural(n, 'preview') + ' being made again' : ''));
   }
   function setTrack(list, idx) {
     L.setTrackChoice(list, idx);
@@ -552,9 +579,10 @@
     h += special('all', 'All', '◆', L.assets.length);
     h += special('fav', 'Favorites', '★', countKeys(L.settings.favorites));
     h += special('recent', 'Recently used', '↺', countKeys(L.settings.recent));
-    L.settings.collections.forEach(c => {
-      h += '<div class="tn coll' + (v.kind === 'coll' && v.id === c.id ? ' on' : '') + '" data-coll="' + esc(c.id) + '" style="padding-left:8px"' + TIP('Collection – drag assets here to add them, right-click to rename') + '><span class="tw"></span><span class="ic">▦</span><span class="nm">' + esc(c.name) + '</span><span class="ct" data-ct="c:' + esc(c.id) + '">' + countKeys(c.keys) + '</span></div>';
-    });
+    // My folders: folders that exist only in the panel
+    h += '<div class="tn vhead" data-vroot="1" style="padding-left:8px"' + TIP('Folders that exist only in Library – nothing is created or moved on disk. Drag clips onto one; drag a folder onto another to put it inside. Right-click for subfolders and folder settings.') + '><span class="tw"></span><span class="nm">My folders</span></div>';
+    vfKids(null).forEach(c => { h += vfHtml(c, 0); });
+    h += '<div class="tn add" data-act="newVf" style="padding-left:8px"><span class="tw"></span><span class="ic">+</span><span class="nm">New folder</span></div>';
     h += '<div class="sep"></div>';
     const memo = new Map(), vt = vtree();
     L.roots.forEach(r => {
@@ -570,7 +598,7 @@
     const k = fk(root, n.rel), kids = vChildren(k), moved = vtree().moved.has(k);
     const open = isOpen(root, n.rel);
     const on = S.view.kind === 'folder' && S.view.rootPath === root && S.view.rel === n.rel;
-    const col = n.cfg && n.cfg.color ? '<span class="dot" style="background:' + esc(n.cfg.color) + '"></span>' : '';
+    const col = n.cfg && n.cfg.label ? '<span class="dot" style="background:' + esc(labelColor(n.cfg.label)) + '"' + TIP(labelName(n.cfg.label) + ' – AE label ' + n.cfg.label) + '></span>' : '';
     const tip = [];
     if (n.cfg && n.cfg.blendMode) tip.push('Blend: ' + n.cfg.blendMode);
     if (n.cfg && n.cfg.fit && n.cfg.fit !== 'none') tip.push('Fit: ' + n.cfg.fit);
@@ -582,6 +610,39 @@
     if (open) for (const ck of kids) { const x = vtree().nodes.get(ck); h += nodeHtml(x.root, x.n, depth + 1, memo); }
     return h;
   }
+  /* ---- My folders (stored as the collections): folders only in the panel, with subfolders and own settings ---- */
+  const vfs = () => L.settings.collections;
+  const vfGet = id => vfs().find(c => c.id === id);
+  const vfKids = id => vfs().filter(c => (c.parent || null) === (id || null) && (c.parent ? !!vfGet(c.parent) : true))
+    .concat(id ? [] : vfs().filter(c => c.parent && !vfGet(c.parent)));   // a parent that is gone: top level
+  function vfDesc(id) { const out = []; const walk = i => vfKids(i).forEach(c => { if (out.indexOf(c) < 0) { out.push(c); walk(c.id); } }); walk(id); return out; }
+  // its clips and those of its subfolders
+  function vfKeys(id) {
+    const c = vfGet(id);
+    if (!c) return [];
+    const seen = new Set();
+    [c].concat(vfDesc(id)).forEach(x => (x.keys || []).forEach(k => seen.add(k)));
+    return Array.from(seen);
+  }
+  function vfChain(id) { const out = []; for (let c = vfGet(id), g = 0; c && g < 50; c = c.parent ? vfGet(c.parent) : null, g++) out.unshift(c); return out; }
+  // blend, scale, color: own settings, else the parent's
+  function vfCfg(id) {
+    const out = {};
+    vfChain(id).forEach(c => { const g = c.cfg || {}; Object.keys(g).forEach(k => { if (g[k]) out[k] = g[k]; }); });
+    return out;
+  }
+  function vfHtml(c, depth) {
+    const kids = vfKids(c.id), on = S.view.kind === 'coll' && S.view.id === c.id, g = c.cfg || {};
+    const tip = ['Only in Library – no folder on disk'];
+    if (g.blendMode) tip.push('Blend: ' + g.blendMode);
+    if (g.fit && g.fit !== 'none') tip.push('Fit: ' + g.fit);
+    const dot = g.label ? '<span class="dot" style="background:' + esc(labelColor(g.label)) + '"></span>' : '';
+    let h = '<div class="tn coll vf' + (on ? ' on' : '') + '" data-coll="' + esc(c.id) + '" style="padding-left:' + (8 + depth * 12) + 'px"' + TIP(tip.join(' · ')) + '>' +
+      '<span class="tw' + (c.open ? ' open' : '') + '">' + (kids.length ? '▶' : '') + '</span><span class="ic">▦</span>' + dot +
+      '<span class="nm">' + esc(c.name) + '</span><span class="ct" data-ct="c:' + esc(c.id) + '">' + countKeys(vfKeys(c.id)) + '</span></div>';
+    if (c.open) kids.forEach(k => { h += vfHtml(k, depth + 1); });
+    return h;
+  }
   function diskPath(root, rel) {
     const r = L.roots.find(x => x.path === root);
     return (r ? r.name : root) + (rel ? ' / ' + rel.split('/').join(' / ') : '');
@@ -591,7 +652,7 @@
     const f = $('[data-ct="fav"]'), r = $('[data-ct="recent"]');
     if (f) f.textContent = countKeys(L.settings.favorites);
     if (r) r.textContent = countKeys(L.settings.recent);
-    L.settings.collections.forEach(c => { const e = $('[data-ct="c:' + c.id + '"]'); if (e) e.textContent = countKeys(c.keys); });
+    L.settings.collections.forEach(c => { const e = $('[data-ct="c:' + c.id + '"]'); if (e) e.textContent = countKeys(vfKeys(c.id)); });
   }
 
   // AE names of the folders an asset is in (only those that differ from the disk names)
@@ -620,7 +681,7 @@
       return keys.map(k => L.get(k)).filter(a => a && byType(a) && (!fp0 || fp0(a)));
     }
     if (v.kind === 'fav') base = L.settings.favorites.map(k => L.get(k)).filter(Boolean);
-    else if (v.kind === 'coll') { const c = L.settings.collections.find(x => x.id === v.id); base = c ? c.keys.map(k => L.get(k)).filter(Boolean) : []; }
+    else if (v.kind === 'coll') base = vfKeys(v.id).map(k => L.get(k)).filter(Boolean);
     else if (v.kind === 'recent') base = L.settings.recent.map(k => L.get(k)).filter(Boolean);
     else if (v.kind === 'folder') {
       const rec = subOn(v) || !!S.q;
@@ -744,7 +805,7 @@
     c.draggable = false;
     c.innerHTML = '<div class="th"><div class="ph">' + esc(phLabel(a)) + '</div><img alt="" draggable="false">' +
       '<span class="b b-type">' + esc(typeLabel(a)) + '</span><span class="b b-dur"></span>' +
-      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-trk"></span><span class="b b-ae">AE</span><span class="b b-rate"></span><span class="b b-dup"></span></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
+      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-trk"></span><span class="b b-xl"></span><span class="b b-ae">AE</span><span class="b b-rate"></span><span class="b b-dup"></span></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
       '<button class="pbtn" tabindex="-1">▶</button><div class="aprog"><i></i></div></div>' +
       '<div class="nm">' + esc(a.name) + '</div>';
     c._img = c.querySelector('img');
@@ -773,6 +834,10 @@
     const tr = a.type === 'video' ? L.tracksOf(a) : null, many = !!(tr && tr.length > 1);
     c.classList.toggle('trk', many);
     if (many) c.querySelector('.b-trk').textContent = '♪' + (L.trackOf(a) + 1) + '/' + tr.length;
+    // EXR: the render layer the preview shows (when the file has several)
+    const xls = L.isExr(a) ? L.exrLayersOf(a) : null, xl = xls && xls.length > 1 ? L.exrLayerOf(a) : null;
+    c.classList.toggle('xl', xl !== null);
+    if (xl !== null) c.querySelector('.b-xl').textContent = L.exrLayerName(xl).split('.').pop();
     c.classList.toggle('fav', L.isFav(a));
     const inf = L.info(a), lc = labelColor(inf.label);
     c.querySelector('.b-rate').textContent = inf.rating ? '★'.repeat(inf.rating) : '';
@@ -843,7 +908,7 @@
     if (v.kind === 'all') { el.innerHTML = '<b>All assets</b>'; return; }
     if (v.kind === 'fav') { el.innerHTML = '<b>Favorites</b>'; return; }
     if (v.kind === 'recent') { el.innerHTML = '<b>Recently used</b>'; return; }
-    if (v.kind === 'coll') { const c = L.settings.collections.find(x => x.id === v.id); el.innerHTML = '<b>▦ ' + esc(c ? c.name : 'Collection') + '</b>'; return; }
+    if (v.kind === 'coll') { const ch = vfChain(v.id); el.innerHTML = '<b>▦ ' + (ch.length ? ch.map(c => esc(c.name)).join(' › ') : 'Folder') + '</b> <span class="hint">– only in Library</span>'; return; }
     let h = '';
     const segs = vChain(v.rootPath, v.rel).map(x => ({ root: x.root, rel: x.rel, name: folderLabel(x.root, x.rel, diskName(x.root, x.rel)) }));
     segs.forEach((s, i) => {
@@ -866,7 +931,7 @@
       else if (S.view.kind === 'fav') h = 'No favorites yet.<br>Right-click an asset → <b>Add to favorites</b> (or press F).';
       else if (S.view.kind === 'recent') h = 'Nothing used yet.';
       else if (S.filt.size) h = 'Nothing matches the filter buttons that are on.';
-      else if (S.view.kind === 'coll') h = 'This collection is empty.<br>Right-click assets → <b>Add to collection</b>,<br>or drag them onto it on the left.';
+      else if (S.view.kind === 'coll') h = 'This folder is empty.<br>Drag clips onto it on the left,<br>or right-click clips → <b>Add to My folders</b>.';
       else if (S.view.kind === 'folder') h = 'This folder is empty.<br>Drop files from Explorer here<br><button class="btn" data-act="addFiles">Add files …</button> <button class="btn" data-act="openFolder">Open folder</button>';
       else h = 'No assets found.';
     }
@@ -1457,18 +1522,32 @@
     if (!tn) return;
     if (tn.dataset.act) { runAct(tn.dataset.act); return; }
     if (tn.dataset.v) { S.fsel = new Set(); setView({ kind: tn.dataset.v }); return; }
-    if (tn.dataset.coll) { S.fsel = new Set(); setView({ kind: 'coll', id: tn.dataset.coll }); return; }
+    if (tn.dataset.vroot) return;
+    if (tn.dataset.coll) {
+      const c = vfGet(tn.dataset.coll);
+      if (c && e.target.closest('.tw') && e.target.textContent) { c.open = !c.open; L.saveSettings(); renderTree(); return; }
+      S.fsel = new Set(); setView({ kind: 'coll', id: tn.dataset.coll }); return;
+    }
     if (tn.dataset.rel !== undefined && !tn.dataset.broken && !(e.target.closest('.tw') && e.target.textContent) && treeSelectClick(e, tn)) return;
     if (tn.dataset.broken) { openSettings('folders'); return; }
     if (e.target.closest('.tw') && e.target.textContent) { toggleExpand(tn.dataset.root, tn.dataset.rel); return; }
     setView({ kind: 'folder', rootPath: tn.dataset.root, rel: tn.dataset.rel });
   }
   function onTreeContext(e) {
+    if (e.target.closest('.tn[data-vroot]')) { e.preventDefault(); showMenu(e, [{ label: 'New folder …', act: () => newVfAsk(null) }]); return; }
     const cn = e.target.closest('.tn[data-coll]');
     if (cn) {
       e.preventDefault();
-      const c = L.settings.collections.find(x => x.id === cn.dataset.coll);
-      if (c) showMenu(e, [{ label: 'Rename collection …', act: () => renameColl(c) }, { label: 'Delete collection', hint: 'files stay', act: () => deleteColl(c) }]);
+      const c = vfGet(cn.dataset.coll);
+      if (c) showMenu(e, [
+        { head: 'Only in Library – nothing on disk' },
+        { label: 'New subfolder …', act: () => newVfAsk(c.id) },
+        { label: 'Rename …', act: () => renameColl(c) },
+        { label: 'Folder settings …', hint: 'blend / scale / color', act: () => vfSettings(c) },
+        { label: 'Move to the top', act: () => vfMove(c.id, null), dis: !c.parent },
+        { sep: true },
+        { label: 'Delete folder', hint: 'files stay', act: () => deleteColl(c) }
+      ]);
       return;
     }
     const tn = e.target.closest('.tn[data-rel]');
@@ -1534,6 +1613,15 @@
       items.push({ label: n > 1 ? 'Add ' + n + ' assets to comp' : 'Add to comp', hint: '↵', act: () => insert(list) });
       if (n > 1) items.push({ label: 'Add one after another', hint: 'Ctrl+↵', act: () => insert(list, 'insert', undefined, true) });
       if (n === 1 && /^(video|sequence|image)$/.test(a.type) && L.settings.aiEnabled !== false) items.push({ label: 'Find similar scenes', hint: '✦ AI', act: () => runAiSearch('', { like: a }, 'like ' + a.name) });
+      if (L.isExr(a) && list.every(x => L.isExr(x))) {
+        const ls = L.exrLayersOf(a) || [];
+        if (ls.length > 1) {
+          const man = L.exrChoice(a);
+          items.push({ head: 'Preview layer (only in the panel)' });
+          ls.forEach(l => items.push({ label: (man === l ? '✓ ' : '    ') + L.exrLayerName(l), sub: true, act: () => setXl(list, l) }));
+          items.push({ label: (man === undefined ? '✓ ' : '    ') + 'Automatic → ' + L.exrLayerName(L.exrLayerOf(a, true)), hint: 'folder / settings list', sub: true, act: () => setXl(list, null) });
+        }
+      }
       if (a.type === 'video' && L.hasSound(a) && list.every(x => x.type === 'video')) {
         const tr = L.tracksOf(a);
         if (!tr) items.push({ label: 'Audio track …', hint: 'for AE', act: () => trackMenu(e, [a].concat(list.filter(x => x !== a))) });
@@ -1554,10 +1642,12 @@
     items.push({ label: allFav ? 'Remove from favorites' : 'Add to favorites', hint: 'F', act: () => toggleFav(list) });
     const inf0 = L.info(a);
     items.push({ label: 'Rating', row: [1, 2, 3, 4, 5].map(i => ({ t: '★', on: inf0.rating >= i, tip: plural(i, 'star') + ' (key ' + i + ')', act: () => setRating(list, n === 1 && inf0.rating === i ? 0 : i) })).concat([{ t: '✕', tip: 'No rating (key 0)', act: () => setRating(list, 0) }]) });
-    items.push({ label: 'Label', row: LABELS.map(l => ({ cls: 'dot', color: l[2], on: inf0.label === l[0], tip: l[1], act: () => setLabel(list, n === 1 && inf0.label === l[0] ? '' : l[0]) })).concat([{ t: '✕', tip: 'No label', act: () => setLabel(list, '') }]) });
+    const ldot = l => ({ cls: 'dot', color: l[2], on: inf0.label === l[0], tip: l[1] + ' (AE label ' + l[0] + ')', act: () => setLabel(list, n === 1 && inf0.label === l[0] ? 0 : l[0]) });
+    items.push({ label: 'Label', row: LABELS.slice(0, 8).map(ldot).concat([{ t: '✕', tip: 'No label', act: () => setLabel(list, 0) }]) });
+    items.push({ label: '', row: LABELS.slice(8).map(ldot) });
     items.push({ label: 'Tags …', hint: 'T', act: () => tagsDialog(list) });
-    items.push({ label: 'Add to collection …', act: () => collMenu(e, list) });
-    if (S.view.kind === 'coll' && !S.ai) items.push({ label: 'Remove from this collection', act: () => removeFromColl(S.view.id, list) });
+    items.push({ label: 'Add to My folders …', hint: 'only in Library', act: () => collMenu(e, list) });
+    if (S.view.kind === 'coll' && !S.ai) items.push({ label: 'Remove from this folder', hint: 'file stays', act: () => removeFromColl(S.view.id, list) });
     items.push({ label: 'Show in Explorer', act: () => L.reveal(a.path), dis: n !== 1 });
     items.push({ label: 'Copy path', act: () => { copyText(list.map(x => x.path).join('\n')); toast('Path copied'); } });
     if (list.some(x => L.thumbable(x))) items.push({ label: 'Rebuild preview', act: () => { list.forEach(x => L.regenerate(x)); list.forEach(x => refreshCard(x.key)); } });
@@ -1662,6 +1752,7 @@
   function runAct(act) {
     const dir = currentDir();
     if (act === 'addLib') addLibrary();
+    else if (act === 'newVf') newVfAsk(null);
     else if (act === 'addFiles') addFiles(dir);
     else if (act === 'openFolder' && dir) L.openFolder(dir);
   }
@@ -2023,26 +2114,55 @@
     const inhB = 'inherited' + (pc.blendMode ? ' (' + lbl(Core.BLEND_MODES, pc.blendMode) + ')' : ' (Normal)');
     const inhF = 'inherited' + (pc.fit ? ' (' + lbl(Core.FIT_MODES, pc.fit) + ')' : ' (default)');
     const seqV = own.sequences === true ? 'on' : own.sequences === false ? 'off' : '';
+    const inhL = pc.label ? 'inherited (' + labelName(pc.label) + ')' : 'none';
+    // EXR render layers in this folder (and its subfolders) – how many files have which
+    const fAssets = L.assets.filter(a => a.root === root && (!rel || a.folder === rel || (a.folder || '').indexOf(rel + '/') === 0));
+    const xc = fAssets.some(a => L.isExr(a)) ? await L.exrLayerCounts(fAssets) : null;
+    const xRow = xc && xc.layers.length
+      ? '<div class="fr"><label>EXR preview layer</label><input type="text" id="fXl" spellcheck="false" placeholder="' + esc(pc.exrLayers || L.settings.exrLayers || 'C, Combined, beauty') + '" value="' + esc(own.exrLayers || '') + '"></div>' +
+        '<div class="xlc">' + xc.layers.map(x => '<button class="chip" data-xl="' + esc(L.exrLayerName(x[0])) + '"' + TIP('Click: put first in the list') + '>' + esc(L.exrLayerName(x[0])) + ' <i>×' + x[1] + '</i></button>').join('') + '</div>' +
+        '<p class="hint">Render layers in ' + plural(xc.files, 'EXR file') + ' here. The thumbnail shows the first name of the list that a file has (empty: Settings › Thumbnails). Only for the preview – After Effects gets the EXR as it is.</p>'
+      : '';
     const body =
       '<div class="fr"><label>Blend mode</label><select id="fBlend">' + opt(Core.BLEND_MODES, own.blendMode || '', inhB) + '</select></div>' +
       '<div class="fr"><label>Scale</label><select id="fFit">' + opt(Core.FIT_MODES, own.fit || '', inhF) + '</select></div>' +
-      '<div class="fr"><label>Color</label><input type="checkbox" id="fColOn"' + (own.color ? ' checked' : '') + '><input type="color" id="fCol" value="' + esc(own.color || '#c4f240') + '" style="flex:0 0 46px;padding:1px 3px;height:24px"></div>' +
+      '<div class="fr"><label>Color</label>' + labelSelect('fLbl', own.label || 0, inhL) + '</div>' +
       '<div class="fr"><label>Image sequences</label><select id="fSeq">' + opt([['on', 'always detect'], ['off', 'never (single images)']], seqV, 'automatic') + '</select></div>' +
-      '<p class="hint">Applies to this folder and all subfolders, on double-click and after drag &amp; drop. Saved as <span class="mono">' + Core.CONFIG_FILE + '</span> in the folder.</p>';
+      xRow +
+      '<p class="hint">Applies to this folder and all subfolders, on double-click and after drag &amp; drop. The color is an After Effects label: layers from here get it in AE. Saved as <span class="mono">' + Core.CONFIG_FILE + '</span> in the folder.</p>';
     const res = await openModal('Folder settings · <em>' + esc(node.name) + '</em>', body,
       [{ label: 'Cancel', value: null }, {
         label: 'Save', pri: true, value: md => {
-          const s = $('#fSeq', md).value;
+          const s = $('#fSeq', md).value, xl = $('#fXl', md);
           return Object.assign({}, own, {
             blendMode: $('#fBlend', md).value, fit: $('#fFit', md).value,
-            color: $('#fColOn', md).checked ? $('#fCol', md).value : '',
-            sequences: s === 'on' ? true : s === 'off' ? false : ''
+            label: Core.labelId($('#fLbl', md).value), color: '',
+            sequences: s === 'on' ? true : s === 'off' ? false : '',
+            exrLayers: xl ? Core.splitNames(xl.value).join(', ') : (own.exrLayers || '')
           });
         }
-      }]);
+      }], md => {
+        // a layer name clicked: first in this folder's list
+        $$('[data-xl]', md).forEach(b => b.addEventListener('click', () => {
+          const inp = $('#fXl', md), nm = b.dataset.xl;
+          const cur = Core.splitNames(inp.value || inp.placeholder).filter(x => x.toLowerCase() !== nm.toLowerCase());
+          inp.value = [nm].concat(cur).join(', ');
+        }));
+      });
     if (!res) return;
-    try { L.writeFolderConfig(dir, res); await L.scanAll(); toast('Folder settings saved'); }
-    catch (e) { toast('Saving failed: ' + e.message, true); }
+    try {
+      L.writeFolderConfig(dir, res);
+      await L.scanAll();
+      const n = L.refreshExrPreviews();
+      toast('Folder settings saved' + (n ? ' – ' + plural(n, 'EXR preview') + ' made again' : ''));
+    } catch (e) { toast('Saving failed: ' + e.message, true); }
+  }
+  const labelPalHtml = () => LABELS.map(l => '<i class="ldot" style="background:' + l[2] + '"' + TIP(l[0] + ' · ' + l[1]) + '></i>').join('');
+  // a select with the AE labels (colored dot in front)
+  function labelSelect(id, cur, none) {
+    let h = '<select id="' + id + '" class="lblsel"><option value="0">' + esc(none || 'none') + '</option>';
+    LABELS.forEach(l => { h += '<option value="' + l[0] + '"' + (Core.labelId(cur) === l[0] ? ' selected' : '') + ' style="color:' + l[2] + '">● ' + esc(l[1]) + '</option>'; });
+    return h + '</select>';
   }
 
   /* ================= Settings (tabs, every option explained on hover) ================= */
@@ -2127,6 +2247,9 @@
           '<div class="row"><button class="btn sm" id="sThumbAll"' + TIP('Creates all missing thumbnails now (also for folders set to “later”).') + '>Create all missing now</button>' +
           '<button class="btn sm" id="sCacheClean"' + TIP('Deletes thumbnails of folders that are no longer in the library.') + '>Clean up</button>' +
           '<button class="btn sm" id="sClear"' + TIP('Deletes all thumbnails, strips and preview videos and builds them again.') + '>Rebuild all</button></div>') +
+        sgroup('EXR preview layer',
+          srow('Preferred layers', '<input id="sXl" type="text" spellcheck="false" placeholder="C, Combined, beauty" value="' + esc(s.exrLayers || '') + '">',
+            'Multi-layer EXRs (Karma, Blender, Redshift …): the thumbnail and hover preview show the first of these render layers that a file has – e.g. “C, Albedo, Combined”. “Combined” also finds “ViewLayer.Combined”; “RGBA” is the plain R/G/B. None found: the plain RGBA, else the first layer. Folder settings can have their own list, right-click › Preview layer picks one per file. Only the panel\'s preview – After Effects gets the EXR as it is.') ) +
         sgroup('Audio track copies',
           '<p class="hint">Clips with another audio track picked (right-click › Audio track) come into After Effects as a copy with that track first – or as a WAV of the track. They are all kept in this one folder. You can delete them any time to free space: the panel makes them again when you add such a clip next time. After Effects projects that use them show them as missing until you add the clips again.</p>' +
           srow('Folder', '<input id="sTrkPath" type="text" placeholder="' + esc(L.defaultTrackDir()) + '" value="' + esc(s.trackPath || '') + '"><button class="btn sm" id="sTrkPick">…</button><button class="btn sm" id="sTrkOpen">Open</button>',
@@ -2163,6 +2286,8 @@
           schk('sAbove', s.aboveSelection, 'Add above the selected layer', 'New layers go directly above the selected layer instead of on top of the comp.') +
           schk('sPlay', s.atPlayhead, 'Start at the playhead', 'New layers start at the current time instead of at 0.') +
           srow('Scale', '<select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select>', 'Scales new layers to the comp. Folder settings (right-click a folder) can override this per folder.') +
+          schk('sAeLbl', s.aeLabels !== false, 'Colors become layer labels in After Effects', 'The color of a clip (right-click › Label) or of its folder (Folder settings) is the same label in After Effects: the layer – and the footage in the project panel – get it when you add the clip. Clip color first, then folder.') +
+          '<div class="srow"><label>Label colors</label><div class="sctl"><span id="sLblPal" class="lblpal">' + labelPalHtml() + '</span><button class="btn sm" id="sLblRead"' + TIP('The panel uses After Effects\' 16 label colors and names (AE › Preferences › Labels). Changed them in AE? Read them again here – they are also read every time the panel opens.') + '>Read from AE</button></div></div>' +
           srow('Audio track', '<select id="sTrkMode">' + opt([['first', 'First track (as After Effects does)'], ['number', 'Track number …'], ['name', 'Track whose name contains …']], (s.audioTrack && s.audioTrack.mode) || 'first') + '</select>' +
             ' <input id="sTrkN" type="number" min="1" max="32" style="width:52px" value="' + ((s.audioTrack && s.audioTrack.n) || 2) + '">' +
             ' <input id="sTrkText" type="text" spellcheck="false" placeholder="e.g. no music, dialogue" value="' + esc((s.audioTrack && s.audioTrack.text) || '') + '">',
@@ -2216,6 +2341,16 @@
       bindSel('#sHover', 'hoverMode', () => L.queueAll());
       bindSel('#sFit', 'fit');
       bindSel('#sTrkHow', 'audioTrackHow');
+      $('#sXl', md).addEventListener('change', e => {
+        s.exrLayers = Core.splitNames(e.target.value).join(', ');
+        e.target.value = s.exrLayers;
+        L.saveSettings();
+        const n = L.refreshExrPreviews();
+        if (n) toast(plural(n, 'EXR preview') + ' being made again');
+      });
+      // labels
+      $('#sAeLbl', md).addEventListener('change', e => { s.aeLabels = e.target.checked; L.saveSettings(); });
+      $('#sLblRead', md).addEventListener('click', async () => { if (await readAeLabels(false)) $('#sLblPal', md).innerHTML = labelPalHtml(); });
       const trk = () => {
         const mode = $('#sTrkMode', md).value;
         $('#sTrkN', md).style.display = mode === 'number' ? '' : 'none';
@@ -2788,6 +2923,7 @@
   }
   function bindTreeDrag() {
     const tree = $('#tree');
+    bindVfDrag(tree);
     tree.addEventListener('pointerdown', e => {
       if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const tn = e.target.closest('.tn[data-rel]');
@@ -2842,6 +2978,57 @@
       return t;
     }
   }
+  // My folders: drag one onto another to put it inside, onto "My folders" for the top level
+  function bindVfDrag(tree) {
+    let d = null;
+    const target = e => {
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const t = el && el.closest ? el.closest('#tree .tn[data-coll], #tree .tn[data-vroot]') : null;
+      if (!t || !d) return null;
+      if (t.dataset.vroot) return t;
+      const id = t.dataset.coll;
+      if (id === d.id || vfDesc(d.id).some(x => x.id === id)) return null;
+      return t;
+    };
+    tree.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tn = e.target.closest('.tn[data-coll]');
+      if (!tn || e.target.closest('.tw')) return;
+      d = { id: tn.dataset.coll, x: e.clientX, y: e.clientY, on: false, pid: e.pointerId };
+    });
+    document.addEventListener('pointermove', e => {
+      if (!d) return;
+      if (!d.on) {
+        if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 6) return;
+        d.on = true;
+        try { tree.setPointerCapture(d.pid); } catch (x) { /* ignore */ }
+        const g = document.createElement('div');
+        g.id = 'tghost';
+        g.innerHTML = '▦ ' + esc((vfGet(d.id) || {}).name || '') + ' <i>only in Library</i>';
+        document.body.appendChild(g);
+        d.g = g;
+      }
+      d.g.style.transform = 'translate(' + (e.clientX + 12) + 'px,' + (e.clientY + 10) + 'px)';
+      const t = target(e);
+      $$('#tree .tn.vdrop').forEach(x => { if (x !== t) x.classList.remove('vdrop'); });
+      if (t) t.classList.add('vdrop');
+      d.g.classList.toggle('no', !t);
+    });
+    const end = e => {
+      if (!d) return;
+      const cur = d, t = cur.on && e && e.type === 'pointerup' ? target(e) : null;
+      d = null;
+      if (!cur.on) return;
+      S.swallowClick = true;
+      setTimeout(() => { S.swallowClick = false; }, 50);
+      if (cur.g) cur.g.remove();
+      $$('#tree .tn.vdrop').forEach(x => x.classList.remove('vdrop'));
+      if (t) vfMove(cur.id, t.dataset.vroot ? null : t.dataset.coll);
+    };
+    document.addEventListener('pointerup', end);
+    document.addEventListener('pointercancel', end);
+  }
+
   // the AE folders of the library folders in `list` go inside the AE folder of (droot, drel)
   async function aeMoveFolders(list, droot, drel) {
     let t = JSON.parse(JSON.stringify(L.settings.importMode === 'custom' ? aeTree() : treeFromPattern(L.settings.importPattern || '', null)));
@@ -3300,18 +3487,54 @@
   }
 
   function collMenu(e, list) {
-    const items = [{ head: 'Add ' + (list.length > 1 ? list.length + ' assets ' : '') + 'to collection' }];
-    L.settings.collections.forEach(c => items.push({ label: c.name, sub: true, hint: String(countKeys(c.keys)), act: () => addToColl(c.id, list) }));
-    if (L.settings.collections.length) items.push({ sep: true });
-    items.push({ label: 'New collection …', act: async () => { const nm = await askText('New collection', 'Name', ''); if (nm && nm.trim()) addToColl(newColl(nm).id, list); } });
+    const items = [{ head: 'Add ' + (list.length > 1 ? list.length + ' assets ' : '') + 'to My folders (only in Library)' }];
+    const walk = (id, d) => vfKids(id).forEach(c => { items.push({ label: '    '.repeat(d) + c.name, sub: true, hint: String(countKeys(c.keys)), act: () => addToColl(c.id, list) }); walk(c.id, d + 1); });
+    walk(null, 0);
+    if (vfs().length) items.push({ sep: true });
+    items.push({ label: 'New folder …', act: async () => { const nm = await askText('New folder (only in Library)', 'Name', ''); if (nm && nm.trim()) addToColl(newColl(nm).id, list); } });
     showMenu(e, items);
   }
-  function newColl(name) {
+  function newColl(name, parent) {
     const c = { id: 'c' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), name: String(name).trim(), keys: [] };
+    if (parent) { c.parent = parent; const p = vfGet(parent); if (p) p.open = true; }
     L.settings.collections.push(c);
     L.saveSettings();
     renderTree();
     return c;
+  }
+  async function newVfAsk(parent) {
+    const p = parent ? vfGet(parent) : null;
+    const nm = await askText(p ? 'New folder in “' + p.name + '”' : 'New folder (only in Library)', 'Name', '');
+    if (nm && nm.trim()) { const c = newColl(nm, parent); setView({ kind: 'coll', id: c.id }); }
+  }
+  // put a folder inside another (null = top level) – not into itself or one of its subfolders
+  function vfMove(id, parent) {
+    const c = vfGet(id);
+    if (!c || (c.parent || null) === (parent || null)) return false;
+    if (parent && (parent === id || vfDesc(id).some(x => x.id === parent))) { toast('A folder can\'t go inside itself.', true); return false; }
+    if (parent) { c.parent = parent; const p = vfGet(parent); if (p) p.open = true; } else delete c.parent;
+    L.saveSettings();
+    renderTree();
+    toast('“' + c.name + '” → ' + (parent ? vfChain(parent).map(x => x.name).join(' › ') : 'top level'));
+    return true;
+  }
+  async function vfSettings(c) {
+    const g = c.cfg || {}, pc = c.parent ? vfCfg(c.parent) : {};
+    const lbl = (list, v) => { const f = list.find(o => o[0] === v); return f ? f[1] : v; };
+    const body =
+      '<div class="fr"><label>Blend mode</label><select id="vBlend">' + opt(Core.BLEND_MODES, g.blendMode || '', pc.blendMode ? 'inherited (' + lbl(Core.BLEND_MODES, pc.blendMode) + ')' : 'from the clip\'s folder') + '</select></div>' +
+      '<div class="fr"><label>Scale</label><select id="vFit">' + opt(Core.FIT_MODES, g.fit || '', pc.fit ? 'inherited (' + lbl(Core.FIT_MODES, pc.fit) + ')' : 'from the clip\'s folder') + '</select></div>' +
+      '<div class="fr"><label>Color</label>' + labelSelect('vLbl', g.label || 0, pc.label ? 'inherited (' + labelName(pc.label) + ')' : 'none') + '</div>' +
+      '<p class="hint">Used when you add clips to After Effects while this folder is open – before the settings of the clip\'s own folder. Also for its subfolders. The color is an After Effects label.</p>';
+    const res = await openModal('Folder settings · <em>' + esc(c.name) + '</em> <span class="hint">(only in Library)</span>', body,
+      [{ label: 'Cancel', value: null }, { label: 'Save', pri: true, value: md => ({ blendMode: $('#vBlend', md).value, fit: $('#vFit', md).value, label: Core.labelId($('#vLbl', md).value) }) }]);
+    if (!res) return;
+    const clean = {};
+    Object.keys(res).forEach(k => { if (res[k]) clean[k] = res[k]; });
+    if (Object.keys(clean).length) c.cfg = clean; else delete c.cfg;
+    L.saveSettings();
+    renderTree();
+    toast('Folder settings saved');
   }
   function addToColl(id, list) {
     const c = L.settings.collections.find(x => x.id === id);
@@ -3334,7 +3557,7 @@
     renderGrid(true);
   }
   async function renameColl(c) {
-    const nm = await askText('Rename collection', 'Name', c.name);
+    const nm = await askText('Rename folder', 'Name', c.name);
     if (!nm || !nm.trim()) return;
     c.name = nm.trim();
     L.saveSettings();
@@ -3342,12 +3565,14 @@
     renderCrumb();
   }
   async function deleteColl(c) {
-    const ok = await openModal('Delete collection', 'Delete the collection <b>' + esc(c.name) + '</b>?<br><span class="hint">Only the collection – the files stay where they are.</span>',
+    const sub = vfDesc(c.id);
+    const ok = await openModal('Delete folder', 'Delete the folder <b>' + esc(c.name) + '</b>' + (sub.length ? ' and its ' + plural(sub.length, 'subfolder') : '') + '?<br><span class="hint">Only in Library – the files stay where they are.</span>',
       [{ label: 'Cancel', value: false }, { label: 'Delete', pri: true, value: true }]);
     if (!ok) return;
-    L.settings.collections = L.settings.collections.filter(x => x !== c);
+    const gone = new Set([c].concat(sub));
+    L.settings.collections = L.settings.collections.filter(x => !gone.has(x));
     L.saveSettings();
-    if (S.view.kind === 'coll' && S.view.id === c.id) setView({ kind: 'all' }); else renderTree();
+    if (S.view.kind === 'coll' && !vfGet(S.view.id)) setView({ kind: 'all' }); else renderTree();
   }
 
   /* ---- filter buttons next to Video / Image …: "Unused" + own filters ---- */
@@ -3380,7 +3605,7 @@
     if (f.rmin || f.label || f.tag) {
       const inf = L.info(a);
       if (f.rmin && inf.rating < f.rmin) return false;
-      if (f.label && inf.label !== f.label) return false;
+      if (f.label && inf.label !== Core.labelId(f.label)) return false;
       if (f.tag && !inf.tags.some(t => t.toLowerCase() === f.tag.toLowerCase())) return false;
     }
     return true;
@@ -3403,7 +3628,7 @@
     if (f.audio) p.push(f.audio === 'yes' ? 'with sound' : 'no sound');
     if (f.alpha) p.push(f.alpha === 'yes' ? 'with alpha' : 'no alpha');
     if (f.rmin) p.push('★'.repeat(f.rmin) + (f.rmin < 5 ? '+' : ''));
-    if (f.label) p.push(lb(LABELS, f.label) + ' label');
+    if (f.label) p.push(labelName(f.label) + ' label');
     if (f.tag) p.push('#' + f.tag);
     return p.join(' · ');
   }
@@ -3419,7 +3644,7 @@
       '<label>Sound</label>' + sel('ffA', [['', 'any'], ['yes', 'with sound'], ['no', 'without sound']], x.audio) +
       '<label>Alpha</label>' + sel('ffX', [['', 'any'], ['yes', 'transparent (alpha)'], ['no', 'no alpha']], x.alpha) +
       '<label>Rating</label>' + sel('ffS', [['', 'any'], ['1', '★ or more'], ['2', '★★ or more'], ['3', '★★★ or more'], ['4', '★★★★ or more'], ['5', '★★★★★']], x.rmin) +
-      '<label>Label</label>' + sel('ffL', [['', 'any']].concat(LABELS.map(l => [l[0], l[1]])), x.label) +
+      '<label>Label</label>' + sel('ffL', [['', 'any']].concat(LABELS.map(l => [String(l[0]), l[1]])), x.label ? String(Core.labelId(x.label)) : '') +
       '<label>Tag</label><input id="ffG" type="text" list="ffGl" value="' + esc(x.tag || '') + '" placeholder="any"><datalist id="ffGl">' + L.allTags().map(t => '<option value="' + esc(t.name) + '">').join('') + '</datalist>' +
       '</div><p class="hint">Becomes a button next to Video, Image … Several buttons can be on at once – then everything has to match.</p>';
     const btns = [{ label: 'Cancel', value: null }, {
@@ -3429,7 +3654,7 @@
           id: x.id || 'f' + Date.now().toString(36),
           type: $('#ffT', md).value, dmin: num('#ffD0'), dmax: num('#ffD1'), res: parseInt($('#ffR', md).value, 10) || 0,
           orient: $('#ffO', md).value, audio: $('#ffA', md).value, alpha: $('#ffX', md).value,
-          rmin: parseInt($('#ffS', md).value, 10) || 0, label: $('#ffL', md).value, tag: $('#ffG', md).value.trim().replace(/^#+/, '')
+          rmin: parseInt($('#ffS', md).value, 10) || 0, label: Core.labelId($('#ffL', md).value), tag: $('#ffG', md).value.trim().replace(/^#+/, '')
         };
         Object.keys(o).forEach(k => { if (!o[k]) delete o[k]; });
         o.name = $('#ffN', md).value.trim() || filterDesc(o) || 'Filter';

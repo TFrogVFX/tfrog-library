@@ -57,13 +57,20 @@ Right-click a folder › **Folder settings**. They apply to the folder and all s
 |-------------|------------------------------------------------------------------------|
 | `blendMode` | `screen`, `add`, `multiply`, `overlay`, `soft_light`, `lighten`, …     |
 | `fit`       | `none`, `contain`, `cover`, `width`, `height`                          |
-| `color`     | e.g. `"#c4f240"` – colored dot in the folder bar                       |
+| `label`     | `1`–`16` – an After Effects label: colored dot in the folder bar, and layers from here get that label in AE (older `color` values become the closest label) |
 | `sequences` | `true` = always detect image sequences, `false` = never                |
+| `exrLayers` | e.g. `"albedo, C"` – EXR preview layers for this folder (see below)    |
 
 ### Image sequences (PNG, TIF, DPX, EXR …)
 Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 8 frames, 3 digits from 24 frames, unpadded numbers (`render.1.exr … render.240.exr`) from 8 EXR / 24 other frames. Numbered single textures like `Grunge_01.jpg` stay single. Force it per folder with `sequences`.
 
-**EXR** (also from Houdini/Karma, Nuke, Blender …) is shown converted from linear to sRGB. For a sequence only 11 frames are read (thumbnail + hover strip), so even long 4K EXR sequences are quick. Multi-layer EXRs: the RGBA/beauty layer is used.
+**EXR** (also from Houdini/Karma, Nuke, Blender …) is shown converted from linear to sRGB. For a sequence only 11 frames are read (thumbnail + hover strip), so even long 4K EXR sequences are quick. 
+
+**EXR preview layer** – multi-layer EXRs (Karma, Blender, Redshift …) show the render layer you prefer, **only in the panel** (thumbnail, hover strip, AI search); After Effects gets the EXR as it is.
+- ⚙ › *Thumbnails* › *EXR preview layer*: a list like `C, Albedo, Combined` – the first name a file has wins. `Combined` also finds `ViewLayer.Combined`; `RGBA` is the plain R/G/B. None found: the plain RGBA, else the first layer.
+- **Per folder** (Folder settings › *EXR preview layer*): its own list for the folder and its subfolders. The dialog shows **every layer name in the folder and how many files have it** – click one to put it first.
+- **Per file**: right-click › *Preview layer* lists the file's layers; *Automatic* goes back to the lists.
+- Cards of multi-layer EXRs show the layer they show (e.g. **albedo**). Changing a list makes only the previews that change again.
 
 ### Scene thumbnails of cutters (AMVerge …)
 Scene cutters like AMVerge save a picture next to every clip (`Show_0001.mp4` + `Show_0001.jpg`). Such a picture – same name as a clip in the same folder – is **used as the clip's thumbnail**: it is not listed as an asset or image sequence, and the panel makes no second thumbnail (saves disk space; thumbnails show up at once). ⚙ › *General* › *Pictures named like a clip are its thumbnail* switches it off; per folder `"pairThumbs": false` in `_library.json`.
@@ -118,12 +125,13 @@ Folders the panel creates in AE carry a small tag in their comment (`[lib:…]`)
 
 > **How drag works:** After Effects doesn't accept drags from extension panels. So the panel doesn't use the browser's drag & drop (that would show a 🚫 cursor over AE): it keeps the mouse while you hold the button, shows a small preview of the card inside the panel and a copy cursor everywhere. Let go outside the panel = add to the active comp at the playhead. Let go on a folder in the left bar = move the files there. `Esc` cancels.
 
-### Ratings, labels, tags, collections
+### Ratings, labels, tags, My folders
 
-- Right-click an asset: **Rating** (★1–5, keys `1`–`5`, `0` removes), **Label** (7 colors, shown as a dot and a line under the thumbnail), **Tags …** (`T`) and **Add to collection …**. All work on several selected assets at once.
+- Right-click an asset: **Rating** (★1–5, keys `1`–`5`, `0` removes), **Label**, **Tags …** (`T`) and **Add to My folders …**. All work on several selected assets at once.
+- **Labels are After Effects' 16 label colors** – with the colors and names set in AE › Preferences › Labels (read every time the panel opens; ⚙ › *After Effects* › *Read from AE* after changing them). A clip's label – or its folder's (Folder settings › *Color*) – becomes the **layer's label in AE** when you add it, and the footage's in the project panel (switch: ⚙ › *After Effects* › *Colors become layer labels*). Labels of older versions moved to the closest AE label.
 - **Tags** are found by the normal search; `#fire` shows only assets with a tag that starts with “fire”.
-- **Collections** appear under *Recently used* in the left bar – drag assets onto them to add, right-click to rename/delete. An asset can be in many collections; the files are not moved or copied.
-- Kept in `%APPDATA%\Library for After Effects\library-meta.json` (not in the files). Moving a file inside the panel keeps its rating, label, tags and collections.
+- **My folders** (left bar, under *Recently used*): folders that exist **only in Library** – nothing is created or moved on disk. **+ New folder**, right-click › *New subfolder …*, drag a folder onto another to put it inside (onto *My folders* for the top level), drag clips onto them. A folder shows its clips and those of its subfolders. Right-click › *Folder settings* – blend mode, scale and color used when you add clips while the folder is open (before the settings of the clip's own folder). A clip can be in many of them.
+- Kept in `%APPDATA%\Library for After Effects\` (`library-meta.json`, `settings.json`) – not in the files. Moving a file inside the panel keeps its rating, label, tags and folders.
 
 ### Filter buttons
 

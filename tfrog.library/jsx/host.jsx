@@ -226,6 +226,31 @@ function _tfAddLayer(comp, item, a, opts, target, at) {
 
 /* Audio tracks: After Effects plays only the first audio track of a file. For another track the panel hands over
    a WAV of it - it goes right under the video layer with the same timing, and the video's own sound is muted. */
+/* Labels: the panel's colors are AE's 16 label colors. Names and colors come from AE's preferences
+   (Preferences > Labels) - when that can't be read, the panel keeps AE's default colors. */
+function tfLib_labels() {
+    var out = [], i, c, n, t;
+    for (i = 1; i <= 16; i++) {
+        c = ""; n = "";
+        try { c = app.preferences.getPrefAsString("Label Preference Color Section 5", "Label Color ID 2 # " + i, PREFType.PREF_Type_MACHINE_INDEPENDENT); } catch (e) {
+            try { c = app.preferences.getPrefAsString("Label Preference Color Section 5", "Label Color ID 2 # " + i); } catch (e1) {}
+        }
+        try { n = app.preferences.getPrefAsString("Label Preference Text Section 7", "Label Text ID 2 # " + i, PREFType.PREF_Type_MACHINE_INDEPENDENT); } catch (e2) {
+            try { n = app.preferences.getPrefAsString("Label Preference Text Section 7", "Label Text ID 2 # " + i); } catch (e3) {}
+        }
+        t = String(c || "").replace(/[^0-9a-fA-F]/g, "");
+        out.push({ n: i, color: t.length >= 6 ? "#" + t.slice(t.length - 6).toLowerCase() : "", name: String(n || "").replace(/^"|"$/g, "") });
+    }
+    return _tfJSON({ ok: true, labels: out });
+}
+
+// a layer (and its footage, when it has no label yet) gets the clip's / folder's label
+function _tfLabel(L, item, n) {
+    if (!n) return;
+    try { L.label = n; } catch (e) {}
+    try { if (item && !item.label) item.label = n; } catch (e2) {}
+}
+
 // the asset with the copy of the clip whose first audio track is the picked one (one layer in AE)
 function _tfWithClip(a) {
     var b = {}, k;
@@ -275,7 +300,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.14.0";
+var TFLIB_HOST_VERSION = "1.15.0";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -310,12 +335,13 @@ function tfLib_insert(json) {
             a0 = assets[0];
             if (!a0 || a0.type === 'preset' || a0.type === 'project') throw new Error("This asset can't replace a layer.");
             if (a0.track && a0.track.clip) { a0 = _tfWithClip(a0); r.fused++; }
+            r.label = a0.label || 0;
             res0 = _tfImport(a0, opts, map);
             if (res0.reused) r.reused++; else r.imported++;
             for (i = 0; i < sel.length; i++) {
                 Lq = sel[i];
                 try {
-                    if (Lq.source) { Lq.replaceSource(res0.item, true); r.replaced++; }
+                    if (Lq.source) { Lq.replaceSource(res0.item, true); r.replaced++; _tfLabel(Lq, res0.item, a0.label); }
                 } catch (e1) { r.msgs.push(Lq.name + ": " + e1.toString()); }
             }
         } else {
@@ -346,6 +372,7 @@ function tfLib_insert(json) {
                         }
                         added.push(Ln);
                         r.added++;
+                        _tfLabel(Ln, res.item, a.label);
                         if (a.track && a.track.wav) {
                             try {
                                 La = _tfTrackUnder(comp, Ln, _tfWavItem(a.track.wav, map, _tfTargetFolder(opts, a.folder, a.segs), a.name + " \u00B7 " + a.track.label), a.track.label);
@@ -471,6 +498,14 @@ function _tfDropTracks(p) {
         sel = comp.selectedLayers;
         for (i = 0; i < p.assets.length; i++) {
             a = p.assets[i];
+            // the dropped layers get the clip's / folder's label
+            if (a.label) {
+                for (s = 0; s < sel.length; s++) {
+                    f = null;
+                    try { f = sel[s].source && sel[s].source.file; } catch (eL) {}
+                    if (f && _tfNorm(f.fsName) === _tfNorm(a.path)) _tfLabel(sel[s], sel[s].source, a.label);
+                }
+            }
             if (!a.track || !(a.track.wav || a.track.clip)) continue;
             fold = null;
             try { fold = _tfTargetFolder(p.opts || {}, a.folder, a.segs); } catch (e0) {}
@@ -1028,6 +1063,7 @@ function tfLib_sceneClips(json) {
                     }
                     try { if (it.parentFolder !== fold) it.parentFolder = fold; } catch (e2) {}
                     items.push(it);
+                    try { if (x.label && !it.label) it.label = x.label; } catch (eLb) {}
                 }
                 if (p.mode !== 'place') continue;
                 if (L) {
@@ -1048,6 +1084,7 @@ function tfLib_sceneClips(json) {
                         nl.outPoint = Math.min(b, L.outPoint);
                         nl.moveBefore(L);
                         r.placed++;
+                        _tfLabel(nl, items[j], x.label || L.label);
                         // the layer's sound was off (e.g. a picked track plays below it): the clips stay silent too
                         if (muted) { try { nl.audioEnabled = false; } catch (eA) {} }
                         else if (c.wav) {
@@ -1071,6 +1108,7 @@ function tfLib_sceneClips(json) {
                         if (prev) nl.moveAfter(prev);
                         prev = nl;
                         r.placed++;
+                        _tfLabel(nl, items[j], x.label);
                         if (x.clips[j].wav) {
                             try { wl = _tfTrackUnder(comp, nl, _tfWavItem(x.clips[j].wav, map, fold, null), x.trackLabel || "audio"); prev = wl; r.tracks++; }
                             catch (eW2) { r.msgs.push(x.clips[j].path + ": audio track - " + eW2.toString()); }

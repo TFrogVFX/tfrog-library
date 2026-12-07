@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.15.0
+- **Colors are After Effects labels:** the panel's colors are AE's 16 label colors, with the colors and names from AE › Preferences › Labels (read every time the panel opens, or ⚙ › After Effects › *Read from AE*). A clip's label – or its folder's – becomes the layer's label in AE when it's added (also the footage in the project panel, Replace, drag & drop and Scene cut). Switch: ⚙ › After Effects › *Colors become layer labels*. The 7 old colors and folder colors move to the closest AE label.
+- **My folders:** folders that exist only in Library (nothing on disk) – with subfolders, colors and their own folder settings (blend, scale, color). Drag clips onto them, drag a folder onto another to nest it. They replace the collections (which become top-level folders).
+- **EXR preview layer:** multi-layer EXRs show the render layer you prefer – a list in ⚙ › Thumbnails (e.g. “C, Albedo, Combined”, first match wins), its own list per folder (the folder settings show every layer name in the folder and how often), or one picked per file (right-click › *Preview layer*). Only the panel's preview; After Effects gets the EXR as it is.
+
 ## 1.14.0
 - **One folder for the audio track copies:** the copies (and WAVs) of clips with another audio track picked are all in one folder – ⚙ › Thumbnails › *Audio track copies* shows the space they take, opens the folder, lets you pick another place, and **Delete all** frees the space. The panel makes them again when such a clip is added next time.
 - **Folders named after the panel:** the panel's folders are now called **Library for After Effects** – the panel in `Adobe\CEP\extensions`, the settings in `%APPDATA%`, thumbnails, AI and audio track copies in `%LOCALAPPDATA%`; folder settings are `_library.json`. The old folders move by themselves on the first start (settings, favorites, ratings, thumbnails and the AI stay); the panel copies itself into its new folder and asks for one restart of After Effects. Who made it is in ⚙ › **About**.

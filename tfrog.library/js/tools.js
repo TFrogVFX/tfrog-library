@@ -657,7 +657,10 @@
                 }
               }
               progEv(it, { phase: 'ae', pct: 30 });
-              const r = await A.jsx('tfLib_sceneClips', { mode: c.ae, items: [{ src: it.src.ae && it.src.ae.comp ? it.src.ae : null, name, bin: Core.path.basename(dir), segs: A.segsForDir ? A.segsForDir(dir) : null, fps: d.fps, clips: res.clips, trackLabel }] });
+              // the clips get the source's color as their AE label (clip label, else its folder's)
+              const srcA = L.assetForFile(it.src.path);
+              const label = L.settings.aeLabels !== false && srcA ? (L.info(srcA).label || Core.labelId(srcA.cfg && srcA.cfg.label)) : 0;
+              const r = await A.jsx('tfLib_sceneClips', { mode: c.ae, items: [{ src: it.src.ae && it.src.ae.comp ? it.src.ae : null, name, bin: Core.path.basename(dir), segs: A.segsForDir ? A.segsForDir(dir) : null, fps: d.fps, clips: res.clips, trackLabel, label }] });
               if (!r || !r.ok) throw new Error('After Effects: ' + ((r && r.error) || 'no answer'));
               if (r.msgs && r.msgs.length) A.toast(r.msgs.join(' | '), true);
               it.doneMsg += c.ae === 'place' ? ' · in the comp' : ' · imported';

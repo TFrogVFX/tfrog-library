@@ -98,6 +98,8 @@
     atPlayhead: true,
     audioTrack: { mode: 'first', n: 2, text: '' }, // which audio track of a video goes to AE (AE plays only the first)
     audioTrackHow: 'clip',   // clip: a copy of the clip with that track first (one layer) · wav: a WAV of it under the clip
+    aeLabels: true,          // colors (labels) of clips / folders become the layer's label color in AE
+    exrLayers: 'C, Combined, beauty', // EXR: preferred render layers for the panel's preview (first match wins)
     fit: 'none',
     dropCleanup: true,
     audioHover: false,
@@ -383,6 +385,134 @@
   // default folder of the copies / WAVs of picked audio tracks (Settings › Thumbnails › Audio track copies)
   function defaultTrackDir() { return path.join(localBase(), 'Audio track copies'); }
 
+  /* --- Colors: After Effects' 16 labels. The panel's colors ARE these labels (number 1–16), so a color in the panel
+     is the same label in AE. These are AE's default colors/names; the panel reads the user's own ones from AE. --- */
+  const AE_LABELS = [[1, 'Red', '#b53838'], [2, 'Yellow', '#e4d84c'], [3, 'Aqua', '#a9cbc7'], [4, 'Pink', '#e5bcc9'],
+    [5, 'Lavender', '#a9a9ca'], [6, 'Peach', '#e7c19e'], [7, 'Sea Foam', '#b3c7b3'], [8, 'Blue', '#677de0'],
+    [9, 'Green', '#4aa44c'], [10, 'Purple', '#8e2c9a'], [11, 'Orange', '#e8920d'], [12, 'Brown', '#7f452a'],
+    [13, 'Fuchsia', '#f46dd6'], [14, 'Cyan', '#3da2a5'], [15, 'Sandstone', '#a89677'], [16, 'Dark Green', '#1e401e']];
+  // the 7 colors of versions before 1.15 -> the closest AE label
+  const OLD_LABELS = { red: 1, orange: 11, yellow: 2, green: 9, blue: 8, purple: 10, gray: 15 };
+  function labelId(v) {
+    if (v === undefined || v === null || v === '' || v === 0) return 0;
+    const n = Number(v);
+    if (Number.isInteger(n) && n >= 1 && n <= 16) return n;
+    return OLD_LABELS[String(v).toLowerCase()] || 0;
+  }
+  function hexRgb(h) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(h || '').trim());
+    if (!m) return null;
+    const v = parseInt(m[1], 16);
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  }
+  // a free color (folder colors before 1.15) -> the AE label that looks most like it
+  function nearestLabel(hex, pal) {
+    const c = hexRgb(hex);
+    if (!c) return 0;
+    let best = 0, bd = Infinity;
+    (pal || AE_LABELS).forEach(l => {
+      const q = hexRgb(l[2]);
+      if (!q) return;
+      const d = 2 * (c[0] - q[0]) ** 2 + 4 * (c[1] - q[1]) ** 2 + 3 * (c[2] - q[2]) ** 2;
+      if (d < bd) { bd = d; best = l[0]; }
+    });
+    return best;
+  }
+  // folder settings as read from disk: the old free "color" becomes a label
+  function normCfg(o) {
+    if (!o || typeof o !== 'object') return o;
+    if (o.label === undefined && o.color) o.label = nearestLabel(o.color);
+    if (o.label !== undefined) o.label = labelId(o.label);
+    return o;
+  }
+
+  /* --- EXR render layers. The header lists the channels (C.R, C.G, diffuse.R …); a layer is a group of channels
+     with colors – "" is the plain R/G/B. Only the panel's preview uses another layer; After Effects gets the file as is. --- */
+  function exrLayersOfFile(file) {
+    let fd;
+    try { fd = fs.openSync(file, 'r'); } catch (e) { return null; }
+    try {
+      const MAX = 4 << 20;
+      let buf = Buffer.alloc(65536);
+      let n = fs.readSync(fd, buf, 0, buf.length, 0);
+      const need = len => {
+        while (len > n && buf.length < MAX) {
+          const nb = Buffer.alloc(Math.min(MAX, buf.length * 4));
+          buf.copy(nb, 0, 0, n);
+          const got = fs.readSync(fd, nb, n, nb.length - n, n);
+          buf = nb;
+          if (!got) break;
+          n += got;
+        }
+        return len <= n;
+      };
+      if (n < 8 || buf.readUInt32LE(0) !== 20000630) return null;
+      if (buf.readUInt32LE(4) & 0x1000) return null;          // multi-part EXR: ffmpeg can't read those
+      let p = 8;
+      const cstr = () => {
+        let e = p;
+        for (;;) { if (!need(e + 1)) return null; if (buf[e] === 0) break; e++; }
+        const v = buf.toString('latin1', p, e);
+        p = e + 1;
+        return v;
+      };
+      for (let guard = 0; guard < 500; guard++) {
+        const name = cstr();
+        if (name === null) return null;
+        if (name === '') return [];                             // end of the header, no channel list
+        const type = cstr();
+        if (type === null || !need(p + 4)) return null;
+        const size = buf.readInt32LE(p);
+        p += 4;
+        if (size < 0 || !need(p + size)) return null;
+        if (name === 'channels' && type === 'chlist') {
+          const chans = [];
+          let q = p;
+          const end = p + size;
+          while (q < end && buf[q] !== 0) {
+            let e = q;
+            while (e < end && buf[e] !== 0) e++;
+            chans.push(buf.toString('latin1', q, e));
+            q = e + 1 + 16;                                     // pixel type, pLinear, reserved, x/y sampling
+          }
+          return exrGroup(chans);
+        }
+        p += size;
+      }
+      return null;
+    } catch (e) { return null; } finally { try { fs.closeSync(fd); } catch (e) { /* ignore */ } }
+  }
+  function exrGroup(chans) {
+    const m = new Map();
+    for (const c of chans) {
+      const i = c.lastIndexOf('.');
+      const layer = i >= 0 ? c.slice(0, i) : '', ch = (i >= 0 ? c.slice(i + 1) : c).toUpperCase();
+      if (!m.has(layer)) m.set(layer, new Set());
+      m.get(layer).add(ch);
+    }
+    const out = [];
+    m.forEach((set, layer) => { if ((set.has('R') && set.has('G') && set.has('B')) || set.has('Y')) out.push(layer); });
+    return out;
+  }
+  const exrLayerName = l => l === '' ? 'RGBA' : l;
+  // the first wanted name the file has – the full name or its last part ("Combined" finds "ViewLayer.Combined");
+  // "RGBA" / "default" = the plain R/G/B. Nothing wanted found: null
+  function matchExrLayer(layers, wanted) {
+    if (!layers || !layers.length) return null;
+    const low = layers.map(l => ({ l, full: l.toLowerCase(), last: l.slice(l.lastIndexOf('.') + 1).toLowerCase() }));
+    for (const w0 of wanted || []) {
+      let w = String(w0 || '').trim().toLowerCase();
+      if (!w) continue;
+      if (w === 'rgba' || w === 'rgb' || w === 'default') w = '';
+      const hit = low.find(x => x.full === w) || (w ? low.find(x => x.last === w) : null);
+      if (hit) return hit.l;
+    }
+    return null;
+  }
+  const splitNames = v => (Array.isArray(v) ? v : String(v || '').split(/[,;|]/)).map(x => String(x).trim()).filter(Boolean);
+  // what versions before 1.15 showed (so their thumbnails aren't made again for nothing)
+  const exrOldPick = layers => !layers || !layers.length ? null : layers.indexOf('') >= 0 ? '' : matchExrLayer(layers, ['C', 'rgba', 'beauty', 'Beauty']);
+
   const scaleF = n => `scale='min(${n},iw)':'min(${n},ih)':force_original_aspect_ratio=decrease`;
   // what the ffmpeg build can do (filled by Library.detectFfmpeg)
   const CAPS = { trc: true, zscale: false, hwaccels: [], opus: true, vorbis: true };
@@ -463,9 +593,10 @@
         // only the frames we need – a 4K EXR sequence isn't decoded completely
         const fr = seqFrames(a, STRIP_N);
         nS = fr.length;
-        fr.forEach(f => { inp = inp.concat(trc(ext), ['-i', f]); });
+        const lay = ext === 'exr' && o.layer ? ['-layer', o.layer] : [];
+        fr.forEach(f => { inp = inp.concat(trc(ext), lay, ['-i', f]); });
         fc = stack(fr.length, 0);
-        if (wantT) { inp = inp.concat(trc(ext), ['-i', a.seq.mid]); fc += '[' + fr.length + ':v]' + vfT + '[t]'; }
+        if (wantT) { inp = inp.concat(trc(ext), lay, ['-i', a.seq.mid]); fc += '[' + fr.length + ':v]' + vfT + '[t]'; }
       } else if (dur > 60) {
         // long clips: jump to 10 points instead of reading the whole file
         for (let i = 0; i < STRIP_N; i++) inp = inp.concat(hw, ['-noaccurate_seek', '-ss', (dur * (i + 0.5) / STRIP_N).toFixed(3), '-i', a.path]);
@@ -505,7 +636,10 @@
         inp = [t > 0 ? ['-ss', t.toFixed(3), '-i', a.path] : ['-i', a.path], ['-i', a.path]];
       } else {
         const src = a.type === 'sequence' ? a.seq.mid : a.path;
-        inp = [trc(ext).concat(['-i', src])];
+        inp = [];
+        // EXR: the picked render layer first (Settings › Thumbnails › EXR preview layer)
+        if (ext === 'exr' && o.layer) inp.push(trc(ext).concat(['-layer', o.layer, '-i', src]));
+        inp.push(trc(ext).concat(['-i', src]));
         // multi-layer EXRs (Karma/Mantra/Redshift AOVs): try the usual beauty layer names
         if (ext === 'exr') ['C', 'rgba', 'beauty', 'Beauty'].forEach(l => inp.push(trc(ext).concat(['-layer', l, '-i', src])));
       }
@@ -566,7 +700,7 @@
   }
 
 
-  async function genPreview(ff, vp9, a, meta, dir, ck, prio) {
+  async function genPreview(ff, vp9, a, meta, dir, ck, prio, layer) {
     await fsp.mkdir(path.join(dir, 'previews'), { recursive: true });
     const rel = 'previews/' + ck + (vp9 ? '.webm' : '.mp4');
     const out = path.join(dir, rel);
@@ -575,7 +709,7 @@
     if (a.type === 'sequence') {
       ext = a.seq.ext;
       dur = a.seq.count / 24;
-      inp = ['-f', 'image2', '-framerate', '24', '-start_number', String(a.seq.start)].concat(trc(ext), ['-i', a.seq.pattern]);
+      inp = ['-f', 'image2', '-framerate', '24', '-start_number', String(a.seq.start)].concat(trc(ext), ext === 'exr' && layer ? ['-layer', layer] : [], ['-i', a.seq.pattern]);
     } else {
       dur = meta.dur || 0;
       inp = (dur > 120 ? ['-t', '120'] : []).concat(['-i', a.path]);
@@ -671,8 +805,8 @@
         }
         if (isDir) dirs.push(n); else if (isFile) files.push(n);
       }
-      node.own = files.indexOf(CONFIG_FILE) >= 0 ? readJson(path.join(node.path, CONFIG_FILE), null)
-        : files.indexOf(OLD_CONFIG_FILE) >= 0 ? readJson(path.join(node.path, OLD_CONFIG_FILE), null) : null;
+      node.own = normCfg(files.indexOf(CONFIG_FILE) >= 0 ? readJson(path.join(node.path, CONFIG_FILE), null)
+        : files.indexOf(OLD_CONFIG_FILE) >= 0 ? readJson(path.join(node.path, OLD_CONFIG_FILE), null) : null);
       node.cfg = Object.assign({}, node.parentCfg || {}, node.own || {});
       delete node.parentCfg;
 
@@ -1585,6 +1719,87 @@
       return 0;
     }
     trackOf(a) { return a.type === 'video' ? this.pickTrack(this.tracksOf(a), a.key) : 0; }
+
+    /* --- EXR preview layer: which render layer the thumbnail, hover strip and AI index show (only in the panel).
+       Order: picked by hand (right-click › Preview layer) › the folder's list › Settings › Thumbnails list ›
+       the plain RGBA › the first layer of the file. --- */
+    isExr(a) { return (a.type === 'image' && a.ext === 'exr') || (a.type === 'sequence' && a.seq && a.seq.ext === 'exr'); }
+    exrLayersOf(a) {
+      if (!this.isExr(a)) return null;
+      this._xlc = this._xlc || new Map();
+      const k = a.key + '|' + a.ck;
+      if (this._xlc.has(k)) return this._xlc.get(k);
+      const m = this.meta(a);
+      let l = m && Array.isArray(m.exrLayers) ? m.exrLayers : null;
+      if (!l) {
+        l = exrLayersOfFile(a.type === 'sequence' ? a.seq.mid : a.path);
+        if (l && m && this.caches.has(a.root)) { const c = this.cacheFor(a.root), cur = c.get(a); if (cur && cur.meta) c.patch(a, { meta: Object.assign({}, cur.meta, { exrLayers: l }) }); }
+      }
+      this._xlc.set(k, l);
+      return l;
+    }
+    exrChoice(a) { const x = this._metaStore().items[a.key]; return x && typeof x.xl === 'string' ? x.xl : undefined; }
+    exrLayerOf(a, auto) {
+      const layers = this.exrLayersOf(a);
+      if (!layers || !layers.length) return null;
+      const man = auto ? undefined : this.exrChoice(a);
+      if (man !== undefined && layers.indexOf(man) >= 0) return man;
+      const hit = matchExrLayer(layers, splitNames(a.cfg && a.cfg.exrLayers)) ??
+        matchExrLayer(layers, splitNames(this.settings.exrLayers));
+      if (hit !== null && hit !== undefined) return hit;
+      return layers.indexOf('') >= 0 ? '' : layers[0];
+    }
+    exrLayerName(l) { return exrLayerName(l); }
+    // the layer the current thumbnail shows (thumbnails from before 1.15: what the old code picked)
+    exrShown(a) {
+      const e = this.entry(a);
+      if (!e || !e.thumb) return undefined;
+      return typeof e.xl === 'string' ? e.xl : exrOldPick(this.exrLayersOf(a));
+    }
+    setExrChoice(list, layer) {
+      const items = this._metaStore().items;
+      for (const a of list) {
+        const x = items[a.key] || (items[a.key] = {});
+        if (layer === null || layer === undefined) delete x.xl; else x.xl = layer;
+        if (!Object.keys(x).length) delete items[a.key];
+      }
+      this.flushMeta();
+      return this.refreshExrPreviews(list);
+    }
+    // thumbnails whose layer no longer is the one to show are made again (after a change of choice / list)
+    refreshExrPreviews(list) {
+      let n = 0;
+      for (const a of list || this.assets) {
+        if (!this.isExr(a)) continue;
+        const shown = this.exrShown(a);
+        if (shown === undefined) continue;                      // no thumbnail yet – it is made with the right layer
+        const want = this.exrLayerOf(a);
+        if ((want || '') !== (shown || '')) { this.regenerate(a); n++; }
+      }
+      return n;
+    }
+    // every layer name in a folder (with its subfolders) and how many EXR files have it – for its folder settings
+    async exrLayerCounts(assets) {
+      const count = new Map();
+      let files = 0;
+      for (const a of assets) {
+        if (!this.isExr(a)) continue;
+        const l = this.exrLayersOf(a);
+        if (!l) continue;
+        files++;
+        l.forEach(x => count.set(x, (count.get(x) || 0) + 1));
+        if (files % 50 === 0) await new Promise(r => setTimeout(r, 0));
+      }
+      return { files, layers: Array.from(count.entries()).sort((x, y) => y[1] - x[1] || ncmp(exrLayerName(x[0]), exrLayerName(y[0]))) };
+    }
+
+    /* --- Colors = After Effects' labels (1–16). The names and colors come from AE (Settings › After Effects). --- */
+    setLabelPalette(list) {
+      const ok = Array.isArray(list) && list.length === 16 && list.every(l => Array.isArray(l) && hexRgb(l[2]));
+      this.labels = ok ? list : AE_LABELS.slice();
+      this.emit('labels', this.labels);
+    }
+    labelOf(n) { n = labelId(n); return n ? (this.labels || AE_LABELS)[n - 1] : null; }
     // the tracks of any video file (in the library or not) and the one to use in After Effects
     async fileTracks(file) {
       const a = this.get(normKey(file));
@@ -1962,6 +2177,8 @@
           need = this._needs(a, meta);
           if (need.thumb || need.strip) {
             const o = { prio, hw: !this._hwOff && wantHw(this.settings.gpuDecode, a, meta), thumb: need.thumb, strip: need.strip };
+            // the asset as it is now (its folder settings may have changed while it waited in the queue)
+            if (this.isExr(a)) { o.layer = this.exrLayerOf(this.get(a.key) || a); f.xl = o.layer || ''; }
             let r;
             try { r = await genThumb(this.ff.path, a, meta, c.dir, a.ck, size, this.stripWidth(), o); }
             catch (e) {
@@ -1984,6 +2201,8 @@
       if (!this.caches.has(a.root)) return; // folder was removed meanwhile
       c.patch(a, f);
       this.emit('thumb', a);
+      // the wanted EXR layer changed while this one was being made: once more
+      if (f.xl !== undefined && f.thumb) { const now = this.get(a.key); if (now && (this.exrLayerOf(now) || '') !== f.xl) this.regenerate(now); }
     }
     async _runPreview(a, slow) {
       if (!this.ff) return;
@@ -1994,7 +2213,7 @@
       const prio = slow ? PRIO_SLOW : PRIO_FAST;
       try {
         const meta = cur.meta || (f.meta = await probe(this.ff.path, a, prio));
-        f.preview = await genPreview(this.ff.path, this.vp9, a, meta, c.dir, a.ck, prio);
+        f.preview = await genPreview(this.ff.path, this.vp9, a, meta, c.dir, a.ck, prio, this.isExr(a) ? this.exrLayerOf(a) : null);
         f.pv = Date.now();
       } catch (err) {
         f.preview = null;
@@ -2076,12 +2295,19 @@
       if (!this._ms) {
         const j = readJson(path.join(this.dir, 'library-meta.json'), null);
         this._ms = j && typeof j === 'object' && j.items ? j : { v: 1, items: {} };
+        // 1.15: colors are AE's labels (numbers) – the 7 old colors move to the closest label once
+        let changed = false;
+        Object.keys(this._ms.items).forEach(k => {
+          const x = this._ms.items[k];
+          if (x && x.c !== undefined && typeof x.c !== 'number') { const n = labelId(x.c); if (n) x.c = n; else delete x.c; changed = true; if (!Object.keys(x).length) delete this._ms.items[k]; }
+        });
+        if (changed) { clearTimeout(this._mT); this._mT = setTimeout(() => this.flushMeta(), 400); }
       }
       return this._ms;
     }
     info(a) {
       const x = this._metaStore().items[a.key];
-      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: (x && x.c) || '' };
+      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: labelId(x && x.c) };
     }
     // patch: { rating } | { label } | { addTags: [...] } | { removeTags: [...] }
     setInfo(list, patch) {
@@ -2089,7 +2315,7 @@
       for (const a of list) {
         const x = Object.assign({}, items[a.key] || {});
         if (patch.rating !== undefined) { if (patch.rating) x.r = patch.rating; else delete x.r; }
-        if (patch.label !== undefined) { if (patch.label) x.c = patch.label; else delete x.c; }
+        if (patch.label !== undefined) { const n = labelId(patch.label); if (n) x.c = n; else delete x.c; }
         if (patch.addTags || patch.removeTags) {
           const rm = (patch.removeTags || []).map(g => String(g).trim().toLowerCase());
           const t = (x.t || []).filter(g => rm.indexOf(g.toLowerCase()) < 0);
@@ -2283,11 +2509,12 @@
 
     readFolderConfig(dir) {
       const p = path.join(dir, CONFIG_FILE);
-      return readJson(exists(p) ? p : path.join(dir, OLD_CONFIG_FILE), {}) || {};
+      return normCfg(readJson(exists(p) ? p : path.join(dir, OLD_CONFIG_FILE), {}) || {});
     }
     writeFolderConfig(dir, cfg) {
       const clean = {};
-      Object.keys(cfg).forEach(k => { const v = cfg[k]; if (v !== '' && v !== null && v !== undefined) clean[k] = v; });
+      Object.keys(cfg).forEach(k => { const v = cfg[k]; if (v !== '' && v !== null && v !== undefined && !(k === 'label' && !v)) clean[k] = v; });
+      delete clean.color;                                       // the label replaces the free color of older versions
       const p = path.join(dir, CONFIG_FILE);
       try { fs.unlinkSync(path.join(dir, OLD_CONFIG_FILE)); } catch (e) { /* none (any more) */ }
       if (!Object.keys(clean).length) { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } return; }
@@ -3475,6 +3702,7 @@
 
   return {
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
+    AE_LABELS, labelId, nearestLabel, exrLayersOfFile, matchExrLayer, splitNames,
     Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
   };
 });

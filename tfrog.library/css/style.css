@@ -137,6 +137,16 @@ body.noside #side, body.noside #resizer { display: none; }
 .card.alpha .b-alpha { display: block; }
 .b-trk { display: none; color: var(--acc); }
 .card.trk .b-trk { display: block; }
+.b-xl { display: none; max-width: 70px; overflow: hidden; text-overflow: ellipsis; }
+.card.xl .b-xl { display: block; }
+.lblpal { display: inline-flex; flex-wrap: wrap; gap: 3px; max-width: 220px; vertical-align: middle; margin-right: 6px; }
+.lblpal .ldot { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+.xlc { display: flex; flex-wrap: wrap; gap: 4px; margin: -2px 0 6px 0; }
+.xlc .chip { font-size: 11px; padding: 2px 7px; border-radius: 10px; border: 1px solid var(--line, #444); background: transparent; color: inherit; cursor: pointer; }
+.xlc .chip i { opacity: .6; font-style: normal; }
+.tn.vf .ic { opacity: .85; }
+.tn.vhead { cursor: default; opacity: .75; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.tn.vdrop { outline: 1px dashed var(--acc); outline-offset: -1px; }
 .b-ae { display: none; color: #7ee787; }
 .card.inproj .b-ae { display: block; }
 .b-rate { color: #f5c542; letter-spacing: -1px; }
