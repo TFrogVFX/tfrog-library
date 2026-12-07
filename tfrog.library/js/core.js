@@ -1014,6 +1014,60 @@
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
   };
 
+  /* ---------- File dialogs: the modern Windows one (Explorer style) ----------
+     CEP's own file dialog is the old Windows-95 style one (and ExtendScript's too) – Windows Forms' dialog,
+     run by PowerShell, is the real Explorer dialog. o: { title, multi, save, dir, name, filter: [[label, 'mp4;mov'], …], ext }
+     -> [paths] ([] = cancelled), or null when it can't run (the caller falls back to CEP's dialog). */
+  const psQ = v => "'" + String(v == null ? '' : v).replace(/'/g, "''") + "'";
+  let dlgBusy = false;
+  function winFileDialog(o) {
+    o = o || {};
+    if (!IS_WIN) return Promise.resolve(null);
+    if (dlgBusy) return Promise.resolve([]);
+    const filter = (o.filter || []).map(f => f[0] + '|' + String(f[1]).split(';').map(e => e === '*' ? '*.*' : /^[\w-]+\.\w+$/.test(e) ? e : '*.' + e).join(';'))
+      .concat(o.noAll ? [] : ['All files|*.*']).join('|');
+    const script = [
+      '$ErrorActionPreference = "Stop"',
+      '[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false',
+      'Add-Type -AssemblyName System.Windows.Forms',
+      'Add-Type -AssemblyName System.Drawing',
+      '[Windows.Forms.Application]::EnableVisualStyles()',
+      // an invisible, always-on-top owner in the middle of the screen with the mouse: the dialog opens there, in front of After Effects
+      '$sc = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea',
+      '$ow = New-Object Windows.Forms.Form',
+      '$ow.TopMost = $true; $ow.ShowInTaskbar = $false; $ow.FormBorderStyle = "None"; $ow.StartPosition = "Manual"; $ow.Opacity = 0',
+      '$ow.Bounds = New-Object Drawing.Rectangle -ArgumentList @([int]($sc.X + $sc.Width / 2), [int]($sc.Y + $sc.Height / 2), 1, 1)',
+      '$ow.Show(); $ow.Activate()',
+      '$d = New-Object Windows.Forms.' + (o.save ? 'SaveFileDialog' : 'OpenFileDialog'),
+      '$d.AutoUpgradeEnabled = $true',
+      '$d.Title = ' + psQ(o.title || (o.save ? 'Save as' : 'Open')),
+      filter ? '$d.Filter = ' + psQ(filter) : '',
+      o.dir ? 'if (Test-Path -LiteralPath ' + psQ(o.dir) + ') { $d.InitialDirectory = ' + psQ(o.dir) + ' }' : '',
+      o.name ? '$d.FileName = ' + psQ(o.name) : '',
+      o.save ? '$d.OverwritePrompt = $false; $d.AddExtension = $true' + (o.ext ? '; $d.DefaultExt = ' + psQ(o.ext) : '') : '$d.Multiselect = ' + (o.multi ? '$true' : '$false'),
+      '$r = $d.ShowDialog($ow)',
+      '$ow.Close()',
+      'if ($r -eq [Windows.Forms.DialogResult]::OK) { foreach ($n in $d.FileNames) { [Console]::Out.WriteLine($n) } }',
+      '[Console]::Out.WriteLine("::done")'
+    ].filter(Boolean).join('\n');
+    const enc = Buffer.from(script, 'utf16le').toString('base64');
+    const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    dlgBusy = true;
+    return new Promise(resolve => {
+      let out = '', p;
+      const done = v => { dlgBusy = false; resolve(v); };
+      try { p = cp.spawn(exists(ps) ? ps : 'powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], { windowsHide: true }); }
+      catch (e) { done(null); return; }
+      p.stdout.on('data', d => { out += d.toString('utf8'); });
+      p.on('error', () => done(null));
+      p.on('close', () => {
+        const lines = out.replace(/^\uFEFF/, '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+        if (lines.indexOf('::done') < 0) { done(null); return; }   // PowerShell didn't run it: CEP's dialog instead
+        done(lines.filter(x => x !== '::done'));
+      });
+    });
+  }
+
   /* ---------- Scene packs ---------- */
   const PACK_EXT = '.scenepack';
   const PACK_FORMAT = 'library-scenepack';
@@ -3791,6 +3845,7 @@
     }
     removeFile(p) { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } }
     fileExists(p) { return !!p && exists(p); }
+    fileDialog(o) { return winFileDialog(o); }
     _aiTouch() {
       clearTimeout(this._aiIdle);
       const min = parseInt(this.settings.aiIdleMinutes, 10);

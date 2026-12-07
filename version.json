@@ -1,6 +1,6 @@
 {
-  "version": "1.16.1",
-  "notes": "Slow motion: the preview shows the whole clip again (it was cut in two).",
+  "version": "1.16.2",
+  "notes": "File dialogs are the modern Windows Explorer dialog now (Choose files, Add files, scene packs, ffmpeg/python) – with file type filters and the last folder.",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "137fef5d7fb77f99b1be94db6274e054335f1cae6500e61e5cd829d7ab2288ce",
+      "sha256": "b85caa6ce931969109727f8c235c3e4419919cd9897bce3b9129540936983d94",
       "size": 1851
     },
     {
@@ -59,8 +59,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "8b96fe90c96641b83e6efbd07a91b7008a2de228e2693dbd835d876facfc99c7",
-      "size": 234005
+      "sha256": "1cfc995cbfbb54d6998f067fe646991f46a17d756f4a3acbeae3d8487a375efb",
+      "size": 235388
     },
     {
       "path": "js/cep.js",
@@ -69,8 +69,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "37985c31b79df9bf948c3d858714fa8fa679509d314250b2eb583e61f5a94bf0",
-      "size": 230725
+      "sha256": "221a5b089d828287bd6f7bfa70448474f998c7db0a43632a42c26aa2127abeec",
+      "size": 234350
     },
     {
       "path": "js/tools.js",
@@ -79,7 +79,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "11236f9bd6d9ac8348a5d0b3265fe5082b43bcde3dd5e964ea6a3f15cef13fa3",
+      "sha256": "e591b5a6ba6633ac35e0762ba74e4af2397868c400c8bbbca7e240406231cab3",
       "size": 57565
     }
   ]

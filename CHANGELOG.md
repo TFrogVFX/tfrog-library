@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.16.2
+- **Modern Windows file dialog:** *Choose files …* (Tools, Sound in space), *Add files …*, *Import scene pack …*, saving a scene pack and picking ffmpeg/python now open the real Explorer dialog (address bar, navigation pane, search) instead of the old Windows-95 style one – with a filter for the right file types and the last folder you used. Folder pickers stay as they are.
+
 ## 1.16.1
 - **Slow motion preview fixed:** the clip showed cut in two (the video squeezed next to its own thumbnail). Now one picture fills the preview – the whole frame, with black bars where needed.
 

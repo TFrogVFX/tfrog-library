@@ -1786,10 +1786,10 @@
       }], md => {
         md.querySelector('.dlg').classList.add('wide');
         if (!vids) { const r = $('input[value=small]', md); if (r) r.disabled = true; }
-        $('#pkPick', md).addEventListener('click', () => {
+        $('#pkPick', md).addEventListener('click', async () => {
           const cur = $('#pkFile', md).value.trim();
-          const p = CEP.saveDialog('Save the scene pack as', Core.path.dirname(cur), ['scenepack'], Core.path.basename(cur));
-          if (p) $('#pkFile', md).value = /\.scenepack$/i.test(p) ? p : p + Core.PACK_EXT;
+          const p = await saveFileAs('Save the scene pack as', cur, [['Scene pack', 'scenepack']], 'scenepack');
+          if (p) { $('#pkFile', md).value = /\.scenepack$/i.test(p) ? p : p + Core.PACK_EXT; $('#pkFile', md).dispatchEvent(new Event('input')); }
         });
         // the file name follows the pack's name until it was changed by hand
         let touched = false;
@@ -1830,9 +1830,8 @@
       else toast('Scene pack: ' + e.message, true);
     }
   }
-  function pickPackFile(dir) {
-    const r = CEP.openDialog(false, false, 'Import a scene pack', '', ['scenepack']);
-    if (r === null) { askText('Import a scene pack', 'Path').then(p => { if (p) importPackFile(p, dir); }); return; }
+  async function pickPackFile(dir) {
+    const r = await openFiles('Import a scene pack', { multi: false, filter: [['Scene packs', 'scenepack']] });
     if (r[0]) importPackFile(r[0], dir);
   }
   async function importPackFile(file, preferDir) {
@@ -2092,11 +2091,27 @@
     if (r === null) return askText(title, 'Path');
     return Promise.resolve(r[0] || null);
   }
-  function pickFiles(title) {
-    const r = CEP.openDialog(true, false, title);
-    if (r === null) return askText(title, 'Path').then(p => p ? [p] : []);
-    return Promise.resolve(r);
+  /* Files: the modern Windows dialog (Explorer style – CEP's own one is the old Windows-95 style), else CEP's.
+     o: { multi, filter: [[label, 'mp4;mov']], dir } -> [paths] */
+  async function openFiles(title, o) {
+    o = o || {};
+    const r = await L.fileDialog({ title, multi: o.multi !== false, filter: o.filter, dir: o.dir || L.settings.lastFileDir || '' });
+    if (r) {
+      if (r[0]) { L.settings.lastFileDir = Core.path.dirname(r[0]); L.saveSettings(); }
+      return r;
+    }
+    const c = CEP.openDialog(o.multi !== false, false, title, '', (o.filter || []).reduce((t, f) => t.concat(String(f[1]).split(';')), []));
+    if (c === null) { const p = await askText(title, 'Path'); return p ? [p] : []; }
+    return c;
   }
+  // "Save as": the modern Windows dialog, else CEP's – the path or ''
+  async function saveFileAs(title, file, filter, ext) {
+    const r = await L.fileDialog({ title, save: true, dir: Core.path.dirname(file), name: Core.path.basename(file), filter, ext, noAll: true });
+    if (r) return r[0] || '';
+    return CEP.saveDialog(title, Core.path.dirname(file), [ext], Core.path.basename(file)) || '';
+  }
+  const MEDIA_FILTER = [['Videos, pictures and sounds', Core.TYPES.video.concat(Core.TYPES.image, Core.TYPES.audio, ['gif', 'webp']).join(';')]];
+  function pickFiles(title, filter) { return openFiles(title, { filter: filter === undefined ? MEDIA_FILTER : filter }); }
 
   /* ---- library folders: add (with options) / remove (deletes the thumbnails) ---- */
   async function addFolderOptions(p) {
@@ -2675,8 +2690,8 @@
         status();
       };
       $('#sFfTest', md).addEventListener('click', testFf);
-      $('#sFfPick', md).addEventListener('click', () => {
-        const r = CEP.openDialog(false, false, 'Choose ffmpeg.exe');
+      $('#sFfPick', md).addEventListener('click', async () => {
+        const r = await openFiles('Choose ffmpeg.exe', { multi: false, filter: [['ffmpeg', 'ffmpeg.exe'], ['Programs', 'exe']] });
         if (r && r[0]) { $('#sFf', md).value = r[0]; testFf(); }
       });
       if ($('#sFfDl', md)) $('#sFfDl', md).addEventListener('click', () => { closeModal(true); ffmpegDialog(); });
@@ -2691,7 +2706,7 @@
       bindChk('#sAiAuto', 'aiAutoIndex', () => { if (s.aiAutoIndex && L.aiEnv()) L.aiIndex({ auto: true }).catch(() => {}); });
       bindChk('#sAiDl', 'aiAllowDownload');
       $('#sAiPy', md).addEventListener('change', e => { s.aiPython = e.target.value.trim(); L.saveSettings(); L.aiStop(); aiRefresh(); });
-      $('#sAiPyPick', md).addEventListener('click', () => { const r = CEP.openDialog(false, false, 'Choose python.exe'); if (r && r[0]) { $('#sAiPy', md).value = r[0]; s.aiPython = r[0]; L.saveSettings(); L.aiStop(); aiRefresh(); } });
+      $('#sAiPyPick', md).addEventListener('click', async () => { const r = await openFiles('Choose python.exe', { multi: false, filter: [['Python', 'python.exe'], ['Programs', 'exe']] }); if (r && r[0]) { $('#sAiPy', md).value = r[0]; s.aiPython = r[0]; L.saveSettings(); L.aiStop(); aiRefresh(); } });
       $('#sAiHf', md).addEventListener('change', e => { s.aiHfHome = e.target.value.trim(); L.saveSettings(); L.aiStop(); aiRefresh(); });
       $('#sAiIdle', md).addEventListener('change', e => { s.aiIdleMinutes = Math.max(0, parseInt(e.target.value, 10) || 0); L.saveSettings(); });
       $('#sAiDup', md).addEventListener('change', e => { s.aiDedupe = +e.target.value; L.saveSettings(); });
@@ -3525,7 +3540,7 @@
       '<div id="ffState" class="hint"></div>';
     const btns = [
       { label: 'Choose ffmpeg …', click: async md => {
-        const r = CEP.openDialog(false, false, 'Choose ffmpeg.exe');
+        const r = await openFiles('Choose ffmpeg.exe', { multi: false, filter: [['ffmpeg', 'ffmpeg.exe'], ['Programs', 'exe']] });
         if (!r || !r[0]) return;
         L.settings.ffmpeg = r[0]; L.saveSettings();
         await L.detectFfmpeg();
