@@ -228,18 +228,40 @@ function _tfAddLayer(comp, item, a, opts, target, at) {
    a WAV of it - it goes right under the video layer with the same timing, and the video's own sound is muted. */
 /* Labels: the panel's colors are AE's 16 label colors. Names and colors come from AE's preferences
    (Preferences > Labels) - when that can't be read, the panel keeps AE's default colors. */
+// AE keeps a label color as 4 raw bytes (alpha, red, green, blue) – read as Windows-1252 text, so characters
+// like "ž" have to go back to their byte (158). Some AE versions give hex text ("FFB53838") – that works too.
+var _TF_CP1252 = { 338: 140, 339: 156, 352: 138, 353: 154, 376: 159, 381: 142, 382: 158, 402: 131, 710: 136, 732: 152, 8211: 150, 8212: 151,
+    8216: 145, 8217: 146, 8218: 130, 8220: 147, 8221: 148, 8222: 132, 8224: 134, 8225: 135, 8226: 149, 8230: 133, 8240: 137, 8249: 139,
+    8250: 155, 8364: 128, 8482: 153 };
+function _tfLabelHex(c) {
+    var s = String(c || "").replace(/^"([0-9a-fA-F]{6}|[0-9a-fA-F]{8})"$/, "$1"), j, b, h = "", t;
+    if (/^[0-9a-fA-F]{8}$/.test(s) || /^[0-9a-fA-F]{6}$/.test(s)) return "#" + s.slice(s.length - 6).toLowerCase();
+    if (s.length < 3) return "";
+    t = s.slice(s.length - 3); // the last 3 bytes: red, green, blue
+    for (j = 0; j < 3; j++) {
+        b = t.charCodeAt(j);
+        if (b > 255) b = _TF_CP1252[b];
+        if (b === undefined || b === null || b > 255 || b === 65533) return "";
+        h += (b < 16 ? "0" : "") + b.toString(16);
+    }
+    return "#" + h.toLowerCase();
+}
 function tfLib_labels() {
-    var out = [], i, c, n, t;
-    for (i = 1; i <= 16; i++) {
-        c = ""; n = "";
-        try { c = app.preferences.getPrefAsString("Label Preference Color Section 5", "Label Color ID 2 # " + i, PREFType.PREF_Type_MACHINE_INDEPENDENT); } catch (e) {
-            try { c = app.preferences.getPrefAsString("Label Preference Color Section 5", "Label Color ID 2 # " + i); } catch (e1) {}
+    var out = [], i, c, n, enc = $.appEncoding;
+    try { $.appEncoding = "CP1252"; } catch (e0) {}
+    try {
+        for (i = 1; i <= 16; i++) {
+            c = ""; n = "";
+            try { c = app.preferences.getPrefAsString("Label Preference Color Section 5", "Label Color ID 2 # " + i, PREFType.PREF_Type_MACHINE_INDEPENDENT); } catch (e) {
+                try { c = app.preferences.getPrefAsString("Label Preference Color Section 5", "Label Color ID 2 # " + i); } catch (e1) {}
+            }
+            try { n = app.preferences.getPrefAsString("Label Preference Text Section 7", "Label Text ID 2 # " + i, PREFType.PREF_Type_MACHINE_INDEPENDENT); } catch (e2) {
+                try { n = app.preferences.getPrefAsString("Label Preference Text Section 7", "Label Text ID 2 # " + i); } catch (e3) {}
+            }
+            out.push({ n: i, color: _tfLabelHex(c), name: String(n || "").replace(/^"|"$/g, "") });
         }
-        try { n = app.preferences.getPrefAsString("Label Preference Text Section 7", "Label Text ID 2 # " + i, PREFType.PREF_Type_MACHINE_INDEPENDENT); } catch (e2) {
-            try { n = app.preferences.getPrefAsString("Label Preference Text Section 7", "Label Text ID 2 # " + i); } catch (e3) {}
-        }
-        t = String(c || "").replace(/[^0-9a-fA-F]/g, "");
-        out.push({ n: i, color: t.length >= 6 ? "#" + t.slice(t.length - 6).toLowerCase() : "", name: String(n || "").replace(/^"|"$/g, "") });
+    } finally {
+        try { $.appEncoding = enc; } catch (e4) {}
     }
     return _tfJSON({ ok: true, labels: out });
 }
@@ -300,7 +322,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.15.1";
+var TFLIB_HOST_VERSION = "1.15.2";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }

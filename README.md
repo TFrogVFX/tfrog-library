@@ -128,7 +128,7 @@ Folders the panel creates in AE carry a small tag in their comment (`[lib:…]`)
 ### Ratings, labels, tags, My folders
 
 - Right-click an asset: **Rating** (★1–5, keys `1`–`5`, `0` removes), **Label**, **Tags …** (`T`) and **Add to My folders …**. All work on several selected assets at once.
-- **Labels are After Effects' 16 label colors** – with the colors and names set in AE › Preferences › Labels (read every time the panel opens; ⚙ › *After Effects* › *Read from AE* after changing them). A clip's label – or its folder's (Folder settings › *Color*) – becomes the **layer's label in AE** when you add it, and the footage's in the project panel (switch: ⚙ › *After Effects* › *Colors become layer labels*). Labels of older versions moved to the closest AE label.
+- **Labels are After Effects' 16 label colors** – with the colors and names set in AE › Preferences › Labels (read when the panel opens and again whenever you click back into it – so changes there show up right away; ⚙ › *After Effects* › *Read from AE* does it by hand). A clip's label – or its folder's (Folder settings › *Color*) – becomes the **layer's label in AE** when you add it, and the footage's in the project panel (switch: ⚙ › *After Effects* › *Colors become layer labels*). Labels of older versions moved to the closest AE label.
 - **Tags** are found by the normal search; `#fire` shows only assets with a tag that starts with “fire”.
 - **My folders**: folders that exist **only in Library** – nothing is created or moved on disk or in AE. They stand with the library folders in the left bar (**+ New folder (only in Library)**). Drag clips onto them, drag **library folders** into them (a whole library like *SFX* too), drag one of them onto another to nest it; right-click › *New subfolder …*. Dropping a library folder on free space in the left bar – or right-click › *Take out of …* – puts it back in its place. A folder shows its clips, its subfolders' and those of the library folders inside. Right-click › *Folder settings* – blend mode, scale and color used when you add clips while the folder is open (inside it, a library folder's own settings come first). A clip can be in many of them.
 - Kept in `%APPDATA%\Library for After Effects\` (`library-meta.json`, `settings.json`) – not in the files. Moving a file inside the panel keeps its rating, label, tags and folders.
@@ -224,7 +224,7 @@ Folders with thousands of clips stay fast: only the visible cards exist in the p
 
 ## Look
 
-⚙ › *General* › *Theme*: **After Effects** (default) takes AE's panel color, highlight color and UI font – including the brightness set in AE's Preferences › Appearance – and uses AE-like compact spacing. **Dark + lime** is the panel's own dark look.
+The panel takes After Effects' own panel color, highlight color and UI font – including the brightness set in AE's Preferences › Appearance – and uses AE-like compact spacing.
 
 ## Where things are
 
@@ -280,4 +280,4 @@ For live development, link the repo instead of copying it (the in-panel updater 
 mklink /J "%APPDATA%\Adobe\CEP\extensions\Library for After Effects" "C:\path\to\tfrog-library\tfrog.library"
 ```
 
-Fonts: Space Grotesk and JetBrains Mono (SIL Open Font License, see `tfrog.library/fonts`).
+Font: JetBrains Mono (SIL Open Font License, see `tfrog.library/fonts`).

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.2
+- **Label colors changed in AE › Preferences › Labels now really arrive** – AE stores them as raw bytes, which weren't read right (Library fell back to AE's default colors). They are also read again whenever you click back into the panel, so a change shows up right away.
+- The **Dark + lime** look is gone – the panel always takes After Effects' own colors and font.
+
 ## 1.15.1
 - **My folders stand with the library folders** in the left bar, and **library folders can go inside them** – drag e.g. your SFX library into one of them (only in Library: on disk and in After Effects nothing changes). Free space in the left bar or right-click › *Take out of …* puts a folder back in its place.
 

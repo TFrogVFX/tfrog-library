@@ -26,14 +26,20 @@
   let LABELS = Core.AE_LABELS.map(l => l.slice());
   const labelColor = id => { const l = LABELS[Core.labelId(id) - 1]; return l ? l[2] : ''; };
   const labelName = id => { const l = LABELS[Core.labelId(id) - 1]; return l ? l[1] : ''; };
+  let lblAt = 0;
   async function readAeLabels(quiet) {
     if (!CEP.available) return false;
+    lblAt = Date.now();
     try {
       const r = await jsx('tfLib_labels');
       const list = r && r.ok && Array.isArray(r.labels) ? r.labels : [];
-      const ok = list.length === 16 && list.every(x => /^#[0-9a-f]{6}$/.test(x.color || ''));
-      if (!ok) { if (!quiet) toast('Couldn\'t read the label colors from After Effects – using AE\'s defaults.', true); return false; }
-      LABELS = list.map((x, i) => [i + 1, String(x.name || '').trim() || Core.AE_LABELS[i][1], x.color]);
+      if (list.length !== 16) { if (!quiet) toast('Couldn\'t read the labels from After Effects – using AE\'s defaults.', true); return false; }
+      // a color AE didn't give us keeps the default one
+      const next = list.map((x, i) => [i + 1, String(x.name || '').trim() || Core.AE_LABELS[i][1], /^#[0-9a-f]{6}$/.test(x.color || '') ? x.color : Core.AE_LABELS[i][2]]);
+      const bad = list.filter(x => !/^#[0-9a-f]{6}$/.test(x.color || '')).length;
+      if (bad && !quiet) toast(bad + ' label color' + (bad > 1 ? 's' : '') + ' couldn\'t be read from After Effects – using AE\'s defaults for ' + (bad > 1 ? 'them' : 'it') + '.', true);
+      if (JSON.stringify(next) === JSON.stringify(LABELS)) { if (!quiet) toast('Label colors are up to date'); return true; }
+      LABELS = next;
       L.setLabelPalette(LABELS);
       renderTree();
       S.cards.forEach((c, k) => refreshCard(k));
@@ -66,7 +72,7 @@
     CEP.onThemeChange(() => applyTheme());
     L.on('scan-start', () => { $('#btnRefresh').classList.add('spin'); status(); });
     L.on('scan', () => { $('#btnRefresh').classList.remove('spin'); labelsChanged(); onScan(); refreshAeNames(true); refreshInProject(true); });
-    window.addEventListener('focus', () => { refreshAeNames(); refreshInProject(); });
+    window.addEventListener('focus', () => { refreshAeNames(); refreshInProject(); if (Date.now() - lblAt > 1500) readAeLabels(true); });
     document.documentElement.addEventListener('mouseenter', () => { refreshAeNames(); refreshInProject(); });
     L.on('info', onInfo);
     L.on('thumb', a => { refreshCard(a.key); onThumbForHover(a); });
@@ -365,15 +371,13 @@
     syncSubChip();
   }
 
-  /* ---- Look: After Effects' own panel color, highlight and font (or the tfrog look) ---- */
+  /* ---- Look: After Effects' own panel color, highlight and font ---- */
   const THEME_VARS = ['--bg', '--bg2', '--bg3', '--card', '--line', '--line2', '--tx', '--tx2', '--mut', '--ph', '--acc', '--acc2', '--acctx',
     '--chk1', '--chk2', '--menu', '--badge', '--font', '--fs', '--warn'];
   function applyTheme() {
     const st = document.documentElement.style;
-    const ae = (L.settings.theme || 'ae') === 'ae';
-    document.body.classList.toggle('t-ae', ae);
+    document.body.classList.add('t-ae');
     THEME_VARS.forEach(v => st.removeProperty(v));
-    if (!ae) return;
     const sk = CEP.skin ? CEP.skin() : null;
     const bg = (sk && sk.bg) || [35, 35, 35];
     const lum = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2];
@@ -2271,7 +2275,6 @@
     const tabs = [
       ['general', 'General',
         sgroup('Look',
-          srow('Theme', '<select id="sTheme">' + opt([['ae', 'After Effects (colors & font from AE)'], ['tfrog', 'Dark + lime']], s.theme || 'ae') + '</select>', 'After Effects: the panel takes AE\'s own background, highlight color and font, so it blends in.') +
           srow('Hover on videos', '<select id="sHover">' + opt([['scrub', 'Scrub through frames (fast)'], ['clip', 'Play the clip itself (no extra files)'], ['video', 'Play a preview video']], s.hoverMode || 'scrub') + '</select>',
             'Scrub: moving the mouse over a clip shows 10 frames of it (a small strip image per clip, ≈ 35 KB) – instant, even with thousands of clips. Play the clip itself: plays the original file in the card, the mouse position jumps in it – no extra files on disk; clips the panel can\'t play (ProRes, HEVC, alpha) still get a strip. Preview video: a small video per clip, made on first hover.') +
           schk('sAudio', s.audioHover, 'Play audio on hover', 'Plays audio files (and the sound of preview videos) while the mouse is over them.')) +
@@ -2386,7 +2389,6 @@
       bindChk('#sAbove', 'aboveSelection');
       bindChk('#sPlay', 'atPlayhead');
       bindChk('#sDrop', 'dropCleanup');
-      bindSel('#sTheme', 'theme', () => applyTheme());
       bindSel('#sHover', 'hoverMode', () => L.queueAll());
       bindSel('#sFit', 'fit');
       bindSel('#sTrkHow', 'audioTrackHow');

@@ -111,7 +111,6 @@
     lastView: null,
     autoUpdate: 'auto',      // auto (install + reload) | notify | off
     ffmpegAsked: false,
-    theme: 'ae',             // 'ae' = After Effects colors/font, 'tfrog' = the dark + lime look
     lastUpdateCheck: 0,
     updateRepo: ''
   };
@@ -1366,6 +1365,7 @@
       if (!this.settings.expanded || typeof this.settings.expanded !== 'object') this.settings.expanded = {};
       ['rootOpts', 'subView'].forEach(k => { if (!this.settings[k] || typeof this.settings[k] !== 'object') this.settings[k] = {}; });
       if (!Array.isArray(this.settings.aiScope)) this.settings.aiScope = [];
+      delete this.settings.theme; // 1.15.2: always AE's look (the dark + lime one is gone)
       // settings from 1.3 and older
       if (s.importPattern === undefined && (s.projectFolder !== undefined || s.mirrorFolders !== undefined)) {
         let pf = String(s.projectFolder === undefined ? 'tfrog Library' : s.projectFolder).trim();

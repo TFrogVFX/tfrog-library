@@ -1,6 +1,6 @@
 {
-  "version": "1.15.1",
-  "notes": "My folders now stand with the library folders, and library folders (e.g. your SFX) can go inside them – only in Library.",
+  "version": "1.15.2",
+  "notes": "Label colors changed in AE's Preferences now really arrive in Library (also when you click back into the panel). The dark + lime look is gone – the panel always uses AE's colors and font.",
   "files": [
     {
       "path": ".debug",
@@ -9,12 +9,12 @@
     },
     {
       "path": "index.html",
-      "sha256": "8ce30fe1ee549dba8d4fafe52f225171281c10f92fb8c528d17d7481befcddab",
-      "size": 4233
+      "sha256": "a993c3d0403b56fc8790b1a114711621cb173603cd402d9fe3cf10fe99994e27",
+      "size": 4246
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "44788c958586be2efdb38c0560de43335cb86cfd71d348919e08b78556150e5d",
+      "sha256": "597197da5e01eb6a59eeb4feae5605c64dc8810d5a6e3ddb5882e7f755dc190b",
       "size": 1851
     },
     {
@@ -34,8 +34,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "436383936355ffb3427ad22e93e8a3e625e37885a7dde7da5f0cb76b98e8d45f",
-      "size": 48018
+      "sha256": "cb6c3b18cb0d9c9310e068e21ce14b31d3975924b4b68d81efff63ecd13047f4",
+      "size": 47599
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -43,29 +43,9 @@
       "size": 4524
     },
     {
-      "path": "fonts/OFL-SpaceGrotesk.txt",
-      "sha256": "18a4de52385f6b988782639d5d0cc1326e5a8c2de9a7f01d7b20d9aedcc60943",
-      "size": 4401
-    },
-    {
       "path": "fonts/jetbrains-mono-latin-400-normal.woff2",
       "sha256": "14425ba9c695763c1547f48a206b7aa60350a33ae23de09f0407877f3fcd89eb",
       "size": 21168
-    },
-    {
-      "path": "fonts/space-grotesk-latin-400-normal.woff2",
-      "sha256": "65fd17fcbd2e2f522940b5f67ead3d23329e02891aa5495e74d11a499c0b0673",
-      "size": 13388
-    },
-    {
-      "path": "fonts/space-grotesk-latin-500-normal.woff2",
-      "sha256": "1b1a8131d9edf975d9decee81e2f2bf504812f7a4f498e5500f28a613e22e64c",
-      "size": 13312
-    },
-    {
-      "path": "fonts/space-grotesk-latin-700-normal.woff2",
-      "sha256": "35f8aec56cfd5cbfdb03cc68733a54a0b05bb3617ffcd5fd332badc0b045ca55",
-      "size": 12840
     },
     {
       "path": "js/aisetup.js",
@@ -74,8 +54,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "e8a89b40fba22021412a892378e558e9f8b9df0994d9a7f32c23649b860e9e62",
-      "size": 218530
+      "sha256": "41c732fa34e4ba01ea54f6a3d4d1f3223f3f6400274f4681504e8ae63940b206",
+      "size": 218660
     },
     {
       "path": "js/cep.js",
@@ -84,8 +64,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "1a3a16129a1d2f486ca2392acbabdec6463cbc7d02ea4d7808527c2528692325",
-      "size": 195090
+      "sha256": "342211388bcd30b84a3f26d1f5970613aa5fc56b75f7208c1314993c717bb728",
+      "size": 195085
     },
     {
       "path": "js/tools.js",
@@ -94,8 +74,8 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "17a760fe27bf5e35b38876cfa19a03246302d6dbe36bec58ef59c8cc0221227a",
-      "size": 51674
+      "sha256": "e9d137ab542a5f40159f20b96cd2db4c74fd9c6c664fdeb03f4beb5c65c11b0e",
+      "size": 52918
     }
   ]
 }

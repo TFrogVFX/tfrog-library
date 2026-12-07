@@ -1,17 +1,14 @@
-@font-face { font-family: 'Space Grotesk'; src: url(../fonts/space-grotesk-latin-400-normal.woff2) format('woff2'); font-weight: 400; }
-@font-face { font-family: 'Space Grotesk'; src: url(../fonts/space-grotesk-latin-500-normal.woff2) format('woff2'); font-weight: 500; }
-@font-face { font-family: 'Space Grotesk'; src: url(../fonts/space-grotesk-latin-700-normal.woff2) format('woff2'); font-weight: 700; }
 @font-face { font-family: 'JetBrains Mono'; src: url(../fonts/jetbrains-mono-latin-400-normal.woff2) format('woff2'); font-weight: 400; }
 
-/* tfrog look (theme "tfrog"). The After Effects look (default) overrides these from AE's own
-   panel colors and font at runtime – see applyTheme() in app.js and body.t-ae below. */
+/* Fallback colors (AE's default dark grey + blue). The panel takes AE's own panel colors, highlight
+   and font at runtime – see applyTheme() in app.js and body.t-ae below. */
 :root {
-  --bg: #111214; --bg2: #17181b; --bg3: #1f2125; --card: #17181b; --line: #2a2c31; --line2: #3a3d44;
-  --tx: #e7e7e9; --tx2: #cfd0d4; --mut: #8b8e96; --ph: #5d6068;
-  --acc: #c4f240; --acc2: rgba(196, 242, 64, .13); --acctx: #111;
+  --bg: #232323; --bg2: #1f1f1f; --bg3: #2c2c2c; --card: #282828; --line: #313131; --line2: #3f3f3f;
+  --tx: #d2d2d2; --tx2: #bdbdbd; --mut: #8a8a8a; --ph: #5e5e5e;
+  --acc: #2d8ceb; --acc2: rgba(45, 140, 235, .22); --acctx: #fff;
   --red: #ff6363; --warn: #ffb84d;
-  --chk1: #1b1c1f; --chk2: #24252a; --menu: #1c1d21; --badge: rgba(10, 10, 12, .78);
-  --font: 'Space Grotesk', 'Segoe UI', system-ui, sans-serif; --mono: 'JetBrains Mono', Consolas, monospace;
+  --chk1: #262626; --chk2: #2d2d2d; --menu: #292929; --badge: rgba(0, 0, 0, .62);
+  --font: 'Segoe UI', 'Adobe Clean', system-ui, sans-serif; --mono: 'JetBrains Mono', Consolas, monospace;
   --fs: 12px; --r: 8px; --r2: 6px; --ctl: 26px; --row: 24px; --gap: 8px;
   --ts: 150px; --sw: 190px;
 }
