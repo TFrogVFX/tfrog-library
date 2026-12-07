@@ -236,7 +236,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.11.0";
+var TFLIB_HOST_VERSION = "1.12.0";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -773,8 +773,40 @@ function tfLib_ccApply(json) {
 
 /* ---------- Scene cut in After Effects: split the layer at every cut, or put markers there ----------
    { mode: split|markers, items: [{ src: { comp, layer, lid, layerName } | null, path, segs, cuts: [seconds in the file] }] } */
+// scene frames of the file -> times on the layer (comp time, on comp frames)
+function _tfSceneTimes(L, x) {
+    var sfd = 0, st = 1, fd = 0.04, st0 = L.startTime;
+    try { sfd = L.source.frameDuration; } catch (e) {}
+    if (!(sfd > 0)) sfd = x.fps ? 1 / x.fps : 1 / 24;
+    try { st = (L.stretch || 100) / 100; } catch (e2) {}
+    try { fd = L.containingComp.frameDuration || 0.04; } catch (e3) {}
+    return {
+        fd: fd, st: st, sfd: sfd,
+        at: function (f) { return Math.round((st0 + f * sfd * st) / fd) * fd; },
+        frameAt: function (t) { return (t - st0) / (sfd * st); }
+    };
+}
+
+// the scenes to keep as frame ranges [[first, end), ...] - older payloads send cut times in seconds
+function _tfSceneRanges(x, tm) {
+    var rg = [], j, prev = 0, f;
+    if (x.ranges && x.ranges.length) return x.ranges;
+    for (j = 0; j < (x.cuts || []).length; j++) {
+        f = Math.round(x.cuts[j] / tm.sfd);
+        if (f > prev) { rg.push([prev, f]); prev = f; }
+    }
+    rg.push([prev, 1e9]);
+    return rg;
+}
+
+function _tfInRanges(rg, f) {
+    var k;
+    for (k = 0; k < rg.length; k++) { if (f >= rg[k][0] && f < rg[k][1]) return true; }
+    return false;
+}
+
 function tfLib_sceneApply(json) {
-    var p, r = { ok: true, layers: 0, cuts: 0, msgs: [] }, i, j, x, L, comp, it, map, f, io, cur, nl, ct, cuts, st, fd, mv;
+    var p, r = { ok: true, layers: 0, cuts: 0, removed: 0, msgs: [] }, i, j, x, L, comp, it, map, f, io, cur, nl, tm, rg, b, bs, t, mv, pieces, fd, mid, sn;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
     app.beginUndoGroup("Library: Scene cut");
     try {
@@ -800,32 +832,124 @@ function tfLib_sceneApply(json) {
                 }
                 comp = L.containingComp;
                 try { if (L.timeRemapEnabled) throw new Error("time remapping is on - can't place the cuts"); } catch (e3) { if (String(e3).indexOf("time remapping") >= 0) throw e3; }
-                st = 1;
-                try { st = (L.stretch || 100) / 100; } catch (e4) {}
-                fd = comp.frameDuration || 0.04;
-                cuts = [];
-                for (j = 0; j < x.cuts.length; j++) {
-                    ct = L.startTime + x.cuts[j] * st;
-                    // only cuts inside the visible part of the layer, on a frame
-                    ct = Math.round(ct / fd) * fd;
-                    if (ct > L.inPoint + fd * 0.5 && ct < L.outPoint - fd * 0.5) cuts.push(ct);
+                tm = _tfSceneTimes(L, x);
+                fd = tm.fd;
+                rg = _tfSceneRanges(x, tm);
+                // every start and end of a scene to keep, on a comp frame, inside the visible part of the layer
+                b = [];
+                for (j = 0; j < rg.length; j++) { b.push(tm.at(rg[j][0])); if (rg[j][1] < 1e9) b.push(tm.at(rg[j][1])); }
+                b.sort(function (u, v) { return u - v; });
+                bs = [];
+                for (j = 0; j < b.length; j++) {
+                    t = b[j];
+                    if (t <= L.inPoint + fd * 0.5 || t >= L.outPoint - fd * 0.5) continue;
+                    if (bs.length && Math.abs(t - bs[bs.length - 1]) < fd * 0.5) continue;
+                    bs.push(t);
                 }
-                if (st < 0) cuts.reverse();
                 if (p.mode === 'markers') {
                     mv = L.property("ADBE Marker");
-                    for (j = 0; j < cuts.length; j++) mv.setValueAtTime(cuts[j], new MarkerValue("Scene " + (j + 2)));
+                    sn = 1;
+                    for (j = 0; j < rg.length; j++) {
+                        t = tm.at(rg[j][0]);
+                        if (t <= L.inPoint + fd * 0.5 || t >= L.outPoint - fd * 0.5) continue;
+                        mv.setValueAtTime(t, new MarkerValue("Scene " + (j + 1)));
+                        r.cuts++;
+                    }
                 } else {
                     cur = L;
-                    for (j = 0; j < cuts.length; j++) {
+                    pieces = [L];
+                    for (j = 0; j < bs.length; j++) {
                         nl = cur.duplicate();
-                        cur.outPoint = cuts[j];
-                        nl.inPoint = cuts[j];
+                        cur.outPoint = bs[j];
+                        nl.inPoint = bs[j];
+                        pieces.push(nl);
                         cur = nl;
+                    }
+                    r.cuts += bs.length;
+                    // pieces between two scenes to keep are dropped frames (1-frame scenes): they go
+                    for (j = 0; j < pieces.length; j++) {
+                        mid = (pieces[j].inPoint + pieces[j].outPoint) / 2;
+                        if (!_tfInRanges(rg, tm.frameAt(mid))) { pieces[j].remove(); r.removed++; }
                     }
                 }
                 r.layers++;
-                r.cuts += cuts.length;
             } catch (e5) { r.msgs.push(String((x.src && x.src.layerName) || x.name || "") + ": " + e5.toString()); }
+        }
+    } catch (e) { r.ok = false; r.error = e.toString(); }
+    app.endUndoGroup();
+    return _tfJSON(r);
+}
+
+// Scene cut clips into AE: import into a bin (the clips' library folder, else "<name> scenes"), and with
+// mode "place" put them where the scenes are on the layer (the original is switched off) or one after another
+// at the playhead (library videos).
+function tfLib_sceneClips(json) {
+    var p, r = { ok: true, imported: 0, placed: 0, msgs: [] }, i, j, x, L, comp, map, fold, items, c, it, f, tm, a, b, nl, prev, t0, srcFold;
+    try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
+    app.beginUndoGroup("Library: Scene cut clips");
+    try {
+        map = _tfFootageMap();
+        for (i = 0; i < p.items.length; i++) {
+            x = p.items[i];
+            try {
+                L = x.src ? _tfFindLayer(x.src) : null;
+                fold = null;
+                if (x.segs && x.segs.length) fold = _tfTargetFolder({}, '', x.segs);
+                if (!fold) {
+                    srcFold = app.project.rootFolder;
+                    try { if (L && L.source && L.source.parentFolder) srcFold = L.source.parentFolder; } catch (e1) {}
+                    fold = _tfChildFolder(srcFold, x.bin || ((x.name || "Clips") + " scenes"));
+                }
+                items = [];
+                for (j = 0; j < x.clips.length; j++) {
+                    c = x.clips[j];
+                    if (map[_tfNorm(c.path)]) it = map[_tfNorm(c.path)][0];
+                    else {
+                        f = new File(c.path);
+                        if (!f.exists) throw new Error("File not found: " + c.path);
+                        it = app.project.importFile(new ImportOptions(f));
+                        r.imported++;
+                    }
+                    try { if (it.parentFolder !== fold) it.parentFolder = fold; } catch (e2) {}
+                    items.push(it);
+                }
+                if (p.mode !== 'place') continue;
+                if (L) {
+                    comp = L.containingComp;
+                    tm = _tfSceneTimes(L, x);
+                    if (tm.st < 0) throw new Error("the layer plays backwards - clips imported, not placed");
+                    for (j = 0; j < items.length; j++) {
+                        c = x.clips[j];
+                        a = tm.at(c.s);
+                        b = tm.at(c.e);
+                        if (b <= L.inPoint + tm.fd * 0.5 || a >= L.outPoint - tm.fd * 0.5) continue;
+                        nl = comp.layers.add(items[j]);
+                        if (tm.st !== 1) { try { nl.stretch = tm.st * 100; } catch (e3) {} }
+                        nl.startTime = a;
+                        nl.inPoint = Math.max(a, L.inPoint);
+                        nl.outPoint = Math.min(b, L.outPoint);
+                        nl.moveBefore(L);
+                        r.placed++;
+                    }
+                    if (r.placed) {
+                        try { L.enabled = false; } catch (e4) {}
+                        try { L.audioEnabled = false; } catch (e5) {}
+                    }
+                } else {
+                    comp = _tfActiveComp();
+                    if (!comp) throw new Error("No active composition - clips imported, not placed.");
+                    t0 = comp.time;
+                    prev = null;
+                    for (j = 0; j < items.length; j++) {
+                        nl = comp.layers.add(items[j]);
+                        nl.startTime = t0;
+                        t0 = nl.outPoint;
+                        if (prev) nl.moveAfter(prev);
+                        prev = nl;
+                        r.placed++;
+                    }
+                }
+            } catch (e6) { r.msgs.push(String((x.src && x.src.layerName) || x.name || "") + ": " + e6.toString()); }
         }
     } catch (e) { r.ok = false; r.error = e.toString(); }
     app.endUndoGroup();

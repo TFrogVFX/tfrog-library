@@ -370,7 +370,19 @@ body.player #player { display: flex; }
 #plSeek { flex: 1 1 auto; min-width: 40px; accent-color: var(--acc); height: 14px; }
 #plTime { flex: 0 0 auto; font-family: var(--mono); color: var(--mut); font-size: 10px; min-width: 68px; text-align: right; }
 .plv { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; color: var(--mut); }
-#plVol { width: 56px; accent-color: var(--acc); height: 14px; }
+#plVol { width: 80px; accent-color: var(--acc); height: 14px; cursor: pointer; touch-action: none; }
+#plSeek { cursor: pointer; touch-action: none; }
+.plv .vi { cursor: pointer; width: 16px; text-align: center; }
+/* AI results: look-alikes */
+.bl .b-dup { display: none; pointer-events: auto; cursor: pointer; color: var(--acc); }
+.card.hasdup .b-dup { display: block; }
+.card.isdup { opacity: .78; }
+.card.isdup .th { outline: 1px dashed var(--line2); outline-offset: -1px; }
+/* AI search: folder tree */
+.sctree .scn { display: flex; align-items: center; gap: 2px; }
+.sctree .scn .tw { width: 14px; flex: 0 0 14px; text-align: center; font-size: 8px; color: var(--mut); cursor: pointer; transition: transform .12s; }
+.sctree .scn .tw.open { transform: rotate(90deg); }
+.sctree .scn .schk { flex: 1 1 auto; min-width: 0; }
 @media (max-width: 420px) { .plv, #plLoop { display: none; } }
 /* project structure editor */
 .dlg.wide { max-width: 620px; }
@@ -447,6 +459,26 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 .tl-it.s-done .tl-st { flex-direction: row; align-items: center; gap: 6px; }
 .tl-pg { display: block; width: 100%; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .tl-pg i { display: block; height: 100%; background: var(--acc); transition: width .25s; }
+.tl-pg.big { height: 7px; border-radius: 4px; }
+.tl-st small b { color: var(--tx); font-weight: 600; }
+.tl-it.s-run .tl-st { flex-basis: 52%; }
+/* scene cut: progress over the preview */
+.sc-card { position: absolute; left: 10px; right: 10px; bottom: 10px; background: rgba(18,18,20,.92); border: 1px solid var(--line2); border-radius: var(--r); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.45); }
+.sc-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--mut); }
+.sc-steps i { font-style: normal; opacity: .5; }
+.sc-steps .done { color: var(--acc); }
+.sc-steps .run { color: var(--tx); font-weight: 600; }
+.sc-big { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.sc-big b { font-size: 26px; font-weight: 600; color: var(--tx); font-variant-numeric: tabular-nums; flex: 0 0 auto; }
+.sc-big span { color: var(--tx2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-bar { position: relative; height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
+.sc-bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--acc); transition: width .3s; }
+.sc-bar .mk { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: rgba(0,0,0,.6); }
+.sc-sub { display: flex; align-items: center; gap: 8px; font-size: 10.5px; color: var(--mut); }
+.sc-sub span:last-child { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.sc-bar2 { flex: 1 1 auto; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.sc-bar2 i { display: block; height: 100%; background: var(--tx2); transition: width .3s; }
+.sc-meta { font-size: 10.5px; color: var(--mut); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tl-note { margin: 0 8px; padding: 6px 9px; border-radius: var(--r2); font-size: 11px; color: var(--mut); line-height: 1.45; }
 .tl-note:empty { display: none; }
 .tl-note.warn { border: 1px solid var(--warn); color: var(--tx2); }

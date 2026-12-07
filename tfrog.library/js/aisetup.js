@@ -159,11 +159,11 @@
       const chk = MS.check && MS.check[m.id];
       const busy = MS.busy[m.id];
       const size = m.installed && m.disk ? gb(m.disk) : m.size ? '≈ ' + gb(m.size) : '';
-      let st = m.installed ? (chk && chk.update ? '<span class="warn">⬆ update</span>' : '<span class="ok">✓</span>') : m.missing ? '<span class="bad">needs ' + esc(m.missing) + '</span>' : '<span class="hint">not downloaded</span>';
+      let st = m.installed ? (chk && chk.update ? '<span class="warn">⬆ update</span>' : '<span class="ok">✓</span>') : m.missing ? '<span class="bad">needs ' + esc(m.missing) + '</span>' : m.elsewhere ? '<span class="hint" title="' + esc(m.elsewhere) + '">AMVerge has it</span>' : '<span class="hint">not downloaded</span>';
       if (busy) st = '<span class="tl-pg"><i style="width:' + (busy.pct || 0) + '%"></i></span><small>' + esc(busy.msg || '…') + '</small>';
       const btn = busy ? '' : m.bundled ? '' : m.missing ? '' : m.installed
         ? (chk && chk.update ? '<button class="btn sm" data-dl="' + m.id + '" data-force="1">Update</button>' : '<button class="btn sm" data-dl="' + m.id + '" data-force="1" title="Download it again">Re-download</button>') + '<button class="btn x" data-del="' + m.id + '" title="Delete">×</button>'
-        : '<button class="btn sm" data-dl="' + m.id + '">Download</button>';
+        : m.elsewhere ? '<button class="btn sm" data-dl="' + m.id + '" title="Copies AMVerge’s file – no download">Copy from AMVerge</button>' : '<button class="btn sm" data-dl="' + m.id + '">Download</button>';
       return '<div class="ai-m" title="' + esc(m.note || '') + '"><span class="ai-mn">' + esc(m.name) + '</span><span class="hint">' + size + '</span><span class="ai-ms">' + st + '</span><span class="ai-mb">' + btn + '</span></div>';
     }).join('') + '</div>').join('') + '</div>';
   }
@@ -188,6 +188,8 @@
     }
     loadList();
   }
+  // the tools window reads the model list again (✓ in its model menus)
+  function toolsStale() { const T = window.TFTools && window.TFTools._T; if (T) { T.models = null; T.modelsP = null; } }
   async function onClick(e) {
     const b = e.target.closest('button');
     if (!b) return;
@@ -229,11 +231,13 @@
         A.toast('Model ready');
       } catch (err) { A.toast('Download failed: ' + err.message, true); }
       delete MS.busy[dl];
+      toolsStale();
       loadList();
       return;
     }
     if (del) {
       try { await L.aiModelCmd('delete', del); } catch (err) { A.toast(err.message, true); }
+      toolsStale();
       loadList();
     }
   }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.12.0
+- **Scene cut – no more 1-frame clips:** cuts are made by frame number (rounded times put some cuts one frame off). Scenes that are really only one frame long are deleted (*1-frame scenes: Delete / Keep*), the clips are numbered without gaps.
+- **Scene cut – progress you can follow:** steps, whole bar + this step, frame X of Y with the time in the video, clip N of M, speed and time left.
+- **Scene cut – folders:** folders you chose stay in *Save clips to* and can be picked again; one subfolder per video or all clips straight in; *Then in After Effects*: import the clips or put them where the scenes are (on the layer, or one after another at the playhead).
+- **Upscale:** all of AMVerge's upscalers in the list (Real-ESRGAN, ArtCNN, Anime4K too), downloaded ones marked ✓; models AMVerge already has are copied instead of downloaded. They show up in ⚙ › Updates as well.
+- **AI search:** *in: …* shows the folders the way they are arranged in the left bar (folders inside folders, AE names); look-alikes such as the opening of every episode are shown once (**⧉ +N** shows the rest).
+- **Sound player:** volume and position go all the way to both ends, scroll wheel and mute on the speaker; the bar stays full at the end.
+
 ## 1.11.0
 - **Install AI:** one button installs everything for AI search, Upscale, Depth map and Scene cut into one folder – own Python, PyTorch for the graphics card, the AI parts and the models you pick. Independent of AMVerge; AMVerge's AI is still used if there is no own install (or if you prefer it).
 - **Scene cut** (Tools): AI (TransNetV2) or simple ffmpeg detection → one clip per scene (exact or fast), or split the layer in After Effects / set markers.

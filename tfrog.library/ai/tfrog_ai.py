@@ -298,8 +298,46 @@ def query_vectors(text="", like=None, images=None):
     return text_vectors([text])
 
 
-def search(folders, text, limit, only=None, like=None, images=None):
+def dedupe(hits, folders, thr):
+    """Near-identical clips (the opening in every episode, a recap …): only the best match stays, the others
+    get its position as a 4th value. Two clips count as the same when every frame of each has a near copy
+    in the other (SigLIP picture vectors, cosine >= thr)."""
+    if not hits or not thr:
+        return hits
+    vecs, owner = [], []
+    for i, h in enumerate(hits):
+        it = get_index(folders[h[0]]).items.get(h[1])
+        v = it[1].astype(np.float32) if it is not None and len(it[1]) else np.zeros((1, STATE["dim"] or 1), np.float32)
+        v = v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-6)
+        vecs.append(v)
+        owner.extend([i] * len(v))
+    F = np.concatenate(vecs)
+    counts = np.array([len(v) for v in vecs], dtype=np.float32)
+    starts = np.concatenate([[0], np.cumsum(counts[:-1])]).astype(np.int64)
+    S = F @ F.T
+    best = np.maximum.reduceat(S, starts, axis=1)              # frame x clip: its closest frame in that clip
+    A = np.add.reduceat(best, starts, axis=0) / counts[:, None]  # clip x clip: on average
+    sim = np.minimum(A, A.T)
+    leaders = []
+    out = []
+    for i, h in enumerate(hits):
+        lead = -1
+        if leaders:
+            s = sim[i, leaders]
+            j = int(np.argmax(s))
+            if s[j] >= thr:
+                lead = leaders[j]
+        if lead < 0:
+            leaders.append(i)
+        out.append([h[0], h[1], h[2], lead])
+    return out
+
+
+def search(folders, text, limit, only=None, like=None, images=None, dup=0):
     q = query_vectors(text, like, images)  # k x dim
+    skip = None
+    if like:
+        skip = (os.path.normpath(like["index"]), like["ck"])
     hits = []
     for no, folder in enumerate(folders):
         mat, cks, starts = get_index(folder).matrix()
@@ -311,10 +349,18 @@ def search(folders, text, limit, only=None, like=None, images=None):
         # best frame per clip for every query vector, then the average over the query vectors
         best = np.maximum.reduceat(mat @ q.T, starts, axis=0).mean(axis=1)
         for ck, score in zip(cks, best.tolist()):
+            if skip and ck == skip[1] and os.path.normpath(folder) == skip[0]:
+                continue  # "similar scenes": not the clip itself
             if allowed is None or ck in allowed:
                 hits.append([no, ck, round(float(score), 5)])
     hits.sort(key=lambda h: -h[2])
-    return hits[:max(1, int(limit))]
+    hits = hits[:max(1, int(limit))]
+    if dup:
+        try:
+            hits = dedupe(hits, folders, float(dup))
+        except Exception as exc:  # noqa: BLE001
+            log("dedupe failed: %s" % exc)
+    return hits
 
 
 # ---------------------------------------------------------------- loop
@@ -339,7 +385,7 @@ def handle(req):
         return {}
     if cmd == "search":
         return {"hits": search(req.get("indexes") or [], str(req.get("text") or ""), req.get("limit") or 500, req.get("only"),
-                               req.get("like"), req.get("images"))}
+                               req.get("like"), req.get("images"), req.get("dedupe") or 0)}
     raise RuntimeError("unknown command: %s" % cmd)
 
 
