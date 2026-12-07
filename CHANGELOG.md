@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.1
+- **Fixed: Scene cut stopped after “Finding cuts”** (“Error opening output files: Cannot allocate memory”) with more than 100 cuts – newer ffmpeg versions reject such a long keyframe list; it is now built so every ffmpeg takes it (and falls back to a list of times).
+- **Sound player:** own sliders – the blue part and the knob go exactly to both ends.
+
 ## 1.12.0
 - **Scene cut – no more 1-frame clips:** cuts are made by frame number (rounded times put some cuts one frame off). Scenes that are really only one frame long are deleted (*1-frame scenes: Delete / Keep*), the clips are numbered without gaps.
 - **Scene cut – progress you can follow:** steps, whole bar + this step, frame X of Y with the time in the video, clip N of M, speed and time left.

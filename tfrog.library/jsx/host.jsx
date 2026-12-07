@@ -236,7 +236,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.12.0";
+var TFLIB_HOST_VERSION = "1.12.1";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }

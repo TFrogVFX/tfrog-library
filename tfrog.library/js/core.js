@@ -2385,13 +2385,17 @@
         const tmp = await fsp.mkdtemp(path.join(opts.dir, '.tfrog-cut-'));
         try {
           const list = path.join(tmp, 'list.csv');
-          let kf = B.length ? 'expr:' + B.map(f => 'eq(n,' + f + ')').join('+') : '';
-          // very many cuts: a list of times (half a frame early, so it lands on that frame) keeps the command line short
-          if (kf.length + B.length * 7 > 26000) kf = B.map(f => ((f - 0.5) / fps).toFixed(5)).join(',');
-          const enc = exact
+          // a keyframe on every cut frame. ffmpeg 7+ allows expressions only 100 levels deep, so the sum of
+          // eq(n,…) is built as a balanced tree ((a+b)+(c+d)) – a plain a+b+c+… fails with "Cannot allocate memory"
+          const tree = t => t.length === 1 ? t[0] : '(' + tree(t.slice(0, t.length >> 1)) + '+' + tree(t.slice(t.length >> 1)) + ')';
+          const kfExpr = B.length ? 'expr:' + tree(B.map(f => 'eq(n,' + f + ')')) : '';
+          // the other way: a list of times, half a frame early so each lands on its frame
+          const kfTimes = B.map(f => ((f - 0.5) / fps).toFixed(5)).join(',');
+          let kf = kfExpr.length + B.length * 7 > 26000 ? kfTimes : kfExpr; // very many cuts: shorter command line
+          const enc = () => exact
             ? ['-c:v', 'libx264', '-preset', opts.preset || 'medium', '-crf', String(opts.crf || 16), '-pix_fmt', 'yuv420p'].concat(kf ? ['-force_key_frames', kf] : [], ['-c:a', 'aac', '-b:a', '192k'])
             : ['-c', 'copy'];
-          const args = vs => ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-map', '0:a:0?'].concat(vs, enc,
+          const args = vs => ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-map', '0:a:0?'].concat(vs, enc(),
             ['-f', 'segment', '-segment_list', list, '-segment_list_type', 'csv', '-reset_timestamps', '1', '-segment_start_number', '1'],
             B.length ? ['-segment_frames', B.join(',')] : ['-segment_time', '999999'],
             ['-progress', 'pipe:1', '-nostats', path.join(tmp, 'p_%05d' + ext)]);
@@ -2411,8 +2415,11 @@
             if (stopped) job.cancel();
             return job.promise;
           };
-          let r = await go(exact ? ['-fps_mode', 'passthrough'] : []);
-          if (r.code !== 0 && exact && /fps_mode/.test(r.tail)) r = await go(['-vsync', 'passthrough']); // ffmpeg before 5.1
+          let vs = exact ? ['-fps_mode', 'passthrough'] : [];
+          let r = await go(vs);
+          if (r.code !== 0 && exact && /fps_mode/.test(r.tail)) { vs = ['-vsync', 'passthrough']; r = await go(vs); } // ffmpeg before 5.1
+          // an ffmpeg that doesn't take the expression: the list of times
+          if (r.code !== 0 && exact && kf === kfExpr && kfExpr && !stopped && /force_key_frames|expression|allocate memory/i.test(r.tail)) { kf = kfTimes; r = await go(vs); }
           if (r.code !== 0) throw new Error(lastLine(r.tail));
           if (onEv) onEv({ phase: 'check', pct: 100, msg: 'Checking the clips', done: total, total });
           // the pieces, in order, with their length

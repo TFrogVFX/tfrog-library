@@ -1,6 +1,6 @@
 {
-  "version": "1.12.0",
-  "notes": "Scene cut: frame-exact cuts, 1-frame scenes deleted, detailed progress, remembered folders, clips into AE. Upscale: all AMVerge upscalers, downloaded ones marked. AI search: folder picker like the left bar, look-alikes (openings) shown once. Sound player sliders reach both ends.",
+  "version": "1.12.1",
+  "notes": "Fixed: Scene cut stopped after Finding cuts (Cannot allocate memory) with more than 100 cuts on newer ffmpeg. Sound player sliders reach both ends.",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "5ed0e4e791361c4389c5924b9f64f2dceafb28cf006da307d10c50befbf420fe",
+      "sha256": "852d5c9986c5d26bfc76ff475d0e685a95adc52ca566037eb3039d4ea33a45b9",
       "size": 1851
     },
     {
@@ -34,8 +34,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "b1f8fdcedb4757a432e7f993d8393cb10267b04fe61b299983e76d733638fe20",
-      "size": 46225
+      "sha256": "396a19395534b4dd0b39a47b8c5fd3aa4a39472dab23ab174a0f91fb1020beb2",
+      "size": 47108
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -74,8 +74,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "91cc7b70a6648e20f0e5a0fa118c53d7907574d1e80500b71ac14678596f3bee",
-      "size": 184700
+      "sha256": "e80505ca9620506b0bcfa8489da03ac5c83e7571a9f9fb3e5e7899ca5a52bd9e",
+      "size": 185152
     },
     {
       "path": "js/cep.js",
@@ -84,8 +84,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "ac3be586c6b5abfb48de4954f11f698fba2cbe4a9aa44d35f2027cb4fd4bd4bc",
-      "size": 153961
+      "sha256": "9b8ac865f83a15a1bd401e5975e623c9e4108ac833a80fd0aae271d783635d94",
+      "size": 154681
     },
     {
       "path": "js/tools.js",
@@ -94,7 +94,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "53a8922b20f38e1b97aa7e471ede39cfb65b11f38f6bfa3a4830185410cfcaa3",
+      "sha256": "d054b03834f19189ac5770f0a4b8974878bae007c367e9e934acd0a66044f2a1",
       "size": 42828
     }
   ]

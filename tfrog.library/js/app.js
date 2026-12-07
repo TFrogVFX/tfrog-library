@@ -1076,6 +1076,7 @@
     $('#plName').dataset.tip = a.path;
     $('#plTime').textContent = state === 'loading' ? 'loading …' : '';
     $('#plSeek').value = 0;
+    rangeFill($('#plSeek'));
     paintPlayer();
   }
   function paintPlayer() {
@@ -1084,7 +1085,7 @@
     $('#plPlay').textContent = playing ? '❚❚' : '▶';
     if (el && el.duration) {
       $('#plTime').textContent = fmtT(el.currentTime) + ' / ' + fmtT(el.duration);
-      if (!P.seeking) $('#plSeek').value = Math.round(el.currentTime / el.duration * 1000);
+      if (!P.seeking) { const sk = $('#plSeek'); sk.value = Math.round(el.currentTime / el.duration * 1000); rangeFill(sk); }
     }
     $('#plLoop').classList.toggle('on', !!L.settings.playerLoop);
     if (a) {
@@ -1105,9 +1106,16 @@
   /* Range sliders that always reach both ends: the knob follows the pointer even beyond the slider
      (After Effects ends the drag at the panel border), the last pixels at either end snap to it,
      the mouse wheel moves it. */
+  // the filled part of the player sliders (CSS --p, 0..1)
+  function rangeFill(inp) {
+    const min = +inp.min || 0, max = inp.max === '' ? 100 : +inp.max;
+    inp.style.setProperty('--p', Math.max(0, Math.min(1, (+inp.value - min) / ((max - min) || 1))).toFixed(4));
+  }
   function edgeRange(inp, wheelStep) {
+    inp.addEventListener('input', () => rangeFill(inp));
+    rangeFill(inp);
     const set = x => {
-      const r = inp.getBoundingClientRect(), pad = Math.min(8, r.width / 6);
+      const r = inp.getBoundingClientRect(), pad = 5; // half the knob: its centre goes from 5 px to width − 5 px
       const t = Math.max(0, Math.min(1, (x - r.left - pad) / Math.max(1, r.width - 2 * pad)));
       const min = +inp.min || 0, max = inp.max === '' ? 100 : +inp.max;
       const v = String(Math.round(min + t * (max - min)));

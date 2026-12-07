@@ -367,11 +367,19 @@ body.player #player { display: flex; }
 #player button.on { color: var(--acc); border-color: var(--acc); }
 #plPlay { min-width: 30px !important; }
 #plName { flex: 0 1 auto; max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx); cursor: pointer; }
-#plSeek { flex: 1 1 auto; min-width: 40px; accent-color: var(--acc); height: 14px; }
+#plSeek { flex: 1 1 auto; min-width: 40px; }
 #plTime { flex: 0 0 auto; font-family: var(--mono); color: var(--mut); font-size: 10px; min-width: 68px; text-align: right; }
 .plv { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; color: var(--mut); }
-#plVol { width: 80px; accent-color: var(--acc); height: 14px; cursor: pointer; touch-action: none; }
-#plSeek { cursor: pointer; touch-action: none; }
+#plVol { width: 80px; }
+/* own look: the filled part and the knob go exactly to both ends (After Effects' built-in slider stops short) */
+#plSeek, #plVol { -webkit-appearance: none; appearance: none; height: 14px; margin: 0; padding: 0; background: transparent; cursor: pointer; touch-action: none; --p: 0; }
+#plSeek::-webkit-slider-runnable-track, #plVol::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--acc) 0, var(--acc) calc(5px + (100% - 10px) * var(--p)), var(--line2) calc(5px + (100% - 10px) * var(--p)), var(--line2) 100%);
+}
+#plSeek::-webkit-slider-thumb, #plVol::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 10px; margin-top: -3px; border-radius: 50%; background: var(--acc); border: 0; box-shadow: 0 0 0 2px var(--bg3); transition: transform .1s; }
+#plSeek:hover::-webkit-slider-thumb, #plVol:hover::-webkit-slider-thumb, #plSeek:active::-webkit-slider-thumb, #plVol:active::-webkit-slider-thumb { transform: scale(1.25); }
+#plSeek:focus, #plVol:focus { outline: none; }
 .plv .vi { cursor: pointer; width: 16px; text-align: center; }
 /* AI results: look-alikes */
 .bl .b-dup { display: none; pointer-events: auto; cursor: pointer; color: var(--acc); }
