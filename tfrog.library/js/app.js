@@ -119,13 +119,15 @@
   // seq: several clips one after another on the timeline (hold Ctrl)
   async function insert(assets, mode, blend, seq) {
     if (!assets.length) return;
-    const tracks = (mode === 'import' || mode === 'replace') ? {} : await prepTracks(assets);
+    const tracks = mode === 'import' ? {} : await prepTracks(assets, mode === 'replace');
     return runHost('tfLib_insert', { mode: mode || 'insert', opts: hostOpts(seq && assets.length > 1), assets: assets.map(a => withTrack(hostAsset(a, blend), tracks, a)) }, assets);
   }
   /* Audio tracks: After Effects plays only the first audio track of a file. For clips where another track is picked
-     (right-click › Audio track, or Settings › After Effects › Audio track), a WAV of that track is made once;
-     After Effects puts it under the clip and mutes the clip's own sound. Returns { key: { wav, label, n } }. */
-  async function prepTracks(assets) {
+     (right-click › Audio track, or Settings › After Effects › Audio track) the panel makes, once:
+     - a copy of the clip with that track first (picture and sound copied, not re-encoded) – one layer in AE, or
+     - a WAV of that track, which After Effects puts under the clip (the clip's own sound muted).
+     Returns { key: { clip | wav, label, n, itemName } }. Replacing a layer: only copies. */
+  async function prepTracks(assets, clipOnly) {
     const out = {};
     if (!L.ff || !CEP.available) return out;
     for (const a of assets) {
@@ -137,8 +139,10 @@
       const label = L.trackLabel(tr[ti], ti);
       // a long episode takes a moment the first time – say so if it isn't done right away
       const slow = setTimeout(() => toast('Preparing audio track ' + (ti + 1) + ' of “' + a.name + '” …'), 400);
-      try { out[a.key] = { wav: await L.trackWav(a.path, ti, tr[ti]), label: label, n: ti + 1 }; }
-      catch (e) { toast('Audio track ' + (ti + 1) + ' of “' + a.name + '” failed: ' + e.message + ' – added with track 1', true); }
+      try {
+        const t = await L.trackFor(a.path, ti, tr);
+        if (t.clip || !clipOnly) out[a.key] = Object.assign(t, { label: label, n: ti + 1, itemName: a.file + ' · ' + label });
+      } catch (e) { toast('Audio track ' + (ti + 1) + ' of “' + a.name + '” failed: ' + e.message + ' – added with track 1', true); }
       clearTimeout(slow);
     }
     return out;
@@ -185,6 +189,7 @@
     if (r.nativeDrop) return; // After Effects imported the drop itself
     const parts = [];
     if (r.added) parts.push(r.added + ' added');
+    if (r.fused) parts.push(plural(r.fused, 'clip') + ' with another audio track');
     if (r.tracks) parts.push(plural(r.tracks, 'audio track') + ' under the clip' + (r.tracks > 1 ? 's' : ''));
     if (r.replaced) parts.push(plural(r.replaced, 'layer') + ' replaced');
     if (r.imported && !r.added && !r.replaced) parts.push(r.imported + ' imported');
@@ -2152,7 +2157,9 @@
           srow('Audio track', '<select id="sTrkMode">' + opt([['first', 'First track (as After Effects does)'], ['number', 'Track number …'], ['name', 'Track whose name contains …']], (s.audioTrack && s.audioTrack.mode) || 'first') + '</select>' +
             ' <input id="sTrkN" type="number" min="1" max="32" style="width:52px" value="' + ((s.audioTrack && s.audioTrack.n) || 2) + '">' +
             ' <input id="sTrkText" type="text" spellcheck="false" placeholder="e.g. no music, dialogue" value="' + esc((s.audioTrack && s.audioTrack.text) || '') + '">',
-            'After Effects plays only the first audio track of a video. For clips with several tracks (e.g. from RawPrep: the AI version, the original, other languages) the panel can use another one: it makes a WAV of that track, puts it right under the clip and mutes the clip\'s own sound. Track number: e.g. 2 = always the second track. Name: the first track whose name or language contains one of the words (comma-separated, e.g. “no music, japanese”). Right-click a clip › Audio track picks one for that clip.') +
+            'After Effects plays only the first audio track of a video. For clips with several tracks (e.g. from RawPrep: the AI version, the original, other languages) the panel can use another one. Track number: e.g. 2 = always the second track. Name: the first track whose name or language contains one of the words (comma-separated, e.g. “no music, japanese”). Right-click a clip › Audio track picks one for that clip.') +
+          srow('… comes in as', '<select id="sTrkHow">' + opt([['clip', 'One clip – a copy with that track first'], ['wav', 'The clip + a WAV of the track under it']], s.audioTrackHow || 'clip') + '</select>',
+            'One clip: the panel copies the clip once with the picked track as its first track (picture and sound copied, not re-encoded – takes a few seconds and the clip\'s size on disk). In After Effects it is one normal layer. MOV and MP4; other files get the WAV. The clip + a WAV: the track as a WAV right under the clip, the clip\'s own sound muted – saves disk space with long episodes. Both are kept in %LOCALAPPDATA%\\tfrog\\Library\\Audio tracks.') +
           schk('sDrop', s.dropCleanup, 'Tidy up after drag & drop', 'After dropping into a comp: move the footage into the project structure above, merge duplicates and apply the folder\'s blend mode / scale.'))],
       ['updates', 'Updates',
         sgroup('Updates',
@@ -2193,6 +2200,7 @@
       bindSel('#sTheme', 'theme', () => applyTheme());
       bindSel('#sHover', 'hoverMode', () => L.queueAll());
       bindSel('#sFit', 'fit');
+      bindSel('#sTrkHow', 'audioTrackHow');
       const trk = () => {
         const mode = $('#sTrkMode', md).value;
         $('#sTrkN', md).style.display = mode === 'number' ? '' : 'none';
@@ -2885,7 +2893,7 @@
     if (!r || !r.ok) { toast('Error: ' + ((r && r.error) || 'unknown'), true); return; }
     const items = [];
     for (const it of r.items) {
-      const a = L.get(Core.normKey(it.path));
+      const a = L.assetForFile(it.path);
       if (a) items.push({ id: it.id, segs: segsFor(a) });
     }
     if (!items.length) { if (quiet !== true) toast('Nothing from the library is in this project yet.'); return; }
@@ -3419,7 +3427,7 @@
       IP.t = Date.now();
       if (!r || !r.ok) return;
       const set = new Set();
-      (r.items || []).forEach(it => { const k = Core.normKey(it.path); if (L.get(k)) set.add(k); });
+      (r.items || []).forEach(it => { const a = L.assetForFile(it.path); if (a) set.add(a.key); });
       const sig = Array.from(set).sort().join('|');
       if (sig === IP.sig) return;
       IP.sig = sig;

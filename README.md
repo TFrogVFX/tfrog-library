@@ -158,7 +158,7 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 - **Upscale** – every upscaler AMVerge has (Fallin Soft / Fallin Strong / ShuffleCUGAN, Real-ESRGAN, ArtCNN, Anime4K); **✓** = downloaded, the others are downloaded the first time (or copied from AMVerge if it already has them). 2× or 4× (what the model can), file quality and a size limit. Videos, pictures and image sequences.
 - **Depth map** – Depth Anything V2 (Small / Base / Large), grayscale (white = near) or colors, detail.
 - Both run AMVerge's open AI tools (`python -m amverge …`) on your graphics card – in the panel's own AI install (see *AI search › Install AI*) or AMVerge 2's.
-- Results go into a subfolder next to the file (*Upscaled*, *Depth maps*), next to it, or a folder you choose. **Then in After Effects:** *Replace the layer* (upscale: the picked layer gets the new file and is scaled so it stays the same size in the comp), *Add above the layer* (depth map: same timing and position), *Import into the project* or nothing.
+- Results go into a subfolder next to the file (*Upscaled*, *Depth maps*), next to it, or a folder you choose. **Then in After Effects:** *Replace the layer* (upscale: the picked layer gets the new file and is scaled so it stays the same size in the comp; its anchor point goes to the middle of the clip and the clip to the middle of the comp – unless they are animated), *Add above the layer* (depth map: same timing and position), *Import into the project* or nothing.
 
 **Scene cut** – finds the cuts in a video and splits it into its scenes, like AMVerge: **AI (TransNetV2)** or **Simple** (ffmpeg's scene change detection – works without the AI). Sensitivity, very short scenes merged into the one before. Everything is cut by frame number, so every clip starts exactly on its first frame.
 - **1-frame scenes** (a flash, a frame left over at a cut): *Delete them* (default – no clip for it, in AE the piece is removed) or *Keep them*.
@@ -189,10 +189,11 @@ After Effects plays only the **first audio track** of a video – a clip from Ra
 - **Right-click a clip › Audio track in After Effects** – every track with its name, language and channels (*2 · Japanese · Original · stereo*). Pick one; **Automatic** follows the rule below. Works on several selected clips at once.
 - **⚙ › After Effects › Audio track** – the rule for all clips: *First track* (as After Effects does), *Track number …* (e.g. always 2), or *Track whose name contains …* – the first track whose name or language contains one of the words (comma-separated, e.g. `dialogue, japanese`).
 - Cards with several tracks show **♪2/3** (the track After Effects gets / how many there are); the tooltip lists them all. The sound player (▶ / Space) plays that track, so you hear what you get.
-- **Adding to the comp** (double-click, Enter, drag, one after another): for any track but the first, the panel makes a WAV of that track once, puts it **right under the clip** with the same timing and **mutes the clip's own sound**. The WAV lands in the same project folder as the clip.
-- **Scene cut › Put them where the scenes are** does the same for every clip. If the source layer's sound was already off (e.g. a track below it plays), the clips stay silent too.
+- **Adding to the comp** (double-click, Enter, drag, one after another, *Replace selected layers*): for any track but the first, the clip comes in as **one layer** – a copy of the clip with the picked track as its first track (picture and sound copied, not re-encoded: a few seconds, and the clip's size on disk). It is named like the clip plus the track (*ep01.mov · Japanese · Original*). MOV and MP4 – other files get the WAV below.
+- **⚙ › After Effects › … comes in as › The clip + a WAV of the track under it** instead puts a WAV of the track right under the clip (same timing) and mutes the clip's own sound – saves disk space with long episodes.
+- **Scene cut** (*Import into the project* / *Put them where the scenes are*) does the same for every clip. With the WAV setting: if the source layer's sound was already off (e.g. a track below it plays), the clips stay silent too.
 - **Sound in space** reads the picked track as well.
-- The WAVs are kept in `%LOCALAPPDATA%\tfrog\Library\Audio tracks` (After Effects refers to them – they are not part of the thumbnails and *Clean up* doesn't touch them).
+- The copies and WAVs are kept in `%LOCALAPPDATA%\tfrog\Library\Audio tracks` (After Effects refers to them – they are not part of the thumbnails and *Clean up* doesn't touch them). The green **AE** badge and *Sort imported items now* treat them like the clip they were made from.
 
 Clips cut by Scene cut keep **all** audio tracks of the video (with names and languages), so the choice works on them too. Premiere shows every track of a file anyway.
 
@@ -223,7 +224,7 @@ Folders with thousands of clips stay fast: only the visible cards exist in the p
 - Settings, favorites, collections, filter buttons: `%APPDATA%\tfrog\library\settings.json`
 - Ratings, labels, tags: `%APPDATA%\tfrog\library\library-meta.json`
 - Downloaded ffmpeg: `%APPDATA%\tfrog\library\ffmpeg`
-- WAVs of picked audio tracks: `%LOCALAPPDATA%\tfrog\Library\Audio tracks`
+- Copies / WAVs of picked audio tracks: `%LOCALAPPDATA%\tfrog\Library\Audio tracks`
 - Own AI install: `%LOCALAPPDATA%\tfrog\Library\AI` (`venv/` Python + packages, `hf/` and `amverge/` models). ⚙ › *Updates* › *AI*: what is installed, *Check for updates*, *Update packages* (PyTorch, amverge, transformers …), *Open folder*, *Remove*, and every model on its own – *Download*, *Update* (when a newer one is online), *Re-download*, ×, or *Copy from AMVerge* when AMVerge 2 already downloaded it.
 - Thumbnails: **one thumbnail folder** – `%LOCALAPPDATA%\tfrog\Library\Thumbnails` – with one subfolder per library folder (`030_Grunge-1a2b3c4d/` with `thumbs/`, `strips/`, `audio/`, `previews/`, `ai/`, `index.json`). ⚙ › *Thumbnails*: another place (e.g. a fast SSD), *Open*, *Clean up* (deletes thumbnails of folders no longer in the library), or *Inside each library folder* (hidden `.tfrog_library`, travels with the library). Switching moves the existing thumbnails – nothing is made twice. Thumbnails from older versions (inside the library folders) are moved into the thumbnail folder automatically.
 

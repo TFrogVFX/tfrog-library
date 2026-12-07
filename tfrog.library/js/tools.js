@@ -215,7 +215,7 @@
         field('Colors', sel('tDpCmap', CMAPS, o.depth.cmap, o.depth.look !== 'color' ? ' disabled' : '')) +
         field('Detail', sel('tDpSize', DETAIL, o.depth.size), 'Size the model looks at. Higher = finer edges, slower.');
     const common = sc ? '' : field('Save to', sel('tWhere', whereOpts(), whereVal()), 'Subfolder: "' + (up ? 'Upscaled' : 'Depth maps') + '" next to each file. Folders you choose stay in the list. Results in a library folder show up in the library too.' + (o.where === 'custom' && o.dir ? ' Now: ' + o.dir : '')) +
-      field('Then in After Effects', sel('tAe', AE_DO[tab], o.ae[tab]), up ? 'Replace: the layer you picked in AE gets the upscaled file – scaled so it stays the same size in the comp.' : 'Add: the depth map goes right above the layer, same timing and position.');
+      field('Then in After Effects', sel('tAe', AE_DO[tab], o.ae[tab]), up ? 'Replace: the layer you picked in AE gets the upscaled file – scaled so it stays the same size in the comp, with its anchor point in the middle of the clip and the clip in the middle of the comp.' : 'Add: the depth map goes right above the layer, same timing and position.');
     $('#tlBody').innerHTML =
       '<div class="tl-main"><div class="tl-prev" id="tlPrev"></div><div class="tl-list" id="tlList"></div></div>' +
       '<div class="tl-note" id="tlNote"></div>' +
@@ -640,16 +640,20 @@
             it.doneMsg = A.plural(res.files.length, 'clip') + (extra.length ? ' · ' + extra.join(' · ') : '');
             if (aeStep && res.files.length) {
               progEv(it, { phase: 'ae', pct: 10 });
-              // After Effects plays only the first audio track: for another picked track every clip gets a WAV of it
+              // After Effects plays only the first audio track: for another picked track every clip goes in as a copy
+              // with that track first (or with a WAV of it under the clip – ⚙ › After Effects › Audio track)
               let trackLabel = '';
-              if (c.ae === 'place') {
-                const ft = await L.fileTracks(it.src.path).catch(() => null);
-                if (ft && ft.pick) {
-                  trackLabel = L.trackLabel(ft.tracks[ft.pick], ft.pick);
-                  for (let k = 0; k < res.clips.length && !run.stop; k++) {
-                    progEv(it, { phase: 'ae', pct: 10 + 20 * k / res.clips.length });
-                    try { res.clips[k].wav = await L.trackWav(res.clips[k].path, ft.pick, ft.tracks[ft.pick]); } catch (e) { /* that clip keeps its first track */ }
-                  }
+              const ft = await L.fileTracks(it.src.path).catch(() => null);
+              if (ft && ft.pick) {
+                trackLabel = L.trackLabel(ft.tracks[ft.pick], ft.pick);
+                for (let k = 0; k < res.clips.length && !run.stop; k++) {
+                  progEv(it, { phase: 'ae', pct: 10 + 20 * k / res.clips.length });
+                  const cl = res.clips[k];
+                  try {
+                    const t = await L.trackFor(cl.path, ft.pick, ft.tracks);
+                    if (t.clip) { cl.clip = t.clip; cl.itemName = Core.path.basename(cl.path) + ' · ' + trackLabel; }
+                    else if (c.ae === 'place') cl.wav = t.wav;
+                  } catch (e) { /* that clip keeps its first track */ }
                 }
               }
               progEv(it, { phase: 'ae', pct: 30 });

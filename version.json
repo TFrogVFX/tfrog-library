@@ -1,6 +1,6 @@
 {
-  "version": "1.13.0",
-  "notes": "Pick which audio track of a clip After Effects gets (right-click › Audio track, or a rule in ⚙ › After Effects) – the panel puts a WAV of it under the clip. Scene cut keeps every audio track.",
+  "version": "1.13.1",
+  "notes": "A picked audio track now comes in as one clip (a copy with that track first) instead of a WAV under it; upscaled layers are centered (anchor point and comp).",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "69e5302327f959431bbc590b9037770ce6524597a16d623d2d21fe0bcc4ec563",
+      "sha256": "4e7fcec4f7b5d18626f2f9d4f27fa552d212b394dfdbd8b97fda0bd1e46a1a66",
       "size": 1851
     },
     {
@@ -74,8 +74,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "7bb7d845d9a8673e135dadfe882fb103d33fa5dbd40c04364c26edd7c3b3268e",
-      "size": 194387
+      "sha256": "f5df3a6b8c721c3df3439f8ac8e938d0d58d6fbbd628fa092127979e0e5deeca",
+      "size": 195379
     },
     {
       "path": "js/cep.js",
@@ -84,18 +84,18 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "2cb3d95098f896710ace3ac54e1229020d9e865615d5cdc6df284a599b822fc8",
-      "size": 169381
+      "sha256": "9eec86ed6806b23a5015271dcfb9897924a7f309ec503ba840a26cf1e6045c90",
+      "size": 173416
     },
     {
       "path": "js/tools.js",
-      "sha256": "f8f917ac6cc8d41ce4ad717c43df7c272dd2a75a02b20ed069728c6990d11806",
-      "size": 98215
+      "sha256": "e2ffdade67291872a74542298d1b3bbc2add0d1a773ce0e12b7ce0e09e4a2d01",
+      "size": 98587
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "76ed8c9fd10a6f2a0486dcad1158f4d63563a77788309daba14dbefb2d9e5b0f",
-      "size": 46974
+      "sha256": "ab07dcea43e45a51507fc181f6b1662212ba22f120edc6a63e7a888efd794650",
+      "size": 49500
     }
   ]
 }

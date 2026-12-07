@@ -163,6 +163,7 @@ function _tfImport(a, opts, map) {
     }
     item = app.project.importFile(io);
     try { item.parentFolder = _tfTargetFolder(opts, a.folder, a.segs); } catch (e2) {}
+    if (a.itemName) { try { item.name = a.itemName; } catch (e3) {} }
     if (item instanceof FootageItem) {
         if (!map[key]) map[key] = [];
         map[key].push(item);
@@ -225,6 +226,16 @@ function _tfAddLayer(comp, item, a, opts, target, at) {
 
 /* Audio tracks: After Effects plays only the first audio track of a file. For another track the panel hands over
    a WAV of it - it goes right under the video layer with the same timing, and the video's own sound is muted. */
+// the asset with the copy of the clip whose first audio track is the picked one (one layer in AE)
+function _tfWithClip(a) {
+    var b = {}, k;
+    for (k in a) { if (a.hasOwnProperty(k)) b[k] = a[k]; }
+    b.path = a.track.clip;
+    b.itemName = a.track.itemName || null;
+    b.track = null;
+    return b;
+}
+
 function _tfWavItem(wav, map, fold, nm) {
     var k = _tfNorm(wav), it, f;
     if (map[k] && map[k].length) return map[k][0];
@@ -264,7 +275,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.13.0";
+var TFLIB_HOST_VERSION = "1.13.1";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -280,7 +291,7 @@ function tfLib_maxId() {
 /* mode: insert | import | replace */
 function tfLib_insert(json) {
     _tfTags = null;
-    var r = { ok: true, added: 0, imported: 0, reused: 0, replaced: 0, applied: 0, tracks: 0, msgs: [] };
+    var r = { ok: true, added: 0, imported: 0, reused: 0, replaced: 0, applied: 0, tracks: 0, fused: 0, msgs: [] };
     var p, opts, mode, assets, map, comp, target, sel, i, j, k, a, res, added, sl, a0, res0, Lq, La;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
     opts = p.opts || {};
@@ -298,6 +309,7 @@ function tfLib_insert(json) {
             if (!sel.length) throw new Error("No layers selected.");
             a0 = assets[0];
             if (!a0 || a0.type === 'preset' || a0.type === 'project') throw new Error("This asset can't replace a layer.");
+            if (a0.track && a0.track.clip) { a0 = _tfWithClip(a0); r.fused++; }
             res0 = _tfImport(a0, opts, map);
             if (res0.reused) r.reused++; else r.imported++;
             for (i = 0; i < sel.length; i++) {
@@ -322,6 +334,7 @@ function tfLib_insert(json) {
                         if (mode !== 'import') r.applied += _tfApplyPreset(a, comp, r);
                         continue;
                     }
+                    if (a.track && a.track.clip) { a = _tfWithClip(a); r.fused++; }
                     res = _tfImport(a, opts, map);
                     if (res.reused) r.reused++; else r.imported++;
                     if (comp && a.type !== 'project' && ((res.item instanceof FootageItem) || (res.item instanceof CompItem))) {
@@ -458,7 +471,7 @@ function _tfDropTracks(p) {
         sel = comp.selectedLayers;
         for (i = 0; i < p.assets.length; i++) {
             a = p.assets[i];
-            if (!a.track || !a.track.wav) continue;
+            if (!a.track || !(a.track.wav || a.track.clip)) continue;
             fold = null;
             try { fold = _tfTargetFolder(p.opts || {}, a.folder, a.segs); } catch (e0) {}
             for (s = 0; s < sel.length; s++) {
@@ -467,7 +480,11 @@ function _tfDropTracks(p) {
                 try { f = L.source && L.source.file; } catch (e1) {}
                 if (!f || _tfNorm(f.fsName) !== _tfNorm(a.path)) continue;
                 try { if (!L.audioEnabled) continue; } catch (e2) {}
-                try { _tfTrackUnder(comp, L, _tfWavItem(a.track.wav, map, fold, a.name + " \u00B7 " + a.track.label), a.track.label); n++; } catch (e3) {}
+                try {
+                    if (a.track.clip) L.replaceSource(_tfWavItem(a.track.clip, map, fold, a.track.itemName), false);
+                    else _tfTrackUnder(comp, L, _tfWavItem(a.track.wav, map, fold, a.name + " \u00B7 " + a.track.label), a.track.label);
+                    n++;
+                } catch (e3) {}
             }
         }
     } catch (e) {}
@@ -653,6 +670,31 @@ function _tfMatchLayer(dst, src, ratio) {
         _tfScaleProp(dst.property("ADBE Transform Group").property("ADBE Scale"), 1 / ratio);
     }
 }
+// anchor point in the middle of the clip, the layer in the middle of the comp (not when they are animated)
+function _tfCenter(L, comp, item) {
+    var tg, ap, pos, v, x, y;
+    if (!L || !comp || !item || !item.width || !item.height) return false;
+    try {
+        tg = L.property("ADBE Transform Group");
+        ap = tg.property("ADBE Anchor Point");
+        pos = tg.property("ADBE Position");
+        if (ap.numKeys > 0 || ap.expressionEnabled) return false;
+        if (pos.dimensionsSeparated) {
+            x = tg.property("ADBE Position_0");
+            y = tg.property("ADBE Position_1");
+            if (x.numKeys > 0 || y.numKeys > 0 || x.expressionEnabled || y.expressionEnabled) return false;
+            x.setValue(comp.width / 2);
+            y.setValue(comp.height / 2);
+        } else {
+            if (pos.numKeys > 0 || pos.expressionEnabled) return false;
+            v = pos.value;
+            pos.setValue(v.length > 2 ? [comp.width / 2, comp.height / 2, v[2]] : [comp.width / 2, comp.height / 2]);
+        }
+        v = ap.value;
+        ap.setValue(v.length > 2 ? [item.width / 2, item.height / 2, v[2]] : [item.width / 2, item.height / 2]);
+        return true;
+    } catch (e) { return false; }
+}
 /* A tool's result into the project: { mode: import|add|replace, kind, items: [{ path, name, src: { comp, layer, lid, layerName, item }, segs }] } */
 function tfLib_toolResult(json) {
     var p, r = { ok: true, imported: 0, added: 0, replaced: 0, msgs: [] }, map, i, x, it, srcItem, L, comp, nl, ratio, io, f, oldW;
@@ -689,6 +731,8 @@ function tfLib_toolResult(json) {
                         _tfScaleProp(L.property("ADBE Transform Group").property("ADBE Anchor Point"), ratio);
                         _tfScaleProp(L.property("ADBE Transform Group").property("ADBE Scale"), 1 / ratio);
                     }
+                    // upscaled: anchor point in the middle of the clip, the clip in the middle of the comp
+                    if (p.kind === 'upscale' && _tfCenter(L, L.containingComp, it)) r.centered = (r.centered || 0) + 1;
                     r.replaced++;
                     continue;
                 }
@@ -710,6 +754,7 @@ function tfLib_toolResult(json) {
                 } else {
                     try { nl.startTime = comp.time; } catch (e6) {}
                 }
+                if (p.kind === 'upscale' && !nl.parent) _tfCenter(nl, comp, it);
                 r.added++;
             } catch (e7) { r.msgs.push(String(x.name || "") + ": " + e7.toString()); }
         }
@@ -951,7 +996,7 @@ function tfLib_sceneApply(json) {
 // mode "place" put them where the scenes are on the layer (the original is switched off) or one after another
 // at the playhead (library videos).
 function tfLib_sceneClips(json) {
-    var p, r = { ok: true, imported: 0, placed: 0, tracks: 0, msgs: [] }, i, j, x, L, comp, map, fold, items, c, it, f, tm, a, b, nl, prev, t0, srcFold, muted, wl;
+    var p, r = { ok: true, imported: 0, placed: 0, tracks: 0, fused: 0, msgs: [] }, i, j, x, L, comp, map, fold, items, c, it, f, tm, a, b, nl, prev, t0, srcFold, muted, wl;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
     app.beginUndoGroup("Library: Scene cut clips");
     try {
@@ -970,7 +1015,11 @@ function tfLib_sceneClips(json) {
                 items = [];
                 for (j = 0; j < x.clips.length; j++) {
                     c = x.clips[j];
-                    if (map[_tfNorm(c.path)]) it = map[_tfNorm(c.path)][0];
+                    if (c.clip) {
+                        // a copy whose first audio track is the picked one
+                        it = _tfWavItem(c.clip, map, fold, c.itemName || null);
+                        r.fused++;
+                    } else if (map[_tfNorm(c.path)]) it = map[_tfNorm(c.path)][0];
                     else {
                         f = new File(c.path);
                         if (!f.exists) throw new Error("File not found: " + c.path);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.13.1
+- **Audio track as one clip:** a clip with another audio track picked now comes into After Effects as **one layer** – a copy of the clip with that track as its first track (picture and sound copied, not re-encoded), named like the clip plus the track. Also for *Replace selected layers*, drag & drop and Scene cut (import and place). The WAV under the clip is still there as an option (⚙ › After Effects › *… comes in as*) and for files that aren't MOV/MP4. The AE badge and *Sort imported items now* treat the copies like the clip they were made from.
+- **Upscale:** the upscaled layer gets its anchor point in the middle of the clip and sits in the middle of the comp (replace and add; not when anchor point or position are animated).
+
 ## 1.13.0
 - **Audio track in After Effects:** After Effects plays only the first audio track of a video. Right-click a clip › *Audio track in After Effects* picks another one (name, language, channels are listed), or set a rule for all clips in ⚙ › After Effects › *Audio track* (track number, or a word in the track's name such as “dialogue” or “japanese”). When the clip is added to a comp, the panel makes a WAV of that track once, puts it right under the clip with the same timing and mutes the clip's own sound – also for Scene cut › *Put them where the scenes are* and after a drag.
 - Cards with several audio tracks show **♪2/3**; the tooltip lists the tracks; the sound player and *Sound in space* use the picked track.

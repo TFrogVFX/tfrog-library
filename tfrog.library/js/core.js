@@ -90,6 +90,7 @@
     aboveSelection: true,
     atPlayhead: true,
     audioTrack: { mode: 'first', n: 2, text: '' }, // which audio track of a video goes to AE (AE plays only the first)
+    audioTrackHow: 'clip',   // clip: a copy of the clip with that track first (one layer) · wav: a WAV of it under the clip
     fit: 'none',
     dropCleanup: true,
     audioHover: false,
@@ -1522,10 +1523,81 @@
         if (r.code !== 0 || !exists(tmp)) { try { fs.unlinkSync(tmp); } catch (e) { /* ignore */ } throw new Error(lastLine(r.err)); }
         try { fs.unlinkSync(out); } catch (e) { /* not there */ }
         fs.renameSync(tmp, out);
+        this._trkRegSet(out, file);
         return out;
       })().finally(() => this._wav.delete(key));
       this._wav.set(key, p);
       return p;
+    }
+    /* A copy of a clip with the picked audio track as its FIRST track – picture and sound copied, not re-encoded,
+       the other tracks follow. After Effects then plays that track and the clip stays one layer.
+       Only MOV / MP4 (what After Effects imports and what takes the copied streams); else an error. */
+    trackClip(file, idx, tracks) {
+      if (!this.ff) return Promise.reject(new Error('ffmpeg is needed'));
+      const ext = path.extname(file).toLowerCase();
+      const fmt = { '.mov': 'mov', '.mp4': 'mp4', '.m4v': 'mp4' }[ext];
+      if (!fmt) return Promise.reject(Object.assign(new Error('only MOV / MP4 can be copied with another first track'), { noClip: true }));
+      this._clip = this._clip || new Map();
+      const key = normKey(file) + '#' + idx;
+      if (this._clip.has(key)) return this._clip.get(key);
+      const p = (async () => {
+        const st = fs.statSync(file);
+        const h = sha(normKey(file) + '|' + st.size + '|' + Math.round(st.mtimeMs)).slice(0, 8);
+        const dir = audioTrackDir();
+        await fsp.mkdir(dir, { recursive: true });
+        const out = path.join(dir, safeName(stem(path.basename(file))) + ' [track ' + (idx + 1) + '] ' + h + ext);
+        if (exists(out) && fs.statSync(out).size > 0) { this._trkRegSet(out, file); return out; }
+        const n = Math.max((tracks || []).length, idx + 1);
+        const maps = ['-map', '0:V:0', '-map', '0:a:' + idx];
+        for (let j = 0; j < n; j++) if (j !== idx) maps.push('-map', '0:a:' + j + '?');
+        const tmp = out + '.part';
+        const r = await run(this.ff.path, PRE.concat(['-i', file], maps, ['-c', 'copy', '-map_metadata', '0', '-disposition:a', '0', '-disposition:a:0', 'default', '-f', fmt, tmp]), 30 * 60000);
+        if (r.code !== 0 || !exists(tmp)) { try { fs.unlinkSync(tmp); } catch (e) { /* ignore */ } throw new Error(lastLine(r.err)); }
+        try { fs.unlinkSync(out); } catch (e) { /* not there */ }
+        fs.renameSync(tmp, out);
+        this._trkRegSet(out, file);
+        return out;
+      })().finally(() => this._clip.delete(key));
+      this._clip.set(key, p);
+      return p;
+    }
+    // what After Effects gets for a picked track: { clip } (one layer) or { wav } (under the clip) – see audioTrackHow
+    async trackFor(file, idx, tracks) {
+      if (this.settings.audioTrackHow !== 'wav') {
+        try { return { clip: await this.trackClip(file, idx, tracks) }; }
+        catch (e) { if (!e.noClip) console.warn('[tfrog] track clip:', e.message); }
+      }
+      return { wav: await this.trackWav(file, idx, tracks && tracks[idx]) };
+    }
+    // which library file a track copy / WAV was made from (so the AE badge and "Sort imported items" know it)
+    _trkReg() {
+      if (!this._tr) {
+        const j = readJson(path.join(this.dir, 'audio-tracks.json'), null);
+        this._tr = j && j.m && typeof j.m === 'object' ? j : { v: 1, m: {} };
+      }
+      return this._tr;
+    }
+    _trkRegSet(out, src) {
+      const reg = this._trkReg(), k = normKey(out);
+      if (reg.m[k] === src) return;
+      reg.m[k] = src;
+      clearTimeout(this._trT);
+      this._trT = setTimeout(() => this._trkFlush(), 1000);
+    }
+    _trkFlush() {
+      clearTimeout(this._trT);
+      this._trT = null;
+      if (!this._tr) return;
+      for (const k of Object.keys(this._tr.m)) if (!exists(k)) delete this._tr.m[k];
+      try { writeJsonSync(path.join(this.dir, 'audio-tracks.json'), this._tr); } catch (e) { /* ignore */ }
+    }
+    trackSource(p) { return this._trkReg().m[normKey(p)] || null; }
+    // the library asset of a file in the AE project – also for the copies / WAVs of a picked track
+    assetForFile(p) {
+      const a = this.get(normKey(p));
+      if (a) return a;
+      const src = this.trackSource(p);
+      return src ? this.get(normKey(src)) || null : null;
     }
     audioTrackDir() { return audioTrackDir(); }
 
@@ -2964,6 +3036,7 @@
     flushAll() {
       this.flushSettings();
       this.flushMeta();
+      if (this._trT) this._trkFlush();
       this.caches.forEach(c => c.flush());
     }
 
