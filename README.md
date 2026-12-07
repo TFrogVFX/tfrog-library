@@ -1,6 +1,6 @@
 # Library – asset browser for After Effects
 
-A panel for After Effects (by tfrog) that turns a folder structure into a browsable library: overlays, images, green screens, image sequences (also EXR), audio, AEP projects and FFX presets – with thumbnails, frame scrubbing on hover, AI search, favorites. Double-click or drag an asset into After Effects to add it to the active comp.
+A panel for After Effects that turns a folder structure into a browsable library: overlays, images, green screens, image sequences (also EXR), audio, AEP projects and FFX presets – with thumbnails, frame scrubbing on hover, AI search, favorites. Double-click or drag an asset into After Effects to add it to the active comp.
 
 ## Install (from GitHub)
 
@@ -29,7 +29,7 @@ Folders become categories:
 ```
 Library/
 ├─ Overlays/
-│  ├─ _tfrog.json             ← optional: {"blendMode": "screen"}
+│  ├─ _library.json           ← optional: {"blendMode": "screen"}
 │  ├─ LightLeaks/
 │  │  ├─ leak_01.mov
 │  │  └─ leak_01.preview.webm ← optional: your own hover preview
@@ -50,7 +50,7 @@ Adding things:
 - **Drag assets onto a folder on the left** to move them (sidecar previews and sequences move along).
 - New files in the library folders are picked up automatically (folder watching), F5 rescans.
 
-### Folder settings (`_tfrog.json`)
+### Folder settings (`_library.json`)
 Right-click a folder › **Folder settings**. They apply to the folder and all subfolders:
 
 | Key         | Values                                                                 |
@@ -66,7 +66,7 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 **EXR** (also from Houdini/Karma, Nuke, Blender …) is shown converted from linear to sRGB. For a sequence only 11 frames are read (thumbnail + hover strip), so even long 4K EXR sequences are quick. Multi-layer EXRs: the RGBA/beauty layer is used.
 
 ### Scene thumbnails of cutters (AMVerge …)
-Scene cutters like AMVerge save a picture next to every clip (`Show_0001.mp4` + `Show_0001.jpg`). Such a picture – same name as a clip in the same folder – is **used as the clip's thumbnail**: it is not listed as an asset or image sequence, and the panel makes no second thumbnail (saves disk space; thumbnails show up at once). ⚙ › *General* › *Pictures named like a clip are its thumbnail* switches it off; per folder `"pairThumbs": false` in `_tfrog.json`.
+Scene cutters like AMVerge save a picture next to every clip (`Show_0001.mp4` + `Show_0001.jpg`). Such a picture – same name as a clip in the same folder – is **used as the clip's thumbnail**: it is not listed as an asset or image sequence, and the panel makes no second thumbnail (saves disk space; thumbnails show up at once). ⚙ › *General* › *Pictures named like a clip are its thumbnail* switches it off; per folder `"pairThumbs": false` in `_library.json`.
 
 ### Own previews
 `<name>.preview.jpg|png|webp|gif` next to an asset replaces its thumbnail, `<name>.preview.webm|mp4` its hover preview. Inside a sequence folder `preview.png` / `_preview.png` works too.
@@ -123,7 +123,7 @@ Folders the panel creates in AE carry a small tag in their comment (`[lib:…]`)
 - Right-click an asset: **Rating** (★1–5, keys `1`–`5`, `0` removes), **Label** (7 colors, shown as a dot and a line under the thumbnail), **Tags …** (`T`) and **Add to collection …**. All work on several selected assets at once.
 - **Tags** are found by the normal search; `#fire` shows only assets with a tag that starts with “fire”.
 - **Collections** appear under *Recently used* in the left bar – drag assets onto them to add, right-click to rename/delete. An asset can be in many collections; the files are not moved or copied.
-- Kept in `%APPDATA%\tfrog\library\library-meta.json` (not in the files). Moving a file inside the panel keeps its rating, label, tags and collections.
+- Kept in `%APPDATA%\Library for After Effects\library-meta.json` (not in the files). Moving a file inside the panel keeps its rating, label, tags and collections.
 
 ### Filter buttons
 
@@ -135,7 +135,7 @@ Next to *All / Video / Image …*:
 
 Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe what you're looking for and press Enter – clips and images are sorted by how well they match. It uses Google's **SigLIP 2** (`google/siglip2-so400m-patch16-naflex`) on your graphics card and looks at the thumbnail plus the 10 frames of the hover strip of every clip.
 
-- **Install AI** (⚙ › Updates › *Install own AI …*, or the button wherever AI is missing): one click puts everything into **one folder** (`%LOCALAPPDATA%\tfrog\Library\AI`, or one you pick) – its own Python 3.12, PyTorch for your graphics card (CUDA version picked from the NVIDIA driver, CPU without NVIDIA) and the AI parts for AI search, Upscale, Depth map and Scene cut, plus the models you tick (≈ 8 GB with SigLIP 2). Independent of AMVerge and of any other Python; nothing outside that folder is changed. *Remove* deletes the folder again.
+- **Install AI** (⚙ › Updates › *Install own AI …*, or the button wherever AI is missing): one click puts everything into **one folder** (`%LOCALAPPDATA%\Library for After Effects\AI`, or one you pick) – its own Python 3.12, PyTorch for your graphics card (CUDA version picked from the NVIDIA driver, CPU without NVIDIA) and the AI parts for AI search, Upscale, Depth map and Scene cut, plus the models you tick (≈ 8 GB with SigLIP 2). Independent of AMVerge and of any other Python; nothing outside that folder is changed. *Remove* deletes the folder again.
 - **With AMVerge:** without an own install the panel uses AMVerge 2's environment (Python + models) automatically. Once installed, the own one is used – tick *Prefer AMVerge's AI* to switch back.
 - Any other Python: ⚙ › *AI search* › *Python* – with `torch`, `transformers`, `pillow` and `numpy` (and `amverge` for the tools).
 - The index is built in the background after the thumbnails (status bar: *AI index · N*) and stored next to the thumbnails (`ai/`). Only new or changed files are indexed again.
@@ -193,7 +193,7 @@ After Effects plays only the **first audio track** of a video – a clip from Ra
 - **⚙ › After Effects › … comes in as › The clip + a WAV of the track under it** instead puts a WAV of the track right under the clip (same timing) and mutes the clip's own sound – saves disk space with long episodes.
 - **Scene cut** (*Import into the project* / *Put them where the scenes are*) does the same for every clip. With the WAV setting: if the source layer's sound was already off (e.g. a track below it plays), the clips stay silent too.
 - **Sound in space** reads the picked track as well.
-- The copies and WAVs are kept in `%LOCALAPPDATA%\tfrog\Library\Audio tracks` (After Effects refers to them – they are not part of the thumbnails and *Clean up* doesn't touch them). The green **AE** badge and *Sort imported items now* treat them like the clip they were made from.
+- The copies and WAVs are all kept in **one folder** – `%LOCALAPPDATA%\Library for After Effects\Audio track copies`. **⚙ › Thumbnails › Audio track copies** shows how much space they take, opens the folder, lets you pick another one, and **Delete all** frees the space (projects that use them show them as missing until you add the clips again – the panel makes them again then). The green **AE** badge and *Sort imported items now* treat them like the clip they were made from.
 
 Clips cut by Scene cut keep **all** audio tracks of the video (with names and languages), so the choice works on them too. Premiere shows every track of a file anyway.
 
@@ -216,17 +216,17 @@ Folders with thousands of clips stay fast: only the visible cards exist in the p
 
 ## Look
 
-⚙ › *General* › *Theme*: **After Effects** (default) takes AE's panel color, highlight color and UI font – including the brightness set in AE's Preferences › Appearance – and uses AE-like compact spacing. **tfrog** is the dark/lime look.
+⚙ › *General* › *Theme*: **After Effects** (default) takes AE's panel color, highlight color and UI font – including the brightness set in AE's Preferences › Appearance – and uses AE-like compact spacing. **Dark + lime** is the panel's own dark look.
 
 ## Where things are
 
-- Panel: `%APPDATA%\Adobe\CEP\extensions\tfrog.library`
-- Settings, favorites, collections, filter buttons: `%APPDATA%\tfrog\library\settings.json`
-- Ratings, labels, tags: `%APPDATA%\tfrog\library\library-meta.json`
-- Downloaded ffmpeg: `%APPDATA%\tfrog\library\ffmpeg`
-- Copies / WAVs of picked audio tracks: `%LOCALAPPDATA%\tfrog\Library\Audio tracks`
-- Own AI install: `%LOCALAPPDATA%\tfrog\Library\AI` (`venv/` Python + packages, `hf/` and `amverge/` models). ⚙ › *Updates* › *AI*: what is installed, *Check for updates*, *Update packages* (PyTorch, amverge, transformers …), *Open folder*, *Remove*, and every model on its own – *Download*, *Update* (when a newer one is online), *Re-download*, ×, or *Copy from AMVerge* when AMVerge 2 already downloaded it.
-- Thumbnails: **one thumbnail folder** – `%LOCALAPPDATA%\tfrog\Library\Thumbnails` – with one subfolder per library folder (`030_Grunge-1a2b3c4d/` with `thumbs/`, `strips/`, `audio/`, `previews/`, `ai/`, `index.json`). ⚙ › *Thumbnails*: another place (e.g. a fast SSD), *Open*, *Clean up* (deletes thumbnails of folders no longer in the library), or *Inside each library folder* (hidden `.tfrog_library`, travels with the library). Switching moves the existing thumbnails – nothing is made twice. Thumbnails from older versions (inside the library folders) are moved into the thumbnail folder automatically.
+- Panel: `%APPDATA%\Adobe\CEP\extensions\Library for After Effects`
+- Settings, favorites, collections, filter buttons: `%APPDATA%\Library for After Effects\settings.json`
+- Ratings, labels, tags: `%APPDATA%\Library for After Effects\library-meta.json`
+- Downloaded ffmpeg: `%APPDATA%\Library for After Effects\ffmpeg`
+- Copies / WAVs of picked audio tracks: `%LOCALAPPDATA%\Library for After Effects\Audio track copies`
+- Own AI install: `%LOCALAPPDATA%\Library for After Effects\AI` (`venv/` Python + packages, `hf/` and `amverge/` models). ⚙ › *Updates* › *AI*: what is installed, *Check for updates*, *Update packages* (PyTorch, amverge, transformers …), *Open folder*, *Remove*, and every model on its own – *Download*, *Update* (when a newer one is online), *Re-download*, ×, or *Copy from AMVerge* when AMVerge 2 already downloaded it.
+- Thumbnails: **one thumbnail folder** – `%LOCALAPPDATA%\Library for After Effects\Thumbnails` – with one subfolder per library folder (`030_Grunge-1a2b3c4d/` with `thumbs/`, `strips/`, `audio/`, `previews/`, `ai/`, `index.json`). ⚙ › *Thumbnails*: another place (e.g. a fast SSD), *Open*, *Clean up* (deletes thumbnails of folders no longer in the library), or *Inside each library folder* (hidden `.library_thumbnails`, travels with the library). Switching moves the existing thumbnails – nothing is made twice. Thumbnails from older versions (inside the library folders) are moved into the thumbnail folder automatically.
 
 ## Troubleshooting
 
@@ -236,6 +236,10 @@ Folders with thousands of clips stay fast: only the visible cards exist in the p
 - **Nothing happens when dropping:** After Effects needs an active comp (click into the timeline or comp viewer once).
 - **Debugging:** with the panel open, open `http://localhost:8099` in Chrome.
 - **Uninstall:** `uninstall.bat` (or remove it in the ZXP Installer).
+
+## Folders and names
+
+All of the panel's folders are named **Library for After Effects** – the panel itself in `Adobe\CEP\extensions`, the settings in `%APPDATA%`, thumbnails / AI / audio track copies in `%LOCALAPPDATA%`; folder settings are `_library.json`, thumbnails inside a library folder `.library_thumbnails`. Versions before 1.14 used folders named after tfrog: the panel moves them once by itself (a folder that is in use stays and keeps working until the next start), copies itself into the new panel folder and asks for one restart of After Effects. **⚙ › About** says who made it.
 
 ## Development
 
@@ -265,7 +269,7 @@ git push
 For live development, link the repo instead of copying it (the in-panel updater is switched off for linked installs – use `git pull`):
 
 ```
-mklink /J "%APPDATA%\Adobe\CEP\extensions\tfrog.library" "C:\path\to\tfrog-library\tfrog.library"
+mklink /J "%APPDATA%\Adobe\CEP\extensions\Library for After Effects" "C:\path\to\tfrog-library\tfrog.library"
 ```
 
 Fonts: Space Grotesk and JetBrains Mono (SIL Open Font License, see `tfrog.library/fonts`).

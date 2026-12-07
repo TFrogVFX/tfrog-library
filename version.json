@@ -1,6 +1,6 @@
 {
-  "version": "1.13.1",
-  "notes": "A picked audio track now comes in as one clip (a copy with that track first) instead of a WAV under it; upscaled layers are centered (anchor point and comp).",
+  "version": "1.14.0",
+  "notes": "Copies of clips with another audio track are kept in one folder you can open or empty (Settings › Thumbnails); the panel's folders are now named “Library for After Effects” and move by themselves – restart After Effects once.",
   "files": [
     {
       "path": ".debug",
@@ -14,23 +14,23 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "4e7fcec4f7b5d18626f2f9d4f27fa552d212b394dfdbd8b97fda0bd1e46a1a66",
+      "sha256": "0f6bf0c4ef25fd2c1f346edfc3b51445e6bdd9e2ccd744ba4d26a294c57e8410",
       "size": 1851
     },
     {
-      "path": "ai/tfrog_ai.py",
+      "path": "ai/library_ai.py",
       "sha256": "387e5ab586d58c2377189859856d0f7555c6efd4cb9c40b57a5bac088403228e",
       "size": 15705
     },
     {
-      "path": "ai/tfrog_models.py",
-      "sha256": "7fd42608522da2d6efd6a2423ce280f434abd2a26160da71d9bc102b45e62d6b",
-      "size": 14948
+      "path": "ai/library_models.py",
+      "sha256": "a5bb2389b402e2c984b7c467c701006cae90081993a3c942a31575ae29b65b47",
+      "size": 14956
     },
     {
-      "path": "ai/tfrog_scenes.py",
-      "sha256": "fece66aba366bda20250298e5d4254c49451d40505bebf04c6103b14ede71ccb",
-      "size": 3731
+      "path": "ai/library_scenes.py",
+      "sha256": "825b1ee271dbbd75df5ef42fe989ac8856c043725eb6c2127052590b9821693b",
+      "size": 3733
     },
     {
       "path": "css/style.css",
@@ -69,13 +69,13 @@
     },
     {
       "path": "js/aisetup.js",
-      "sha256": "c8440830c9eb27094346aa8dbe160c655055490ab558f9f63fb255d106732a18",
-      "size": 17197
+      "sha256": "c51ec37395089e0fe8eece5107582f63b22e308373e185c317637a72ad54ef25",
+      "size": 17199
     },
     {
       "path": "js/app.js",
-      "sha256": "f5df3a6b8c721c3df3439f8ac8e938d0d58d6fbbd628fa092127979e0e5deeca",
-      "size": 195379
+      "sha256": "9e5f1b66f1874b14a652a9d16fe07af49a5dfcf20ecfefa9d0af3d6e007aad43",
+      "size": 199019
     },
     {
       "path": "js/cep.js",
@@ -84,8 +84,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "9eec86ed6806b23a5015271dcfb9897924a7f309ec503ba840a26cf1e6045c90",
-      "size": 173416
+      "sha256": "bea91e9311f0fbb472c3211c990dfbe1837363938abc9e956f02fa29d3860e53",
+      "size": 183278
     },
     {
       "path": "js/tools.js",
@@ -94,7 +94,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "ab07dcea43e45a51507fc181f6b1662212ba22f120edc6a63e7a888efd794650",
+      "sha256": "73fd5037f8ce3f89e2174c44f8bbe21f5f10f437e8de092c8c9d3c4c7948ab60",
       "size": 49500
     }
   ]

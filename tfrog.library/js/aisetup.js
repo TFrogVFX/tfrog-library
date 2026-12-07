@@ -57,7 +57,7 @@
       };
       md.addEventListener('change', total);
       $('#aiRoot', md).addEventListener('input', total);
-      $('#aiRootPick', md).addEventListener('click', async () => { const p = await A.pickFolder('Where should the AI go?'); if (p) { $('#aiRoot', md).value = Core.path.join(p, 'tfrog AI'); total(); } });
+      $('#aiRootPick', md).addEventListener('click', async () => { const p = await A.pickFolder('Where should the AI go?'); if (p) { $('#aiRoot', md).value = Core.path.join(p, 'Library AI'); total(); } });
       total();
       L.detectGpu().then(g => {
         INST.gpu = g;

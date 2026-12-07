@@ -1,6 +1,6 @@
 """Library (tfrog) - where the scenes of a video change, with TransNetV2 (the same as AMVerge).
 
-  python tfrog_scenes.py <video> [--threshold 0.5]
+  python library_scenes.py <video> [--threshold 0.5]
 
 On stderr while it runs:
   PROGRESS|<percent>|<message>      0-100 for the whole detection

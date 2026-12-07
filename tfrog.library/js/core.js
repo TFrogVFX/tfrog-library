@@ -25,9 +25,15 @@
 
   const FALLBACK_VERSION = '1.1.0';               // only used if the manifest can't be read
   const UPDATE_REPO = 'TFrogVFX/tfrog-library';   // updates come from this GitHub repo (branch main)
-  const CACHE_DIR = '.tfrog_library';
+  // the panel's folders are named after the panel – the maker (tfrog) is only in Settings › About
+  const APP_NAME = 'Library for After Effects';
+  const EXT_DIR = APP_NAME;                       // the panel in Adobe\CEP\extensions
+  const OLD_EXT_DIR = 'tfrog.library';            // before 1.14
+  const CACHE_DIR = '.library_thumbnails';         // thumbnails inside a library folder (setting "Inside each library folder")
+  const OLD_CACHE_DIR = '.tfrog_library';
   const CACHE_VER = 1;
-  const CONFIG_FILE = '_tfrog.json';
+  const CONFIG_FILE = '_library.json';             // folder settings
+  const OLD_CONFIG_FILE = '_tfrog.json';
   const IS_WIN = process.platform === 'win32';
   const THUMB_SIZES = { small: 192, medium: 320, large: 480 }; // max edge of a thumbnail
   const STRIP_N = 10;                                          // frames in a hover strip
@@ -67,7 +73,8 @@
     thumbRes: 'medium',      // small | medium | large
     hoverMode: 'scrub',      // scrub (frame strip) | clip (play the file itself, no extra files) | video (webm)
     cacheMode: 'central',    // central = one thumbnail folder with a subfolder per library folder | library = hidden folder inside each library folder
-    cachePath: '',           // central thumbnail folder, '' = default (%LOCALAPPDATA%\tfrog\Library\Thumbnails)
+    cachePath: '',           // central thumbnail folder, '' = default (%LOCALAPPDATA%\Library for After Effects\Thumbnails)
+    trackPath: '',           // copies / WAVs of picked audio tracks, '' = default (%LOCALAPPDATA%\Library for After Effects\Audio track copies)
     rootOpts: {},            // per library folder (normKey): { scan: include subfolders, thumbs: 'fast' | 'slow' | 'later' }
     subView: {},             // "show subfolder contents" per folder ('<rootKey>|<rel>'), inherited by subfolders
     newFolderThumbs: 'fast', // thumbnails for newly added folders: fast | slow | later
@@ -102,7 +109,7 @@
     lastView: null,
     autoUpdate: 'auto',      // auto (install + reload) | notify | off
     ffmpegAsked: false,
-    theme: 'ae',             // 'ae' = After Effects colors/font, 'tfrog' = tfrog look
+    theme: 'ae',             // 'ae' = After Effects colors/font, 'tfrog' = the dark + lime look
     lastUpdateCheck: 0,
     updateRepo: ''
   };
@@ -127,12 +134,72 @@
     if (st.isDirectory()) { for (const n of fs.readdirSync(p)) rmrf(path.join(p, n)); fs.rmdirSync(p); }
     else fs.unlinkSync(p);
   }
+  function roamingBase() {
+    if (IS_WIN) return process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+    if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support');
+    return process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  }
+  const oldAppDataDir = () => path.join(roamingBase(), 'tfrog', 'library');
+  // settings, favorites, ratings … – the old folder only while it couldn't be moved yet (see migrateFolders)
   function appDataDir() {
-    let base;
-    if (IS_WIN) base = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-    else if (process.platform === 'darwin') base = path.join(os.homedir(), 'Library', 'Application Support');
-    else base = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-    return path.join(base, 'tfrog', 'library');
+    const nu = path.join(roamingBase(), IS_WIN || process.platform === 'darwin' ? APP_NAME : 'library-for-after-effects');
+    return !exists(path.join(nu, 'settings.json')) && exists(path.join(oldAppDataDir(), 'settings.json')) ? oldAppDataDir() : nu;
+  }
+  /* Thumbnails, the AI, the audio track copies: one folder for the panel's big local data.
+     Windows %LOCALAPPDATA%\Library for After Effects – the old %LOCALAPPDATA%\tfrog\Library only while it couldn't be moved yet */
+  function localBaseNew() {
+    if (IS_WIN) return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), APP_NAME);
+    if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', APP_NAME);
+    return path.join(os.homedir(), '.cache', 'library-for-after-effects');
+  }
+  function localBaseOld() {
+    if (IS_WIN) return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'tfrog', 'Library');
+    if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', 'tfrog Library');
+    return path.join(os.homedir(), '.cache', 'tfrog-library');
+  }
+  function localBase() { const nu = localBaseNew(), old = localBaseOld(); return !exists(nu) && exists(old) ? old : nu; }
+  // a folder inside a library folder that may still have its old name (renamed on the way)
+  function inLibDir(rp, name, oldName) {
+    const nu = path.join(rp, name), old = path.join(rp, oldName);
+    if (exists(nu) || !exists(old)) return nu;
+    try { fs.renameSync(old, nu); return nu; } catch (e) { return old; }
+  }
+  // the panel's old folders (before 1.14 they were named after tfrog) move to the new names – once, quietly.
+  // A folder that is in use (another After Effects) stays where it is and keeps working; the next start tries again.
+  function migrateFolders() {
+    const moved = [];
+    const mv = (from, to) => {
+      if (!exists(from) || exists(to)) return false;
+      try { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.renameSync(from, to); moved.push([from, to]); return true; } catch (e) { return false; }
+    };
+    const rmEmpty = d => { try { if (!fs.readdirSync(d).length) fs.rmdirSync(d); } catch (e) { /* not empty / gone */ } };
+    // settings
+    const oldCfg = oldAppDataDir();
+    const newCfg = path.join(roamingBase(), IS_WIN || process.platform === 'darwin' ? APP_NAME : 'library-for-after-effects');
+    if (mv(oldCfg, newCfg)) rmEmpty(path.dirname(oldCfg));
+    // thumbnails, AI, audio track copies
+    const oldLocal = localBaseOld(), newLocal = localBaseNew();
+    if (mv(oldLocal, newLocal)) rmEmpty(path.dirname(oldLocal));
+    else if (exists(oldLocal) && exists(newLocal)) {
+      ['Thumbnails', 'AI'].forEach(n => mv(path.join(oldLocal, n), path.join(newLocal, n)));
+      rmEmpty(oldLocal); rmEmpty(path.dirname(oldLocal));
+    }
+    if (!IS_WIN) { mv(path.join(os.homedir(), '.tfrog-library', 'AI'), path.join(newLocal, 'AI')); rmEmpty(path.join(os.homedir(), '.tfrog-library')); }
+    // 1.13: "Audio tracks" -> "Audio track copies"
+    const base = exists(newLocal) ? newLocal : oldLocal;
+    mv(path.join(base, 'Audio tracks'), path.join(base, 'Audio track copies'));
+    // the AI's Python knows where it was installed: tell it the new place
+    const ai = path.join(base, 'AI');
+    for (const [from, to] of moved) {
+      const cfg = path.join(ai, 'venv', 'pyvenv.cfg');
+      if (!exists(cfg)) continue;
+      try {
+        const t = fs.readFileSync(cfg, 'utf8');
+        const re = new RegExp(from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), IS_WIN ? 'gi' : 'g');
+        if (re.test(t)) fs.writeFileSync(cfg, t.replace(re, to.replace(/\$/g, '$$$$')));
+      } catch (e) { /* the AI check offers a repair */ }
+    }
+    return moved;
   }
   function fileUrl(p) {
     const s = String(p).replace(/\\/g, '/');
@@ -313,8 +380,8 @@
     if (t.name) return t.name.indexOf(lang) >= 0 || !lang ? t.name : t.name + ' (' + lang + ')';
     return lang || 'Track ' + (i + 1);
   }
-  // where the WAVs of picked tracks live (After Effects refers to them, so not in the thumbnail folder)
-  function audioTrackDir() { return path.join(path.dirname(defaultThumbDir()), 'Audio tracks'); }
+  // default folder of the copies / WAVs of picked audio tracks (Settings › Thumbnails › Audio track copies)
+  function defaultTrackDir() { return path.join(localBase(), 'Audio track copies'); }
 
   const scaleF = n => `scale='min(${n},iw)':'min(${n},ih)':force_original_aspect_ratio=decrease`;
   // what the ffmpeg build can do (filled by Library.detectFfmpeg)
@@ -604,7 +671,8 @@
         }
         if (isDir) dirs.push(n); else if (isFile) files.push(n);
       }
-      node.own = files.indexOf(CONFIG_FILE) >= 0 ? readJson(path.join(node.path, CONFIG_FILE), null) : null;
+      node.own = files.indexOf(CONFIG_FILE) >= 0 ? readJson(path.join(node.path, CONFIG_FILE), null)
+        : files.indexOf(OLD_CONFIG_FILE) >= 0 ? readJson(path.join(node.path, OLD_CONFIG_FILE), null) : null;
       node.cfg = Object.assign({}, node.parentCfg || {}, node.own || {});
       delete node.parentCfg;
 
@@ -712,11 +780,7 @@
   /* ---------- Cache ---------- */
   // one subfolder per library folder: "<folder name>-<8 hex>" (the hex part tells folders with the same name apart)
   const cacheDirName = rootPath => (safeName(path.basename(String(rootPath).replace(/[\\/]+$/, ''))) || 'library') + '-' + sha(normKey(rootPath)).slice(0, 8);
-  function defaultThumbDir() {
-    if (IS_WIN) return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'tfrog', 'Library', 'Thumbnails');
-    if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', 'tfrog Library', 'Thumbnails');
-    return path.join(os.homedir(), '.cache', 'tfrog-library', 'thumbnails');
-  }
+  function defaultThumbDir() { return path.join(localBase(), 'Thumbnails'); }
   function setHidden(p, on) {
     if (!IS_WIN) return;
     try { cp.spawn('attrib', [on ? '+h' : '-h', p], { windowsHide: true }).on('error', () => {}); } catch (e) { /* ignore */ }
@@ -724,7 +788,7 @@
   class Cache {
     constructor(rootPath, fallbackBase, customBase) {
       this.root = rootPath;
-      const primary = customBase ? path.join(customBase, cacheDirName(rootPath)) : path.join(rootPath, CACHE_DIR);
+      const primary = customBase ? path.join(customBase, cacheDirName(rootPath)) : inLibDir(rootPath, CACHE_DIR, OLD_CACHE_DIR);
       try {
         const isNew = !exists(primary);
         fs.mkdirSync(primary, { recursive: true });
@@ -913,8 +977,7 @@
      models in <root>/hf (Hugging Face) and <root>/amverge (depth, upscale). */
   function aiRootOf(settings) {
     if (settings && settings.aiRoot) return settings.aiRoot;
-    if (IS_WIN) return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'tfrog', 'Library', 'AI');
-    return path.join(os.homedir(), '.tfrog-library', 'AI');
+    return path.join(localBase(), 'AI');
   }
   const venvPython = root => path.join(root, 'venv', IS_WIN ? path.join('Scripts', 'python.exe') : path.join('bin', 'python'));
   function ownAiEnv(settings) {
@@ -1108,6 +1171,7 @@
     constructor(opts) {
       super();
       opts = opts || {};
+      this._ownDir = !!opts.settingsDir;
       this.dir = opts.settingsDir || appDataDir();
       this.extPath = opts.extPath || null;
       this.version = manifestVersion(this.extPath) || FALLBACK_VERSION;
@@ -1136,8 +1200,33 @@
     }
 
     async init() {
+      // 1.14: the folders are named after the panel, no longer after tfrog – move them once
+      let moved = [];
+      if (!this._ownDir) {
+        try { moved = migrateFolders(); } catch (e) { moved = []; }
+        this.dir = appDataDir();
+      }
+      this.migrated = moved;
       try { fs.mkdirSync(this.dir, { recursive: true }); } catch (e) { /* ignore */ }
       const s = readJson(path.join(this.dir, 'settings.json'), {});
+      // paths in the settings that pointed into a moved folder
+      if (moved.length && s && typeof s === 'object') {
+        const fix = v => {
+          if (typeof v !== 'string' || !v) return v;
+          for (const [from, to] of moved) {
+            if (normKey(v) === normKey(from) || normKey(v).indexOf(normKey(from) + '/') === 0) return to + v.slice(from.length);
+          }
+          return v;
+        };
+        ['ffmpeg', 'cachePath', 'aiRoot', 'aiPython', 'aiHfHome', 'trackPath'].forEach(k => { if (s[k]) s[k] = fix(s[k]); });
+        const reg = readJson(path.join(this.dir, 'audio-tracks.json'), null);
+        if (reg && reg.m) {
+          const m = {};
+          Object.keys(reg.m).forEach(k => { let nk = k; for (const [from, to] of moved) { const f = normKey(from); if (nk.indexOf(f + '/') === 0) nk = normKey(to) + nk.slice(f.length); } m[nk] = reg.m[k]; });
+          try { writeJsonSync(path.join(this.dir, 'audio-tracks.json'), { v: 1, m }); } catch (e) { /* ignore */ }
+        }
+        try { writeJsonSync(path.join(this.dir, 'settings.json'), s); } catch (e) { /* saved later */ }
+      }
       this.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), s && typeof s === 'object' ? s : {});
       ['favorites', 'recent', 'roots', 'collections', 'filters'].forEach(k => { if (!Array.isArray(this.settings[k])) this.settings[k] = []; });
       if (!this.settings.expanded || typeof this.settings.expanded !== 'object') this.settings.expanded = {};
@@ -1194,7 +1283,9 @@
     // where thumbnails live: one central folder (default) or a hidden folder inside each library folder
     cacheBase() { return this.settings.cacheMode === 'library' ? '' : (String(this.settings.cachePath || '').trim() || defaultThumbDir()); }
     defaultThumbDir() { return defaultThumbDir(); }
-    cacheDirFor(rp, base) { return base ? path.join(base, cacheDirName(rp)) : path.join(rp, CACHE_DIR); }
+    cacheDirFor(rp, base) { return base ? path.join(base, cacheDirName(rp)) : inLibDir(rp, CACHE_DIR, OLD_CACHE_DIR); }
+    // thumbnails inside a library folder, under its current or its old name
+    _inLibCache(rp) { const nu = path.join(rp, CACHE_DIR); return exists(nu) ? nu : path.join(rp, OLD_CACHE_DIR); }
     cacheFor(rootPath) {
       let c = this.caches.get(rootPath);
       if (!c) {
@@ -1208,7 +1299,7 @@
     _adoptLegacy(rp) {
       const base = this.cacheBase();
       if (!base) return;
-      const from = path.join(rp, CACHE_DIR), to = this.cacheDirFor(rp, base);
+      const from = this._inLibCache(rp), to = this.cacheDirFor(rp, base);
       if (exists(to) || !exists(path.join(from, 'index.json'))) return;
       try {
         fs.mkdirSync(base, { recursive: true });
@@ -1264,7 +1355,7 @@
       if (!vids.length) throw new Error('There are no videos in the library yet');
       const n = Math.min(6, vids.length), pick = [];
       for (let i = 0; i < n; i++) pick.push(vids[Math.floor((i + 0.5) * vids.length / n)]);
-      const tmp = path.join(os.tmpdir(), 'tfrog-bench-' + Date.now());
+      const tmp = path.join(os.tmpdir(), 'aelib-bench-' + Date.now());
       const size = this.thumbSize(), sw = this.stripWidth();
       let tc = 0, tg = 0, gpuOk = 0, dur = 0, px = 0;
       try {
@@ -1513,7 +1604,7 @@
       const p = (async () => {
         const st = fs.statSync(file);
         const h = sha(normKey(file) + '|' + st.size + '|' + Math.round(st.mtimeMs)).slice(0, 8);
-        const dir = audioTrackDir();
+        const dir = this.trackDir();
         await fsp.mkdir(dir, { recursive: true });
         const out = path.join(dir, safeName(stem(path.basename(file))) + ' [track ' + (idx + 1) + '] ' + h + '.wav');
         if (exists(out) && fs.statSync(out).size > 44) return out;
@@ -1543,7 +1634,7 @@
       const p = (async () => {
         const st = fs.statSync(file);
         const h = sha(normKey(file) + '|' + st.size + '|' + Math.round(st.mtimeMs)).slice(0, 8);
-        const dir = audioTrackDir();
+        const dir = this.trackDir();
         await fsp.mkdir(dir, { recursive: true });
         const out = path.join(dir, safeName(stem(path.basename(file))) + ' [track ' + (idx + 1) + '] ' + h + ext);
         if (exists(out) && fs.statSync(out).size > 0) { this._trkRegSet(out, file); return out; }
@@ -1599,7 +1690,28 @@
       const src = this.trackSource(p);
       return src ? this.get(normKey(src)) || null : null;
     }
-    audioTrackDir() { return audioTrackDir(); }
+    // Settings › Thumbnails › Audio track copies: where they go, how big, open, delete
+    trackDir() { return String(this.settings.trackPath || '').trim() || defaultTrackDir(); }
+    defaultTrackDir() { return defaultTrackDir(); }
+    async trackDirSize() {
+      let n = 0, bytes = 0, names = [];
+      try { names = await fsp.readdir(this.trackDir()); } catch (e) { return { n, bytes }; }
+      for (const f of names) { try { const st = await fsp.stat(path.join(this.trackDir(), f)); if (st.isFile()) { n++; bytes += st.size; } } catch (e) { /* gone */ } }
+      return { n, bytes };
+    }
+    openTrackDir() { const d = this.trackDir(); try { fs.mkdirSync(d, { recursive: true }); } catch (e) { /* ignore */ } this.openFolder(d); }
+    // deletes every copy / WAV in the folder (After Effects projects that use them show them as missing)
+    clearTrackDir() {
+      const d = this.trackDir();
+      let n = 0, bytes = 0, names = [];
+      try { names = fs.readdirSync(d); } catch (e) { return { n, bytes }; }
+      for (const f of names) {
+        const p = path.join(d, f);
+        try { const st = fs.statSync(p); if (!st.isFile()) continue; fs.unlinkSync(p); n++; bytes += st.size; } catch (e) { /* in use */ }
+      }
+      this._trkFlush();
+      return { n, bytes };
+    }
 
     _needsPreview(a) {
       if (a.type !== 'video' && a.type !== 'sequence') return false;
@@ -1903,7 +2015,7 @@
       if (base) {
         for (const rp of this.settings.roots) {
           if (this.caches.has(rp)) continue;
-          const from = path.join(rp, CACHE_DIR), to = this.cacheDirFor(rp, base);
+          const from = this._inLibCache(rp), to = this.cacheDirFor(rp, base);
           if (exists(to) || !exists(path.join(from, 'index.json'))) continue;
           this.emit('scan-start', 'Moving thumbnails of ' + path.basename(rp) + ' …');
           try { await this._moveCacheDir(from, to, false); } catch (e) { this.emit('error', e); }
@@ -1946,7 +2058,7 @@
           const w = fs.watch(r.path, { recursive: true }, (ev, fn) => {
             if (fn) {
               const f = String(fn).replace(/\\/g, '/');
-              if (f.indexOf(CACHE_DIR) === 0 || f.indexOf('/' + CACHE_DIR) >= 0 || /\.tmp$/i.test(f)) return;
+              if (f.indexOf(CACHE_DIR) === 0 || f.indexOf('/' + CACHE_DIR) >= 0 || f.indexOf(OLD_CACHE_DIR) >= 0 || /\.tmp$/i.test(f)) return;
             }
             clearTimeout(this._wT);
             this._wT = setTimeout(() => { this.emit('changed'); this.scanAll(); }, 1200);
@@ -2169,11 +2281,15 @@
       return p;
     }
 
-    readFolderConfig(dir) { return readJson(path.join(dir, CONFIG_FILE), {}) || {}; }
+    readFolderConfig(dir) {
+      const p = path.join(dir, CONFIG_FILE);
+      return readJson(exists(p) ? p : path.join(dir, OLD_CONFIG_FILE), {}) || {};
+    }
     writeFolderConfig(dir, cfg) {
       const clean = {};
       Object.keys(cfg).forEach(k => { const v = cfg[k]; if (v !== '' && v !== null && v !== undefined) clean[k] = v; });
       const p = path.join(dir, CONFIG_FILE);
+      try { fs.unlinkSync(path.join(dir, OLD_CONFIG_FILE)); } catch (e) { /* none (any more) */ }
       if (!Object.keys(clean).length) { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } return; }
       writeJsonSync(p, clean, true);
     }
@@ -2352,7 +2468,7 @@
       if (r.code !== 0 || !exists(out)) throw new Error(/does not contain any stream|matches no streams/i.test(r.err) ? 'This file has no sound' : 'Could not read the sound: ' + lastLine(r.err));
       return { path: out, tmp: out };
     }
-    toolsTmp() { return path.join(os.tmpdir(), 'tfrog-library-tools'); }
+    toolsTmp() { return path.join(os.tmpdir(), 'aelib-tools'); }
 
     /* ---------- Own AI environment: "Install AI" (uv → Python 3.12 → PyTorch for the GPU → amverge + models) ---------- */
     aiRoot() { return aiRootOf(this.settings); }
@@ -2384,7 +2500,7 @@
       const exe = path.join(root, 'uv', IS_WIN ? 'uv.exe' : 'uv');
       if (exists(exe)) return exe;
       if (opts && opts.uvPath) return opts.uvPath;
-      const tmp = path.join(os.tmpdir(), 'tfrog-uv-' + Date.now());
+      const tmp = path.join(os.tmpdir(), 'aelib-uv-' + Date.now());
       fs.mkdirSync(tmp, { recursive: true });
       try {
         const arc = path.join(tmp, path.basename(UV_URL));
@@ -2487,7 +2603,7 @@
       opts = opts || {};
       const env = opts.env || this.aiEnv(true);
       if (!env) throw new Error('No AI installed');
-      const script = path.join(this.extPath || '', 'ai', 'tfrog_models.py');
+      const script = path.join(this.extPath || '', 'ai', 'library_models.py');
       const args = ['-u', script, cmd].concat(id ? [id] : [], opts.force ? ['--force'] : []);
       const job = runLines(env.python, args, { env: aiProcEnv(Object.assign({}, env, { model: this.aiModel() }), this.binDirs()) }, (l, stream) => {
         const m = stream === 'err' && /^PROGRESS\|(\d+)\|(.*)$/.exec(l);
@@ -2560,7 +2676,7 @@
       let job = null, stopped = false;
       const promise = (async () => {
         if (!env) throw new Error('No AI installed – Settings › Updates › Install AI, or use “Simple (no AI)”');
-        const script = path.join(this.extPath || '', 'ai', 'tfrog_scenes.py');
+        const script = path.join(this.extPath || '', 'ai', 'library_scenes.py');
         let fr = null;
         job = runLines(env.python, ['-u', script, file, '--threshold', String(opts.threshold || 0.5)], { env: aiProcEnv(env, this.binDirs()) }, (l, stream) => {
           if (stream !== 'err' || !onEv) return;
@@ -2640,7 +2756,7 @@
       paths = paths.filter(p => exists(p));
       if (!paths.length) return 0;
       if (!IS_WIN) { let n = 0; paths.forEach(p => { try { fs.unlinkSync(p); n++; } catch (e) { /* ignore */ } }); return n; }
-      const list = path.join(os.tmpdir(), 'tfrog-trash-' + Date.now() + '.txt');
+      const list = path.join(os.tmpdir(), 'aelib-trash-' + Date.now() + '.txt');
       fs.writeFileSync(list, paths.join('\r\n'), 'utf8');
       try {
         const ps = "$ErrorActionPreference='Continue'; Add-Type -AssemblyName Microsoft.VisualBasic; $n=0; " +
@@ -2677,7 +2793,7 @@
         await fsp.mkdir(opts.dir, { recursive: true });
         const ext = exact ? '.mp4' : (path.extname(file) || '.mp4');
         const base = safeName(opts.name || stem(path.basename(file)));
-        const tmp = await fsp.mkdtemp(path.join(opts.dir, '.tfrog-cut-'));
+        const tmp = await fsp.mkdtemp(path.join(opts.dir, '.library-cut-'));
         try {
           const list = path.join(tmp, 'list.csv');
           // a keyframe on every cut frame. ffmpeg 7+ allows expressions only 100 levels deep, so the sum of
@@ -2862,8 +2978,8 @@
         this.emit('ai');
         throw new Error(this.aiError);
       }
-      const script = path.join(this.extPath || '', 'ai', 'tfrog_ai.py');
-      if (!exists(script)) throw new Error('ai/tfrog_ai.py is missing – reinstall the panel');
+      const script = path.join(this.extPath || '', 'ai', 'library_ai.py');
+      if (!exists(script)) throw new Error('ai/library_ai.py is missing – reinstall the panel');
       if (!this.ai) {
         this.ai = new AiWorker(script);
         this.ai.on('exit', why => {
@@ -3023,7 +3139,7 @@
     }
     // a picture pasted/dropped for "search by picture" (the AI worker reads files)
     saveTempImage(buf, ext) {
-      const p = path.join(os.tmpdir(), 'tfrog-ai-query-' + Date.now() + '.' + (String(ext || 'png').replace(/[^a-z0-9]/gi, '') || 'png'));
+      const p = path.join(os.tmpdir(), 'aelib-ai-query-' + Date.now() + '.' + (String(ext || 'png').replace(/[^a-z0-9]/gi, '') || 'png'));
       fs.writeFileSync(p, Buffer.from(buf));
       return p;
     }
@@ -3058,7 +3174,7 @@
         if (opts.name) name = opts.name; else if (rel.length) name = rel[0];
         want = sums[name] || null;
       } catch (e) { /* no checksum list -> download unchecked master build */ }
-      const tmp = path.join(os.tmpdir(), 'tfrog-ffmpeg-' + Date.now());
+      const tmp = path.join(os.tmpdir(), 'aelib-ffmpeg-' + Date.now());
       fs.mkdirSync(tmp, { recursive: true });
       try {
         const zip = path.join(tmp, name);
@@ -3125,7 +3241,7 @@
     installKind() {
       if (this.isDevInstall()) return 'dev';
       try {
-        const probe = path.join(this.extPath, '.tfrog-write-test');
+        const probe = path.join(this.extPath, '.write-test');
         fs.writeFileSync(probe, '1');
         fs.unlinkSync(probe);
         return 'ok';
@@ -3173,6 +3289,50 @@
       return r;
     }
 
+    /* 1.14: the panel's folder in Adobe\CEP\extensions is "Library for After Effects" (was "tfrog.library").
+       An installed panel can't rename its own folder while it runs: it copies itself there and switches off the old
+       folder's manifest – after the next start of After Effects the new folder runs and removes the old one. */
+    relocatePanel() {
+      if (!this.extPath || this.installKind() !== 'ok') return null;
+      const here = path.resolve(this.extPath), root = userExtRoot(), dst = path.join(root, EXT_DIR);
+      if (path.basename(here) !== OLD_EXT_DIR || path.resolve(path.dirname(here)).toLowerCase() !== path.resolve(root).toLowerCase()) return null;
+      if (exists(path.join(dst, 'CSXS', 'manifest.xml')) && cmpVer(manifestVersion(dst) || '0', this.version) >= 0) {
+        this._retireOld(here);
+        return { moved: true, dst, restart: true };
+      }
+      const part = dst + '.part';
+      try {
+        rmrf(part);
+        for (const f of listFiles(here)) {
+          const rel = path.relative(here, f);
+          if (/^\.git/.test(rel)) continue;
+          const out = path.join(part, rel);
+          fs.mkdirSync(path.dirname(out), { recursive: true });
+          fs.copyFileSync(f, out);
+        }
+        if (!exists(path.join(part, 'CSXS', 'manifest.xml'))) throw new Error('copy incomplete');
+        rmrf(dst);
+        fs.renameSync(part, dst);
+      } catch (e) { try { rmrf(part); } catch (x) { /* ignore */ } return { moved: false, error: e.message }; }
+      this._retireOld(here);
+      return { moved: true, dst, restart: true };
+    }
+    // the old folder no longer counts as a panel (its manifest is renamed); it's deleted on the next start
+    _retireOld(dir) {
+      const m = path.join(dir, 'CSXS', 'manifest.xml');
+      try { if (exists(m)) fs.renameSync(m, m + '.moved'); } catch (e) { /* in use: next start */ }
+    }
+    // running from the new folder: the old one goes
+    removeOldPanelFolder() {
+      if (!this.extPath || path.basename(path.resolve(this.extPath)) === OLD_EXT_DIR) return false;
+      const old = path.join(userExtRoot(), OLD_EXT_DIR);
+      if (!exists(old)) return false;
+      const m = readText(path.join(old, 'CSXS', 'manifest.xml')) || readText(path.join(old, 'CSXS', 'manifest.xml.moved'));
+      if (!/ExtensionBundleId="de\.tfrog\.library"/.test(m || '')) return false;
+      try { if (fs.lstatSync(old).isSymbolicLink()) return false; } catch (e) { return false; }
+      try { rmrf(old); return true; } catch (e) { return false; }
+    }
+
     // older copies of this panel in the user's extension folder (e.g. from the ZXP Installer) compete with the updated one
     _removeOtherCopies(keep) {
       const k = keep.map(p => path.resolve(p).toLowerCase());
@@ -3195,14 +3355,14 @@
       // write-protected install (ZXP Installer into Program Files): install the new version into the user's
       // extension folder instead – CEP loads the higher version, and from then on the panel updates itself
       const moved = kind === 'readonly';
-      const dst = moved ? path.join(userExtRoot(), 'tfrog.library') : path.resolve(this.extPath);
+      const dst = moved ? path.join(userExtRoot(), EXT_DIR) : path.resolve(this.extPath);
       const wasSigned = moved || exists(path.join(dst, 'META-INF', 'signatures.xml'));
       const files = upd.info.files.map(f => {
         const rel = String(f.path || '').replace(/\\/g, '/');
         if (!rel || rel.split('/').indexOf('..') >= 0 || path.isAbsolute(rel) || /^[a-z]:/i.test(rel)) throw new Error('Bad path in version.json: ' + rel);
         return { rel, sha256: f.sha256 };
       });
-      const stage = path.join(os.tmpdir(), 'tfrog-library-update-' + Date.now());
+      const stage = path.join(os.tmpdir(), 'aelib-update-' + Date.now());
       try {
         let i = 0;
         for (const f of files) {
@@ -3314,7 +3474,7 @@
   }
 
   return {
-    FALLBACK_VERSION, UPDATE_REPO, IS_WIN, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
+    FALLBACK_VERSION, UPDATE_REPO, IS_WIN, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
     Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
   };
 });

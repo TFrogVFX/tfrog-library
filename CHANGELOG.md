@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.0
+- **One folder for the audio track copies:** the copies (and WAVs) of clips with another audio track picked are all in one folder – ⚙ › Thumbnails › *Audio track copies* shows the space they take, opens the folder, lets you pick another place, and **Delete all** frees the space. The panel makes them again when such a clip is added next time.
+- **Folders named after the panel:** the panel's folders are now called **Library for After Effects** – the panel in `Adobe\CEP\extensions`, the settings in `%APPDATA%`, thumbnails, AI and audio track copies in `%LOCALAPPDATA%`; folder settings are `_library.json`. The old folders move by themselves on the first start (settings, favorites, ratings, thumbnails and the AI stay); the panel copies itself into its new folder and asks for one restart of After Effects. Who made it is in ⚙ › **About**.
+
 ## 1.13.1
 - **Audio track as one clip:** a clip with another audio track picked now comes into After Effects as **one layer** – a copy of the clip with that track as its first track (picture and sound copied, not re-encoded), named like the clip plus the track. Also for *Replace selected layers*, drag & drop and Scene cut (import and place). The WAV under the clip is still there as an option (⚙ › After Effects › *… comes in as*) and for files that aren't MOV/MP4. The AE badge and *Sort imported items now* treat the copies like the clip they were made from.
 - **Upscale:** the upscaled layer gets its anchor point in the middle of the clip and sits in the middle of the comp (replace and add; not when anchor point or position are animated).

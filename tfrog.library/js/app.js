@@ -36,6 +36,10 @@
     }
     L = new Core.Library({ extPath: CEP.extPath });
     await L.init();
+    // 1.14: the panel's folder is "Library for After Effects" (was "tfrog.library") – copy over once, then restart AE
+    let moved = null;
+    try { moved = L.relocatePanel(); if (!moved) L.removeOldPanelFolder(); } catch (e) { console.warn('[library] move:', e.message); }
+    if (moved && moved.moved) setTimeout(() => toast('Library moved to its new folder “' + Core.APP_NAME + '” – restart After Effects once to finish.', true), 1500);
     S.view = L.settings.lastView || { kind: 'all' };
     bindUI();
     applyPrefs();
@@ -2098,7 +2102,7 @@
     const tabs = [
       ['general', 'General',
         sgroup('Look',
-          srow('Theme', '<select id="sTheme">' + opt([['ae', 'After Effects (colors & font from AE)'], ['tfrog', 'tfrog (dark + lime)']], s.theme || 'ae') + '</select>', 'After Effects: the panel takes AE\'s own background, highlight color and font, so it blends in.') +
+          srow('Theme', '<select id="sTheme">' + opt([['ae', 'After Effects (colors & font from AE)'], ['tfrog', 'Dark + lime']], s.theme || 'ae') + '</select>', 'After Effects: the panel takes AE\'s own background, highlight color and font, so it blends in.') +
           srow('Hover on videos', '<select id="sHover">' + opt([['scrub', 'Scrub through frames (fast)'], ['clip', 'Play the clip itself (no extra files)'], ['video', 'Play a preview video']], s.hoverMode || 'scrub') + '</select>',
             'Scrub: moving the mouse over a clip shows 10 frames of it (a small strip image per clip, ≈ 35 KB) – instant, even with thousands of clips. Play the clip itself: plays the original file in the card, the mouse position jumps in it – no extra files on disk; clips the panel can\'t play (ProRes, HEVC, alpha) still get a strip. Preview video: a small video per clip, made on first hover.') +
           schk('sAudio', s.audioHover, 'Play audio on hover', 'Plays audio files (and the sound of preview videos) while the mouse is over them.')) +
@@ -2123,6 +2127,11 @@
           '<div class="row"><button class="btn sm" id="sThumbAll"' + TIP('Creates all missing thumbnails now (also for folders set to “later”).') + '>Create all missing now</button>' +
           '<button class="btn sm" id="sCacheClean"' + TIP('Deletes thumbnails of folders that are no longer in the library.') + '>Clean up</button>' +
           '<button class="btn sm" id="sClear"' + TIP('Deletes all thumbnails, strips and preview videos and builds them again.') + '>Rebuild all</button></div>') +
+        sgroup('Audio track copies',
+          '<p class="hint">Clips with another audio track picked (right-click › Audio track) come into After Effects as a copy with that track first – or as a WAV of the track. They are all kept in this one folder. You can delete them any time to free space: the panel makes them again when you add such a clip next time. After Effects projects that use them show them as missing until you add the clips again.</p>' +
+          srow('Folder', '<input id="sTrkPath" type="text" placeholder="' + esc(L.defaultTrackDir()) + '" value="' + esc(s.trackPath || '') + '"><button class="btn sm" id="sTrkPick">…</button><button class="btn sm" id="sTrkOpen">Open</button>',
+            'Empty = the default folder shown in grey. Another folder: new copies go there, the existing ones stay where they are (projects keep finding them).') +
+          '<div class="row"><span class="hint" id="sTrkSize">…</span><button class="btn sm" id="sTrkClear"' + TIP('Deletes all copies and WAVs in this folder.') + '>Delete all</button></div>') +
         sgroup('ffmpeg',
           srow('ffmpeg path', '<input id="sFf" type="text" placeholder="find automatically" value="' + esc(s.ffmpeg || '') + '"><button class="btn sm" id="sFfPick">…</button><button class="btn sm" id="sFfTest">Check</button>', 'ffmpeg makes all thumbnails and previews. Empty = found automatically (PATH, WinGet, Scoop, the panel\'s own download).') +
           '<div id="sFfState">' + ffState() + '</div>' +
@@ -2159,11 +2168,11 @@
             ' <input id="sTrkText" type="text" spellcheck="false" placeholder="e.g. no music, dialogue" value="' + esc((s.audioTrack && s.audioTrack.text) || '') + '">',
             'After Effects plays only the first audio track of a video. For clips with several tracks (e.g. from RawPrep: the AI version, the original, other languages) the panel can use another one. Track number: e.g. 2 = always the second track. Name: the first track whose name or language contains one of the words (comma-separated, e.g. “no music, japanese”). Right-click a clip › Audio track picks one for that clip.') +
           srow('… comes in as', '<select id="sTrkHow">' + opt([['clip', 'One clip – a copy with that track first'], ['wav', 'The clip + a WAV of the track under it']], s.audioTrackHow || 'clip') + '</select>',
-            'One clip: the panel copies the clip once with the picked track as its first track (picture and sound copied, not re-encoded – takes a few seconds and the clip\'s size on disk). In After Effects it is one normal layer. MOV and MP4; other files get the WAV. The clip + a WAV: the track as a WAV right under the clip, the clip\'s own sound muted – saves disk space with long episodes. Both are kept in %LOCALAPPDATA%\\tfrog\\Library\\Audio tracks.') +
+            'One clip: the panel copies the clip once with the picked track as its first track (picture and sound copied, not re-encoded – takes a few seconds and the clip\'s size on disk). In After Effects it is one normal layer. MOV and MP4; other files get the WAV. The clip + a WAV: the track as a WAV right under the clip, the clip\'s own sound muted – saves disk space with long episodes. Both are kept in one folder – ⚙ › Thumbnails › Audio track copies (open it, move it, or delete them to free space).') +
           schk('sDrop', s.dropCleanup, 'Tidy up after drag & drop', 'After dropping into a comp: move the footage into the project structure above, merge duplicates and apply the folder\'s blend mode / scale.'))],
       ['updates', 'Updates',
         sgroup('Updates',
-          '<p class="hint">Installed: <b>v' + esc(L.version) + '</b> · from <span class="mono">github.com/' + esc(L.updateRepo) + '</span></p>' +
+          '<p class="hint">Installed: <b>v' + esc(L.version) + '</b> · updates come from GitHub (see About)</p>' +
           srow('New versions', '<select id="sUpdMode">' + opt([['auto', 'Install automatically'], ['notify', 'Only show a notice'], ['off', 'Don\'t check']], updMode) + '</select>', 'Install automatically: when the panel opens it checks GitHub (at most once an hour), installs a new version and reloads itself – no new installation, settings and library stay.') +
           '<div class="row"><button class="btn sm" id="sUpd">Check now</button></div><div id="sUpdState"></div>' +
           '<p class="hint">' + (kind === 'dev' ? 'This copy runs from a git checkout – update it with git pull.'
@@ -2171,7 +2180,13 @@
             : 'Panel folder: <span class="mono">' + esc(CEP.extPath || '') + '</span>') + '</p>') +
         sgroup('AI – search, upscale, depth map, scene cut', '<div id="sAiBox"></div>') +
         sgroup('Maintenance',
-          '<div class="row"><button class="btn sm" id="sReload"' + TIP('Reloads the panel (like closing and opening it).') + '>Reload panel</button><button class="btn sm" id="sCfg"' + TIP('Opens the folder with settings.json and the downloaded ffmpeg.') + '>Settings folder</button></div>')]
+          '<div class="row"><button class="btn sm" id="sReload"' + TIP('Reloads the panel (like closing and opening it).') + '>Reload panel</button><button class="btn sm" id="sCfg"' + TIP('Opens the folder with settings.json and the downloaded ffmpeg.') + '>Settings folder</button></div>')],
+      ['about', 'About',
+        sgroup(esc(Core.APP_NAME),
+          '<p>Version <b>' + esc(L.version) + '</b></p>' +
+          '<p>Made by <b>tfrog</b> – <a href="#" data-url="https://tfrog.de">tfrog.de</a></p>' +
+          '<p>Source code and updates: <a href="#" data-url="https://github.com/' + esc(L.updateRepo) + '">github.com/' + esc(L.updateRepo) + '</a></p>' +
+          '<p class="hint">Free to use. Built with ffmpeg; the AI tools use AMVerge\'s open AI tools, SigLIP 2, TransNetV2 and Depth Anything V2. Fonts: Space Grotesk and JetBrains Mono (SIL Open Font License).</p>')]
     ];
     const cur = (typeof tab === 'string' && tab) || S.settingsTab || 'general';
     const body = '<div class="stabs">' + tabs.map(t => '<button data-tab="' + t[0] + '"' + (t[0] === cur ? ' class="on"' : '') + '>' + t[1] + '</button>').join('') + '</div>' +
@@ -2350,6 +2365,28 @@
       });
       $('#sReload', md).addEventListener('click', reloadPanel);
       $('#sCfg', md).addEventListener('click', () => L.openFolder(L.dir));
+      // About: links open in the browser
+      $$('[data-url]', md).forEach(a => a.addEventListener('click', e => { e.preventDefault(); openUrl(a.dataset.url); }));
+      // audio track copies
+      const trkSize = async () => {
+        const el = $('#sTrkSize', md);
+        if (!el) return;
+        const r = await L.trackDirSize();
+        el.textContent = r.n ? plural(r.n, 'file') + ' · ' + fmtBytes(r.bytes) : 'Empty';
+      };
+      setTimeout(trkSize, 200);
+      const setTrkPath = v => { s.trackPath = String(v || '').trim(); L.saveSettings(); trkSize(); };
+      $('#sTrkPath', md).addEventListener('change', e => setTrkPath(e.target.value));
+      $('#sTrkPick', md).addEventListener('click', async () => { const p = await pickFolderInline('Folder for audio track copies'); if (p) { $('#sTrkPath', md).value = p; setTrkPath(p); } });
+      $('#sTrkOpen', md).addEventListener('click', () => L.openTrackDir());
+      $('#sTrkClear', md).addEventListener('click', async () => {
+        const r0 = await L.trackDirSize();
+        if (!r0.n) { toast('Nothing to delete'); return; }
+        if (!window.confirm('Delete ' + plural(r0.n, 'file') + ' (' + fmtBytes(r0.bytes) + ')?\n\nAfter Effects projects that use them show them as missing until you add the clips again – the panel makes them again then.')) return;
+        const r = L.clearTrackDir();
+        toast(r.n ? plural(r.n, 'file') + ' deleted (' + fmtBytes(r.bytes) + ')' : 'Nothing deleted – files in use?');
+        trkSize();
+      });
     });
     hideTip();
     if (JSON.stringify(rootsBefore) !== JSON.stringify(s.roots)) {
@@ -3034,7 +3071,7 @@
     const body =
       '<p>ffmpeg makes the thumbnails for videos, sequences, EXR, TIF, PSD and audio, and the hover previews. Without it you only get previews for PNG, JPG and SVG.</p>' +
       (win
-        ? '<p class="hint">Download: free static build from <span class="mono">github.com/BtbN/FFmpeg-Builds</span> (≈ 200 MB download, checksum-verified). It is stored in <span class="mono">' + esc(L.ffHome || '%APPDATA%\\tfrog\\library\\ffmpeg') + '</span> and used only by this panel.</p>'
+        ? '<p class="hint">Download: free static build from <span class="mono">github.com/BtbN/FFmpeg-Builds</span> (≈ 200 MB download, checksum-verified). It is stored in <span class="mono">' + esc(L.ffHome || Core.path.join(L.dir, 'ffmpeg')) + '</span> and used only by this panel.</p>'
         : '<p class="hint">On macOS install it with <span class="mono">brew install ffmpeg</span>, then press “Choose ffmpeg …” or restart the panel.</p>') +
       '<p class="hint">Already have ffmpeg somewhere? Choose its ffmpeg.exe instead.</p>' +
       '<div id="ffState" class="hint"></div>';

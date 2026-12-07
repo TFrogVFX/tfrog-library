@@ -1,4 +1,4 @@
-# Library (tfrog) - web installer / updater for After Effects (Windows)
+# Library for After Effects - web installer / updater (Windows)
 #   irm https://raw.githubusercontent.com/TFrogVFX/tfrog-library/main/install.ps1 | iex
 # Loads the newest panel from GitHub, checks every file (sha256) and installs it for the current user.
 
@@ -7,7 +7,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::S
 
 $repo = 'TFrogVFX/tfrog-library'
 $ua = @{ 'User-Agent' = 'tfrog-library' }
-$dst = Join-Path $env:APPDATA 'Adobe\CEP\extensions\tfrog.library'
+$dst = Join-Path $env:APPDATA 'Adobe\CEP\extensions\Library for After Effects'
 
 Write-Host ''
 Write-Host '  Library for After Effects - install / update from GitHub' -ForegroundColor Green
@@ -32,7 +32,7 @@ if (Test-Path $dst) {
     }
 }
 
-$tmp = Join-Path $env:TEMP ('tfrog-library-' + [guid]::NewGuid().ToString('N'))
+$tmp = Join-Path $env:TEMP ('aelib-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
     $files = @($info.files)
@@ -60,10 +60,12 @@ try {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 
-# other copies of the same panel in the user folder (e.g. from the ZXP Installer) would compete with this one -> remove them
+# other copies of the same panel in the user folder (the old "tfrog.library" folder, the ZXP Installer's) would compete
+# with this one -> remove them
 $extRoot = Split-Path $dst -Parent
 Get-ChildItem -Path $extRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $dst } | ForEach-Object {
     $m = Join-Path $_.FullName 'CSXS\manifest.xml'
+    if (-not (Test-Path $m)) { $m = Join-Path $_.FullName 'CSXS\manifest.xml.moved' }
     if ((Test-Path $m) -and ((Get-Content -Raw $m) -match 'ExtensionBundleId="de\.tfrog\.library"')) {
         Write-Host "  Removing older copy: $($_.FullName)"
         Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue

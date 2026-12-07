@@ -5,10 +5,10 @@ PROGRESS|percent|message, the result is the last line on stdout (JSON).
 The models live where the amverge package keeps them (AMVERGE_CONFIG_DIR) and in the
 Hugging Face cache (HF_HOME) - the same places AMVerge uses, so nothing is downloaded twice.
 
-  python tfrog_models.py list
-  python tfrog_models.py download <id> [--force]
-  python tfrog_models.py delete <id>
-  python tfrog_models.py check
+  python library_models.py list
+  python library_models.py download <id> [--force]
+  python library_models.py delete <id>
+  python library_models.py check
 """
 import hashlib
 import importlib.util

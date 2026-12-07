@@ -3,7 +3,7 @@ setlocal
 title Library for After Effects - install / update
 set "SRC=%~dp0tfrog.library"
 set "EXTDIR=%APPDATA%\Adobe\CEP\extensions"
-set "DST=%EXTDIR%\tfrog.library"
+set "DST=%EXTDIR%\Library for After Effects"
 
 if not exist "%SRC%\CSXS\manifest.xml" goto web
 
@@ -18,6 +18,8 @@ if errorlevel 8 (
   pause
   exit /b 1
 )
+rem the folder of versions before 1.14
+if exist "%EXTDIR%\tfrog.library\CSXS" rmdir /s /q "%EXTDIR%\tfrog.library"
 rem Allow unsigned extensions (CEP 9 to 16)
 for %%v in (9 10 11 12 13 14 15 16) do reg add "HKCU\Software\Adobe\CSXS.%%v" /v PlayerDebugMode /t REG_SZ /d 1 /f >nul 2>&1
 echo  Done.
