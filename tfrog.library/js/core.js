@@ -2357,6 +2357,35 @@
       });
       return { promise, cancel: job.cancel };
     }
+    // videos among these assets that have only one frame (or none) – scene cut leftovers
+    async oneFrameClips(list) {
+      const out = [];
+      let i = 0;
+      for (const a of list) {
+        if (a.type !== 'video') continue;
+        let n = videoFrameCount(a.path);
+        if (n === null) { const m = this.meta(a) || {}; if (m.dur > 0) n = Math.round(m.dur * (m.fps || 24)); }
+        if (n !== null && n <= 1) out.push({ a, frames: n });
+        if (++i % 40 === 0) await new Promise(r => setTimeout(r, 0)); // the panel stays responsive
+      }
+      return out;
+    }
+    // into the Recycle Bin on Windows (a mistake can be undone there), elsewhere deleted
+    async trashFiles(paths) {
+      paths = paths.filter(p => exists(p));
+      if (!paths.length) return 0;
+      if (!IS_WIN) { let n = 0; paths.forEach(p => { try { fs.unlinkSync(p); n++; } catch (e) { /* ignore */ } }); return n; }
+      const list = path.join(os.tmpdir(), 'tfrog-trash-' + Date.now() + '.txt');
+      fs.writeFileSync(list, paths.join('\r\n'), 'utf8');
+      try {
+        const ps = "$ErrorActionPreference='Continue'; Add-Type -AssemblyName Microsoft.VisualBasic; $n=0; " +
+          "foreach ($p in [IO.File]::ReadAllLines('" + list.replace(/'/g, "''") + "', [Text.Encoding]::UTF8)) { if ($p -and (Test-Path -LiteralPath $p)) { " +
+          "try { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin'); $n++ } catch { } } }; Write-Output $n";
+        const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 600000);
+        const n = parseInt(String(r.out).trim().split(/\r?\n/).pop(), 10);
+        return isNaN(n) ? paths.filter(p => !exists(p)).length : n;
+      } finally { try { fs.unlinkSync(list); } catch (e) { /* ignore */ } }
+    }
     // clips already there from an earlier cut of this video (name_0001.mp4 …)
     sceneClipsIn(dir, name, exact, file) {
       const ext = exact === false ? (path.extname(file || '') || '.mp4') : '.mp4';
@@ -2440,6 +2469,8 @@
             const sc = byPlan ? ranges.find(x => x[0] === starts[i]) : null;
             let ok = byPlan ? !!sc : true;
             if (opts.drop1 && g.len <= 1) ok = false;
+            // and what really is in the file: a clip with a single frame goes, whatever the plan said
+            if (ok && opts.drop1) { const n = videoFrameCount(p); if (n !== null && n <= 1) ok = false; }
             if (ok) keep.push({ p, s: sc ? sc[0] : g.s, e: sc ? sc[1] : g.e }); else gone.push(p);
           });
           gone.forEach(p => { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } });
@@ -2939,6 +2970,54 @@
     }
   }
 
+  /* Frames of the video track of an MP4/MOV, read from the file's own index (moov › trak › mdia › minf › stbl › stsz):
+     a few KB, no ffprobe. null when it can't tell (other containers, fragmented MP4, unreadable). */
+  function videoFrameCount(p) {
+    let fd;
+    try {
+      fd = fs.openSync(p, 'r');
+      const size = fs.fstatSync(fd).size;
+      const rd = (pos, len) => { const b = Buffer.alloc(len); const n = fs.readSync(fd, b, 0, len, pos); return b.subarray(0, n); };
+      const head = (buf, i, end) => {
+        let len = buf.readUInt32BE(i), hdr = 8;
+        if (len === 1) { len = Number(buf.readBigUInt64BE(i + 8)); hdr = 16; } else if (len === 0) len = end - i;
+        return { t: buf.toString('latin1', i + 4, i + 8), len, hdr };
+      };
+      let pos = 0, moov = null;
+      while (pos + 8 <= size) {
+        const h = rd(pos, 16);
+        if (h.length < 8) break;
+        const b = head(h, 0, size - pos);
+        if (b.len < b.hdr) break;
+        if (b.t === 'moov') { if (b.len > 64 * 1024 * 1024) return null; moov = rd(pos + b.hdr, b.len - b.hdr); break; }
+        pos += b.len;
+      }
+      if (!moov) return null;
+      const boxes = (s0, e0) => {
+        const out = [];
+        for (let i = s0; i + 8 <= e0;) {
+          const b = head(moov, i, e0);
+          if (b.len < b.hdr || i + b.len > e0) break;
+          out.push({ t: b.t, s: i + b.hdr, e: i + b.len });
+          i += b.len;
+        }
+        return out;
+      };
+      const find = (box, t) => boxes(box.s, box.e).find(b => b.t === t);
+      const top = { s: 0, e: moov.length };
+      if (find(top, 'mvex')) return null; // fragmented: the samples are elsewhere
+      for (const tr of boxes(0, moov.length).filter(b => b.t === 'trak')) {
+        const mdia = find(tr, 'mdia');
+        const hdlr = mdia && find(mdia, 'hdlr');
+        if (!hdlr || moov.toString('latin1', hdlr.s + 8, hdlr.s + 12) !== 'vide') continue;
+        const minf = find(mdia, 'minf'), stbl = minf && find(minf, 'stbl');
+        const sz = stbl && (find(stbl, 'stsz') || find(stbl, 'stz2'));
+        return sz ? moov.readUInt32BE(sz.s + 8) : null;
+      }
+      return null;
+    } catch (e) { return null; } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (x) { /* ignore */ } } }
+  }
+
   /* Scene cut: which scenes to keep, as frame ranges [first, end) – from the cut frames of the detection.
      drop1: scenes of a single frame are left out (a gap; in clips/AE they are deleted).
      minSec: shorter scenes are added to the scene they touch (the one before, else the one after). */
@@ -2968,6 +3047,6 @@
 
   return {
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
-    Library, AiWorker, findAiEnv, planScenes, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
+    Library, AiWorker, findAiEnv, planScenes, videoFrameCount, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
   };
 });

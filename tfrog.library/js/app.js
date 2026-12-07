@@ -701,6 +701,7 @@
     const m = L.meta(a) || {};
     let d = '';
     if (a.type === 'sequence') d = a.seq.count + 'f';
+    else if (a.type === 'video' && m.dur && m.dur < 0.5) d = Math.max(1, Math.round(m.dur * (m.fps || 24))) + 'f'; // a few frames: count them
     else if ((a.type === 'video' || a.type === 'audio') && m.dur) d = fmtDur(m.dur);
     else if (a.type === 'image' && m.w) d = m.w + '×' + m.h;
     c.querySelector('.b-dur').textContent = d;
@@ -1415,6 +1416,7 @@
       { label: 'Name in After Effects …', hint: 'only in AE', act: () => renameInAe(root, rel) }
     ];
     const selList = S.fsel.size > 1 && S.fsel.has(fk(root, rel)) ? Array.from(S.fsel).map(fkSplit) : [{ root, rel }];
+    items.push({ label: 'Delete 1-frame clips …' + (selList.length > 1 ? ' (' + selList.length + ' folders)' : ''), hint: 'scene cut leftovers', act: () => deleteOneFrame(selList) });
     if (selList.some(x => aePlacement(x.root, x.rel) || folderLabel(x.root, x.rel, diskName(x.root, x.rel)) !== diskName(x.root, x.rel)))
       items.push({ label: 'Back to library structure in AE' + (selList.length > 1 ? ' (' + selList.length + ')' : ''), act: () => resetAePlacement(selList) });
     if (rel === '') {
@@ -1873,6 +1875,40 @@
   }
   function closePop() { const p = $('#pop'); if (p) p.classList.remove('on'); }
 
+  // clips with a single frame (left over from cutting into scenes) in these folders and all shown inside them
+  async function deleteOneFrame(folders) {
+    const keys = new Set();
+    folders.forEach(f => vDescendants(fk(f.root, f.rel)).forEach(k => keys.add(k)));
+    const assets = L.assets.filter(a => a.type === 'video' && keys.has(fk(a.root, a.folder || '')));
+    if (!assets.length) { toast('No videos in there.'); return; }
+    toast('Looking at ' + plural(assets.length, 'video') + ' …');
+    const found = await L.oneFrameClips(assets);
+    const where = folders.length > 1 ? folders.length + ' folders' : '“' + folderLabel(folders[0].root, folders[0].rel, diskName(folders[0].root, folders[0].rel)) + '”';
+    if (!found.length) { toast('No 1-frame clips in ' + where + '.'); return; }
+    const inAe = found.filter(x => S.inProj.has(x.a.key)).length;
+    const names = found.slice(0, 14).map(x => esc(x.a.name)).join('<br>') + (found.length > 14 ? '<br>… and ' + (found.length - 14) + ' more' : '');
+    const v = await openModal('Delete 1-frame clips',
+      '<p>' + plural(found.length, 'clip') + ' in ' + esc(where) + ' ' + (found.length > 1 ? 'have' : 'has') + ' only a single frame:</p>' +
+      '<p class="hint mono" style="max-height:180px;overflow:auto">' + names + '</p>' +
+      '<p class="hint">' + (Core.IS_WIN ? 'They go to the Recycle Bin.' : 'They are deleted.') + ' The other clips keep their names.' +
+      (inAe ? ' <b class="bad">' + inAe + ' of them ' + (inAe > 1 ? 'are' : 'is') + ' used in the open After Effects project</b> and will be missing there.' : '') + '</p>',
+      [{ label: 'Select them', value: 'sel' }, { label: 'Cancel', value: false }, { label: 'Delete', pri: true, value: true }]);
+    if (v === 'sel') {
+      // show them: the folder with its subfolders, the 1-frame clips selected
+      const f = folders[0];
+      setView({ kind: 'folder', rootPath: f.root, rel: f.rel });
+      S.sel.clear();
+      found.forEach(x => S.sel.add(x.a.key));
+      paintSel(); status();
+      const i = S.list.findIndex(a => S.sel.has(a.key));
+      if (i >= 0) ensureVisible(i);
+      return;
+    }
+    if (!v) return;
+    const n = await L.trashFiles(found.map(x => x.a.path));
+    toast(plural(n, 'clip') + (Core.IS_WIN ? ' moved to the Recycle Bin' : ' deleted') + (n < found.length ? ' · ' + (found.length - n) + ' could not be removed (open in another program?)' : ''), n < found.length);
+    L.scanAll();
+  }
   async function newFolder(dir) {
     if (!dir) { toast('Pick a folder on the left first.', true); return; }
     const n = await askText('New folder', 'Name', '');

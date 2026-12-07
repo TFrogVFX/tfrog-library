@@ -1,6 +1,6 @@
 {
-  "version": "1.12.1",
-  "notes": "Fixed: Scene cut stopped after Finding cuts (Cannot allocate memory) with more than 100 cuts on newer ffmpeg. Sound player sliders reach both ends.",
+  "version": "1.12.2",
+  "notes": "Scene cut checks every clip's real frame count and deletes 1-frame clips. Right-click a folder: Delete 1-frame clips (also for older cuts, to the Recycle Bin). Very short clips show their frame count.",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "852d5c9986c5d26bfc76ff475d0e685a95adc52ca566037eb3039d4ea33a45b9",
+      "sha256": "da1b00e6dba6e2ed68c7f276c6ea30479f65bcae3511d8d54b8a511745f0e95c",
       "size": 1851
     },
     {
@@ -74,8 +74,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "e80505ca9620506b0bcfa8489da03ac5c83e7571a9f9fb3e5e7899ca5a52bd9e",
-      "size": 185152
+      "sha256": "4b617ea48f8b514e4d178f469a6a57e89ecff269c5f157eb9e4af5046a0dbc3e",
+      "size": 187944
     },
     {
       "path": "js/cep.js",
@@ -84,8 +84,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "9b8ac865f83a15a1bd401e5975e623c9e4108ac833a80fd0aae271d783635d94",
-      "size": 154681
+      "sha256": "9990a3165cfb5ecec00846dcebe968c89b0307f83e4c7b420e207e470bfe4f61",
+      "size": 159008
     },
     {
       "path": "js/tools.js",
@@ -94,7 +94,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "d054b03834f19189ac5770f0a4b8974878bae007c367e9e934acd0a66044f2a1",
+      "sha256": "1a37733e3eaf521071cd7038b7e092062fe1b42694332f97de47dc3dfe5ed5f2",
       "size": 42828
     }
   ]

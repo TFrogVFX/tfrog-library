@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.12.2
+- **Scene cut:** after cutting, every clip's real frame count is read from the file – a clip with a single frame is deleted whatever the reason, the rest stay numbered without gaps.
+- **Delete 1-frame clips …** (right-click a folder in the left bar): finds clips with only one frame in that folder and everything inside it – e.g. from earlier cuts – shows or deletes them (Recycle Bin).
+- Cards of very short clips show the frames (`1f`, `3f`) instead of `0.0s`.
+
 ## 1.12.1
 - **Fixed: Scene cut stopped after “Finding cuts”** (“Error opening output files: Cannot allocate memory”) with more than 100 cuts – newer ffmpeg versions reject such a long keyframe list; it is now built so every ffmpeg takes it (and falls back to a list of times).
 - **Sound player:** own sliders – the blue part and the knob go exactly to both ends.
