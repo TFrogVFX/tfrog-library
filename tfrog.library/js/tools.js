@@ -676,10 +676,10 @@
   function redraw(tab) { if (T.open && T.tab === tab) { drawItems(); drawPreview(); drawStart(); } }
 
   // the result into After Effects (import / add above the layer / replace the layer's footage)
-  async function toAe(kind, items) {
+  async function toAe(kind, items, extra) {
     const mode = O().ae[kind];
     if (mode === 'none' || !A.CEP.available) return;
-    const r = await A.jsx('tfLib_toolResult', { mode, kind, items: items.map(it => ({ path: it.out, name: Core.path.basename(it.out).replace(/\.[^.]+$/, ''), src: it.src.ae || null, segs: it.src.segs || null })) });
+    const r = await A.jsx('tfLib_toolResult', { mode, kind, tail: extra && extra.tail || 0, items: items.map(it => ({ path: it.out, name: Core.path.basename(it.out).replace(/\.[^.]+$/, ''), src: it.src.ae || null, segs: it.src.segs || null })) });
     if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return; }
     if (r.msgs && r.msgs.length) A.toast(r.msgs.join(' | '), true);
   }
@@ -740,7 +740,7 @@
   };
   const RANGES = [['5', '5 m'], ['10', '10 m'], ['25', '25 m'], ['50', '50 m'], ['100', '100 m']];
   const SDEF = Object.assign({}, SPEAKERS['Natural'], ROOMS['Small room'], {
-    x: 1.5, y: 1.5, h: 0, pan: 70, dist: 60, air: 40, vol: 0, mode: 'st', loop: true, bits: 24, range: 10, doppler: true,
+    x: 1.5, y: 1.5, h: 0, pan: 70, dist: 60, air: 40, vol: 0, mode: 'st', loop: true, bits: 24, range: 10, doppler: true, tail: 'cut',
     sp: 'Natural', rm: 'Small room', animate: false, smooth: true, keys: []
   });
   // sliders that can be animated (the others rebuild the reverb or the distortion curve)
@@ -1077,10 +1077,16 @@
   function sndStatus(t) { const el = $('#snStatus'); if (el) el.textContent = t; }
 
   /* ---- export ---- */
+  // how much longer than the clip the reverb (and the delay of far sounds) rings out
+  function sndTail() {
+    const S = SS();
+    return S.wet > 0 ? Math.min(6, S.rt * 1.3 + S.pre / 1000 + 0.1) : 0.1;
+  }
   async function sndRender() {
     const S = SS(), buf = SND.buf, sr = buf.sampleRate;
-    const tail = S.wet > 0 ? Math.min(6, S.rt * 1.3 + S.pre / 1000 + 0.1) : 0.1;
-    const oc = new OfflineAudioContext(2, Math.ceil((buf.duration + tail) * sr), sr);
+    // "Same as the clip": exactly as long as the sound it was made from – the reverb is faded out at the end
+    const keep = S.tail === 'keep', tail = keep ? sndTail() : 0;
+    const oc = new OfflineAudioContext(2, keep ? Math.ceil((buf.duration + tail) * sr) : buf.length, sr);
     const c2 = buildChain(oc);
     c2.conv.buffer = makeIR(oc, S.rt, S.damp);
     c2.apply(stateAt(0), 'set');
@@ -1095,7 +1101,14 @@
     if (S.noise > 0) {
       const n = oc.createBufferSource(); n.buffer = makeNoise(oc); n.loop = true; n.connect(c2.noiseG); n.start(0); n.stop(buf.duration);
     }
-    return oc.startRendering();
+    const r = await oc.startRendering();
+    // a short fade at the very end, so the cut-off reverb doesn't click
+    const nf = Math.min(r.length, Math.round(sr * (keep ? 0.25 : 0.04)));
+    for (let c = 0; c < r.numberOfChannels; c++) {
+      const d = r.getChannelData(c);
+      for (let i = 0; i < nf; i++) d[r.length - 1 - i] *= 0.5 - 0.5 * Math.cos(Math.PI * i / nf);
+    }
+    return r;
   }
   function encodeWav(a, bits) {
     const nc = a.numberOfChannels, n = a.length, by = bits / 8, bl = nc * by, out = new ArrayBuffer(44 + n * bl), v = new DataView(out);
@@ -1123,7 +1136,7 @@
       L.writeFileSync(target, encodeWav(r, S.bits));
       SND.lastOut = target;
       sndStatus('Saved ' + Core.path.basename(target) + ' · ' + r.duration.toFixed(1) + ' s · ' + S.bits + ' bit · peak ' + F.db(20 * Math.log10(pk)) + 'FS');
-      await toAe('sound', [{ out: target, src: SND.file }]);
+      await toAe('sound', [{ out: target, src: SND.file }], { tail: S.tail === 'keep' ? sndTail() : 0 });
       A.toast('Saved: ' + Core.path.basename(target));
     } catch (e) { sndStatus(''); A.toast('Export failed: ' + ((e && e.message) || e), true); }
     finally { SND.busy = false; sndUi(); }
@@ -1172,7 +1185,8 @@
       '<section class="sn-grp"><h4>Space</h4><div class="sn-chips" id="snRm">' + Object.keys(ROOMS).map(n => '<button data-rm="' + esc(n) + '">' + esc(n) + '</button>').join('') + '</div>' + rows('h') + '</section>' +
       '<section class="sn-grp"><h4>Output</h4>' + rows('o') +
       '<div class="sn-line"><label>WAV</label>' + sel('snBits', [['16', '16 bit'], ['24', '24 bit']], String(S.bits)) + '</div>' +
-      '<div class="sn-line"><label>Save to</label>' + sel('tWhere', whereOpts(), o.where === 'custom' && !o.dir ? 'sub' : o.where) + '</div>' +
+      '<div class="sn-line" data-tip="Same as the clip: the WAV is exactly as long as the sound it was made from, the reverb is faded out at the end. With the reverb tail: it rings out after the end (longer than the clip)."><label>Length</label>' + sel('snTail', [['cut', 'Same as the clip'], ['keep', 'With the reverb tail (rings out longer)']], S.tail === 'keep' ? 'keep' : 'cut') + '</div>' +
+      '<div class="sn-line"><label>Save to</label>' + sel('tWhere', whereOpts(), whereVal()) + '</div>' +
       '<div class="sn-line"><label>Then in AE</label>' + sel('tAe', AE_DO.sound, o.ae.sound) + '</div></section>' +
       '</div></div></div>';
     sndSync();
@@ -1232,7 +1246,13 @@
     else if (id === 'snRange') { S.range = +t.value; clampPos(); sndSync(); changed('pos'); }
     else if (id === 'snDop') { S.doppler = t.checked; changed('pos'); }
     else if (id === 'snBits') { S.bits = +t.value; sndSave(); }
-    else if (id === 'tWhere') { if (t.value === 'custom' || t.value === 'pick') { chooseDir(); return; } O().where = t.value; L.saveSettings(); }
+    else if (id === 'snTail') { S.tail = t.value; sndSave(); }
+    else if (id === 'tWhere') {
+      const o = O(), v = t.value;
+      if (v === 'pick') { chooseDir().then(p => { if (p) { o.dir = p; o.where = 'custom'; } L.saveSettings(); renderSound(); }); return; }
+      if (v.indexOf('dir:') === 0) { o.dir = o.dirs[+v.slice(4)] || ''; o.where = o.dir ? 'custom' : 'sub'; } else o.where = v;
+      L.saveSettings();
+    }
     else if (id === 'tAe') { O().ae.sound = t.value; L.saveSettings(); }
   }
   function clampPos() {

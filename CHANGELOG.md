@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.12.3
+- **Sound in space:** the exported WAV is now exactly as long as the clip (the reverb fades out at the end) – before, the reverb tail was always added, so the WAV was longer. *Length › With the reverb tail* keeps it. In AE the new sound layer gets the same in/out points as the original layer.
+
 ## 1.12.2
 - **Scene cut:** after cutting, every clip's real frame count is read from the file – a clip with a single frame is deleted whatever the reason, the rest stay numbered without gaps.
 - **Delete 1-frame clips …** (right-click a folder in the left bar): finds clips with only one frame in that folder and everything inside it – e.g. from earlier cuts – shows or deletes them (Recycle Bin).

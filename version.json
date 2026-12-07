@@ -1,6 +1,6 @@
 {
-  "version": "1.12.2",
-  "notes": "Scene cut checks every clip's real frame count and deletes 1-frame clips. Right-click a folder: Delete 1-frame clips (also for older cuts, to the Recycle Bin). Very short clips show their frame count.",
+  "version": "1.12.3",
+  "notes": "Sound in space: exported WAV is as long as the clip (reverb faded out), option to keep the reverb tail; the AE layer gets the original's in/out points.",
   "files": [
     {
       "path": ".debug",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "da1b00e6dba6e2ed68c7f276c6ea30479f65bcae3511d8d54b8a511745f0e95c",
+      "sha256": "65b478e96708c1a70afcfdcf8199d33b65dda715a8db576c5e631eee1afe7e82",
       "size": 1851
     },
     {
@@ -89,13 +89,13 @@
     },
     {
       "path": "js/tools.js",
-      "sha256": "347bd71740e63a3834de06eba9240c8d6ad33fd7dc437a05121a1d2bfa9bb585",
-      "size": 95969
+      "sha256": "9175eafd099e1aa671ec3968e32bcf931954176ebab9aafb35ca58f32a231831",
+      "size": 97390
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "1a37733e3eaf521071cd7038b7e092062fe1b42694332f97de47dc3dfe5ed5f2",
-      "size": 42828
+      "sha256": "1997e00960ac7de36a5b75d0976a9b5bf0266a3059bb0d3b054455a9bf2ba542",
+      "size": 43168
     }
   ]
 }

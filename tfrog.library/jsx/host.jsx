@@ -236,7 +236,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.12.2";
+var TFLIB_HOST_VERSION = "1.12.3";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -638,6 +638,9 @@ function tfLib_toolResult(json) {
                     try { if (L.source.width && it.width) ratio = it.width / L.source.width; } catch (e3) {}
                     if (p.kind === 'sound') {
                         try { nl.startTime = L.startTime; } catch (e4) {}
+                        // only the part of the original that is used - plus the reverb tail if it was kept
+                        try { if (L.inPoint > nl.inPoint) nl.inPoint = L.inPoint; } catch (e8) {}
+                        try { if (L.outPoint + (p.tail || 0) < nl.outPoint) nl.outPoint = L.outPoint + (p.tail || 0); } catch (e9) {}
                         try { L.audioEnabled = false; } catch (e5) {}
                     } else _tfMatchLayer(nl, L, ratio);
                 } else {
