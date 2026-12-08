@@ -24,7 +24,7 @@
   const { URL } = require('url');
 
   const FALLBACK_VERSION = '1.1.0';               // only used if the manifest can't be read
-  const UPDATE_REPO = 'TFrogVFX/tfrog-library';   // updates come from this GitHub repo (branch main)
+  const UPDATE_REPO = 'TFrogVFX/tfrog-library';   // updates come from this GitHub repo (its newest release)
   // the panel's folders are named after the panel – the maker (tfrog) is only in Settings › About
   const APP_NAME = 'Library for After Effects';
   const EXT_DIR = APP_NAME;                       // the panel in Adobe\CEP\extensions
@@ -43,7 +43,7 @@
   const AI_TYPES = new Set(['video', 'sequence', 'image']);
 
   const TYPES = {
-    video: ['mov', 'mp4', 'm4v', 'avi', 'mxf', 'mpg', 'mpeg', 'mts', 'm2ts', 'wmv', 'mkv', 'webm'],
+    video: ['mov', 'mp4', 'm4v', 'avi', 'mxf', 'mpg', 'mpeg', 'mts', 'm2ts', 'wmv', 'mkv', 'webm', 'gif'],
     image: ['png', 'jpg', 'jpeg', 'tif', 'tiff', 'psd', 'exr', 'tga', 'dpx', 'bmp', 'svg', 'ai', 'eps', 'pdf'],
     audio: ['wav', 'mp3', 'aif', 'aiff', 'm4a', 'aac'],
     project: ['aep'],
@@ -56,6 +56,9 @@
   const BROWSER_IMG = new Set(['png', 'jpg', 'jpeg', 'bmp', 'svg', 'gif', 'webp']);
   const SIDE_IMG = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg']);
   const SIDE_VID = new Set(['webm', 'mp4']);
+  const IMG_BATCH = new Set(['png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff', 'tga', 'dpx', 'psd']); // several pictures per ffmpeg run (EXR goes its own way: layers, parts)
+  const CANVAS_IMG = new Set(['png', 'jpg', 'jpeg', 'bmp']);  // the panel scales these itself – no ffmpeg at all
+  const CANVAS_MAX = 80 * 1024 * 1024;                        // bigger files go to ffmpeg (memory of the panel)
   const PAIR_IMG = new Set(['jpg', 'jpeg', 'png', 'webp']); // clip.mp4 + clip.jpg (AMVerge, many cutters): the image is the clip's thumbnail
   // files being written right now (tools, downloads, scene packs: "clip.part.mov", "clip.mp4.part") – not clips (yet)
   const TEMP_FILE = /\.(?:part|tmp)(?:\.[a-z0-9]{1,5})?$/i;
@@ -132,6 +135,10 @@
     try { fs.writeFileSync(p + '.tmp', txt, 'utf8'); fs.renameSync(p + '.tmp', p); }
     catch (e) { fs.writeFileSync(p, txt, 'utf8'); try { fs.unlinkSync(p + '.tmp'); } catch (x) { /* ignore */ } }
   }
+  function writeTextSync(p, txt) {
+    try { fs.writeFileSync(p + '.tmp', txt, 'utf8'); fs.renameSync(p + '.tmp', p); }
+    catch (e) { fs.writeFileSync(p, txt, 'utf8'); try { fs.unlinkSync(p + '.tmp'); } catch (x) { /* ignore */ } }
+  }
   const exists = p => { try { fs.accessSync(p); return true; } catch (e) { return false; } };
   function rmrf(p) {
     let st; try { st = fs.lstatSync(p); } catch (e) { return; }
@@ -147,7 +154,7 @@
   // settings, favorites, ratings … – the old folder only while it couldn't be moved yet (see migrateFolders)
   function appDataDir() {
     const nu = path.join(roamingBase(), IS_WIN || process.platform === 'darwin' ? APP_NAME : 'library-for-after-effects');
-    return !exists(path.join(nu, 'settings.json')) && exists(path.join(oldAppDataDir(), 'settings.json')) ? oldAppDataDir() : nu;
+    return !exists(path.join(nu, 'settings.json')) && !exists(path.join(nu, 'library-settings.json')) && exists(path.join(oldAppDataDir(), 'settings.json')) ? oldAppDataDir() : nu;
   }
   /* Thumbnails, the AI, the audio track copies: one folder for the panel's big local data.
      Windows %LOCALAPPDATA%\Library for After Effects – the old %LOCALAPPDATA%\tfrog\Library only while it couldn't be moved yet */
@@ -848,7 +855,58 @@
     const ok = p => { try { return fs.statSync(p).size > 0; } catch (e) { return false; } };
     return { code: r.code, err: r.err, items: res.map(x => (!x.wT || ok(x.out)) && (!x.wS || ok(x.sout)) ? { thumb: x.wT ? x.rel : undefined, strip: x.wS ? x.srel : undefined, sn: STRIP_N } : null) };
   }
+  /* pictures: up to 8 in ONE ffmpeg run (TIFF, TGA, PSD, DPX … – PNG/JPG/BMP are scaled by the panel itself).
+     -> per item the thumbnail's path inside the cache folder, or null when that one didn't come out */
+  async function genImageBatch(ff, items, size, o) {
+    const inp = [], fc = [], outs = [], res = [];
+    for (let k = 0; k < items.length; k++) {
+      const { a, meta, dir } = items[k];
+      await fsp.mkdir(path.join(dir, 'thumbs'), { recursive: true });
+      const png = !!(meta.alpha || meta.pix === 'pal8');
+      const rel = 'thumbs/' + a.ck + (png ? '.png' : '.jpg'), out = path.join(dir, rel);
+      try { fs.unlinkSync(out); } catch (e) { /* ignore */ }
+      inp.push('-i', a.path);
+      fc.push('[' + k + ':v]' + scaleF(size) + (png ? '' : ':out_range=full') + '[t' + k + ']');
+      outs.push('-map', '[t' + k + ']', '-frames:v', '1', ...(png ? ['-pix_fmt', 'rgba'] : ['-q:v', '3', '-strict', 'unofficial']), '-update', '1', out);
+      res.push({ rel, out });
+    }
+    await run(ff, PRE.concat(inp, ['-filter_complex', fc.join(';')], outs), 60000 + 15000 * items.length, o && o.prio);
+    const ok = p => { try { return fs.statSync(p).size > 0; } catch (e) { return false; } };
+    return res.map(x => ok(x.out) ? x.rel : null);
+  }
 
+  // the frame files of an image sequence, in order
+  function seqFilesOf(a) {
+    if (a.type !== 'sequence' || !a.seq) return [a.path];
+    const q = t => String(t || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp('^' + q(a.seq.prefix) + '(\\d+)\\.' + q(a.seq.ext) + '$', 'i');
+    let names = [];
+    const dir = a.dir || path.dirname(a.path);
+    try { names = fs.readdirSync(dir); } catch (e) { return [a.path]; }
+    const hit = [];
+    for (const n of names) {
+      const m = re.exec(n);
+      if (!m) continue;
+      const k = parseInt(m[1], 10);
+      if (k >= a.seq.start && k <= a.seq.end && (!a.seq.pad || m[1].length === a.seq.pad)) hit.push([k, n]);
+    }
+    return hit.sort((x, y) => x[0] - y[0] || ncmp(x[1], y[1])).map(x => path.join(dir, x[1]));
+  }
+  /* The frames of an image sequence as an ffmpeg input. Numbers that follow each other: the name pattern. With
+     gaps (renders on twos, "always detect") ffmpeg's image reader would stop at the first missing number – the
+     frames then go in as a list, one after another. extra: options for the decoder (EXR). */
+  let SEQ_LIST_N = 0;
+  async function seqInput(a, fps, extra, made) {
+    const s = a.seq;
+    if (!s.gaps) return ['-f', 'image2', '-framerate', String(fps), '-start_number', String(s.start)].concat(extra || [], ['-i', s.pattern]);
+    const files = seqFilesOf(a);
+    const list = path.join(os.tmpdir(), 'aelib-seq-' + process.pid + '-' + Date.now().toString(36) + '-' + (SEQ_LIST_N++) + '.txt');
+    const d = (1 / fps).toFixed(6);
+    const line = f => "file '" + f.replace(/\\/g, '/').replace(/'/g, "'\\''") + "'\nduration " + d;
+    await fsp.writeFile(list, 'ffconcat version 1.0\n' + files.map(line).join('\n') + '\n', 'utf8');
+    if (made) made.push(list);
+    return ['-f', 'concat', '-safe', '0'].concat(extra || [], ['-i', list]);
+  }
 
   async function genPreview(ff, vp9, a, meta, dir, ck, prio, layer) {
     const made = [];
@@ -880,7 +938,7 @@
           ffl = r.layer;
         }
         inp = ['-f', 'image2', '-framerate', '24', '-start_number', '0'].concat(trc(ext), ffl ? ['-layer', ffl] : [], ['-i', path.join(d, 'f_%06d.exr')]);
-      } else inp = ['-f', 'image2', '-framerate', '24', '-start_number', String(a.seq.start)].concat(trc(ext), ext === 'exr' && layer ? ['-layer', layer] : [], ['-i', a.seq.pattern]);
+      } else inp = await seqInput(a, 24, trc(ext).concat(ext === 'exr' && layer ? ['-layer', layer] : []), made);
     } else {
       dur = meta.dur || 0;
       inp = (dur > 120 ? ['-t', '120'] : []).concat(['-i', a.path]);
@@ -938,13 +996,63 @@
       g.items.sort((x, y) => x.n - y.n);
       const span = g.items[cnt - 1].n - g.items[0].n + 1;
       const rend = g.ext === 'exr' || g.ext === 'dpx';   // render formats: short renders (a few frames) are sequences too
-      const ok = cnt >= 2 && span <= cnt * 1.1 + 1 &&
-        (force || (g.pad >= 4 && cnt >= (rend ? 3 : 8)) || (g.pad >= 3 && cnt >= (rend ? 8 : 24)) || (g.pad === 0 && cnt >= (rend ? 8 : 24)));
-      if (ok) seqs.push(g); else g.items.forEach(i => singles.push(i.c));
+      // automatic: only numbers that (nearly) follow each other, and enough of them. "always detect" (force) takes
+      // every group of numbered files – also with gaps (renders on twos, frames that were deleted)
+      const dense = span <= cnt * 1.1 + 1;
+      const ok = cnt >= 2 && (force || (dense &&
+        ((g.pad >= 4 && cnt >= (rend ? 3 : 8)) || (g.pad >= 3 && cnt >= (rend ? 8 : 24)) || (g.pad === 0 && cnt >= (rend ? 8 : 24)))));
+      if (ok) { g.gaps = span > cnt; seqs.push(g); } else g.items.forEach(i => singles.push(i.c));
     }
     return { singles, seqs };
   }
 
+  // the same file as at the last scan (name, size, time, what lies next to it)
+  function sameAsset(a, b) {
+    return a.sig === b.sig && a.file === b.file && a.type === b.type && a.size === b.size && a.mtime === b.mtime &&
+      JSON.stringify(a.side || null) === JSON.stringify(b.side || null) && JSON.stringify(a.seq || null) === JSON.stringify(b.seq || null);
+  }
+  // a scan that found exactly what the last one found
+  function sameScan(o, r) {
+    if (!o || !o.tree || !r.tree || o.assets.length !== r.assets.length) return false;
+    for (let i = 0; i < r.assets.length; i++) if (o.assets[i] !== r.assets[i]) return false;
+    const sig = t => { const out = []; (function w(n) { out.push(n.rel, n.error || '', n.own ? JSON.stringify(n.own) : ''); n.children.forEach(w); })(t); return out.join('\n'); };
+    return sig(o.tree) === sig(r.tree) && JSON.stringify(o.partial || []) === JSON.stringify(r.partial || []);
+  }
+  /* Files that are gone from where they were and lie somewhere else now: moved (same name, size and time) or
+     renamed (same kind, size and time – and nothing else that looks the same). -> [{ from, to }] */
+  function matchMoved(gone, fresh) {
+    const pairs = [];
+    const pass = (keyOf) => {
+      const g = new Map(), f = new Map();
+      const add = (m, a) => { const k = keyOf(a); if (k === null) return; const l = m.get(k); if (l) l.push(a); else m.set(k, [a]); };
+      gone.forEach(a => { if (!a._mv) add(g, a); });
+      fresh.forEach(a => { if (!a._mv) add(f, a); });
+      g.forEach((gl, k) => {
+        const fl = f.get(k);
+        if (!fl || gl.length !== 1 || fl.length !== 1) return;
+        gl[0]._mv = fl[0]._mv = true;
+        pairs.push({ from: gl[0], to: fl[0] });
+      });
+    };
+    pass(a => a.type + '|' + String(a.file).toLowerCase() + '|' + a.sig);
+    pass(a => a.type === 'sequence' || !(a.size > 0) ? null : a.type + '|' + a.ext + '|' + a.sig);
+    gone.forEach(a => { delete a._mv; });
+    fresh.forEach(a => { delete a._mv; });
+    return pairs;
+  }
+  function findMoved(oldAssets, newAssets, partial) {
+    const nk = new Set(newAssets.map(a => a.key)), ok = new Set(oldAssets.map(a => a.key));
+    const unknown = (partial || []).map(r => (IS_WIN ? String(r).toLowerCase() : String(r)).replace(/\\/g, '/'));
+    const hidden = a => unknown.some(r => { const p = IS_WIN ? String(a.relp || '').toLowerCase() : String(a.relp || ''); return r === '' || p.indexOf(r + '/') === 0; });
+    const gone = oldAssets.filter(a => !nk.has(a.key) && !hidden(a));
+    const fresh = newAssets.filter(a => !ok.has(a.key));
+    return { gone, fresh, pairs: gone.length && fresh.length ? matchMoved(gone, fresh) : [] };
+  }
+
+  /* opts.reuse = { tree: the tree of the last scan, dirs: [rel, …] folders in which something changed } – the
+     watcher's way in: only those folders (and the folder above each – what a folder is shown as can change) are read
+     again; everything else is taken over from the last scan as it is. A folder whose settings file changed is read
+     again with everything below it (the settings are inherited). -> { tree, assets, partial, read: folders read } */
   async function scanRoot(rootPath, opts) {
     opts = opts || {};
     const st = await fsp.stat(rootPath);
@@ -954,6 +1062,30 @@
     const all = [];
     // folders whose content is unknown this time (subfolders switched off, unreadable): their thumbnails stay
     const partial = [];
+    let read = 0;
+
+    const lc = v => IS_WIN ? String(v).toLowerCase() : String(v);
+    const upOf = d => d.indexOf('/') >= 0 ? d.slice(0, d.lastIndexOf('/')) : '';
+    const reuse = opts.reuse && opts.reuse.tree && Array.isArray(opts.reuse.dirs) && !opts.noSub ? opts.reuse : null;
+    // dirty: read this folder again · onPath: dirty, or something below it is
+    const dirty = new Set(), onPath = new Set();
+    if (reuse) {
+      for (let d of reuse.dirs) {
+        d = lc(String(d).replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''));
+        if (d === '.') d = '';
+        dirty.add(d);
+        if (d !== '') dirty.add(upOf(d));
+        for (let x = d; ; x = upOf(x)) { onPath.add(x); if (x === '') break; }
+      }
+      // folders that couldn't be read last time are tried again
+      (function errs(n) {
+        if (n.error) { const d = lc(n.rel); dirty.add(d); for (let x = d; ; x = upOf(x)) { onPath.add(x); if (x === '') break; } }
+        n.children.forEach(errs);
+      })(reuse.tree);
+    }
+    // a folder of the last scan in which (and below which) nothing happened: taken over as it is
+    const keep = old => old;
+    const newNode = (name, rel, p, parentCfg, old, full) => ({ name, rel, path: p, children: [], assets: [], cfg: {}, own: null, total: 0, parentCfg, _old: old || null, _full: !!full });
 
     const mk = (o, cfg) => {
       o.root = rootPath;
@@ -964,8 +1096,38 @@
       o.cfg = cfg;
       return o;
     };
+    // a folder that only holds one image sequence is shown as that sequence, in the folder above
+    const asSeq = (child, node, side) => {
+      const a = child.assets[0];
+      a.name = child.name;
+      a.folder = node.rel;
+      a.cfg = child.own ? child.cfg : node.cfg;
+      if (child.own) a.cfgOwn = true;
+      a.side = a.side || (side && side[child.name.toLowerCase()]) || null;
+      a.seqFolder = true;
+      return a;
+    };
 
     async function walk(node) {
+      const old = node._old, full = node._full;
+      delete node._old; delete node._full;
+
+      // nothing happened in this folder itself, only somewhere below: its own clips stay, only the way down is walked
+      if (old && !full && !dirty.has(lc(node.rel))) {
+        node.own = old.own; node.cfg = old.cfg;
+        delete node.parentCfg;
+        node.assets = old.assets.slice();
+        const kids = old.children.map(ch => onPath.has(lc(ch.rel)) ? newNode(ch.name, ch.rel, ch.path, node.cfg, ch, false) : keep(ch));
+        await Promise.all(kids.map(k => k.parentCfg !== undefined ? walk(k) : null));
+        for (const child of kids) {
+          if (child.seqFolder) node.assets.push(asSeq(child, node, null));   // (an event got lost: shown right anyway)
+          else node.children.push(child);
+        }
+        if (node.children.length !== kids.length) node.assets.sort((x, y) => ncmp(x.name, y.name));
+        return;
+      }
+
+      read++;
       let ents;
       try { ents = await fsp.readdir(node.path, { withFileTypes: true }); }
       catch (e) { node.error = e.message; partial.push(node.rel); return; }
@@ -985,6 +1147,8 @@
         : files.indexOf(OLD_CONFIG_FILE) >= 0 ? readJson(path.join(node.path, OLD_CONFIG_FILE), null) : null);
       node.cfg = Object.assign({}, node.parentCfg || {}, node.own || {});
       delete node.parentCfg;
+      // what lies below may be taken over only when it still inherits the same settings
+      const same = !!old && !full && JSON.stringify(old.own || null) === JSON.stringify(node.own || null);
 
       const side = {};
       let cands = [];
@@ -1037,16 +1201,18 @@
         let s1, s2;
         try { s1 = await fsp.stat(fp); s2 = await fsp.stat(path.join(node.path, last.c.name)); } catch (e) { continue; }
         const nm = g.prefix.replace(/[\s._\-]+$/, '') || node.name;
+        const seq = {
+          start: first.n, end: last.n, count: g.items.length, pad: g.pad, ext: g.ext, prefix: g.prefix,
+          mid: path.join(node.path, mid.c.name),
+          pattern: path.join(node.path, g.prefix.replace(/%/g, '%%') + (g.pad ? '%0' + g.pad + 'd.' : '%d.') + g.ext)
+        };
+        if (g.gaps) seq.gaps = true;             // numbers are missing in between
         node.assets.push(mk({
           name: nm, file: first.c.name, ext: g.ext, type: 'sequence', path: fp, dir: node.path, folder: node.rel,
           size: s1.size, mtime: Math.max(s1.mtimeMs, s2.mtimeMs),
           sig: g.items.length + '-' + first.n + '-' + Math.floor(Math.max(s1.mtimeMs, s2.mtimeMs)) + '-' + CACHE_VER,
           side: side[nm.toLowerCase()] || side[g.prefix.toLowerCase()] || side['@'] || null,
-          seq: {
-            start: first.n, end: last.n, count: g.items.length, pad: g.pad, ext: g.ext, prefix: g.prefix,
-            mid: path.join(node.path, mid.c.name),
-            pattern: path.join(node.path, g.prefix.replace(/%/g, '%%') + (g.pad ? '%0' + g.pad + 'd.' : '%d.') + g.ext)
-          }
+          seq
         }, node.cfg));
       }
 
@@ -1056,29 +1222,42 @@
         return;
       }
 
+      // read again, but the same as before: the clip stays the one it was (the panel sees that nothing changed)
+      if (same) {
+        const byKey = new Map();
+        for (const a of old.assets) if (!a.seqFolder) byKey.set(a.key, a);
+        node.assets = node.assets.map(a => { const b = byKey.get(a.key); return b && sameAsset(a, b) ? b : a; });
+      }
+
       dirs.sort(ncmp);
       if (opts.noSub) dirs.forEach(dn => partial.push(node.rel ? node.rel + '/' + dn : dn));
-      // subfolders are read side by side (Node's file threads do several at once – much faster on network drives and HDDs)
-      const kids = (opts.noSub ? [] : dirs).map(dn => ({
-        name: dn, rel: node.rel ? node.rel + '/' + dn : dn, path: path.join(node.path, dn),
-        children: [], assets: [], cfg: {}, own: null, total: 0, parentCfg: node.cfg
-      }));
-      await Promise.all(kids.map(walk));
-      for (const child of kids) {
-        if (child.seqFolder) {
-          const a = child.assets[0];
-          a.name = child.name;
-          a.folder = node.rel;
-          a.cfg = child.own ? child.cfg : node.cfg;
-          if (child.own) a.cfgOwn = true;
-          a.side = a.side || side[child.name.toLowerCase()] || null;
-          a.seqFolder = true;
-          node.assets.push(a);
-        } else node.children.push(child);
+      // the folders of the last scan by name, and the sequences that were shown instead of a folder
+      const oldDir = new Map(), oldSeq = new Map();
+      if (same) {
+        old.children.forEach(ch => oldDir.set(lc(ch.name), ch));
+        old.assets.forEach(a => { if (a.seqFolder && a.dir) oldSeq.set(lc(path.basename(a.dir)), a); });
       }
+      const kept = [];
+      // subfolders are read side by side (Node's file threads do several at once – much faster on network drives and HDDs)
+      const kids = [];
+      for (const dn of (opts.noSub ? [] : dirs)) {
+        const rel = node.rel ? node.rel + '/' + dn : dn, p = path.join(node.path, dn), k = lc(dn);
+        const od = oldDir.get(k), os_ = oldSeq.get(k), touched = !same || onPath.has(lc(rel));
+        if (od && !touched) kids.push(keep(od));
+        else if (os_ && !touched) kept.push(os_);
+        else kids.push(newNode(dn, rel, p, node.cfg, same ? od : null, !same || !od));
+      }
+      await Promise.all(kids.map(k => k.parentCfg !== undefined ? walk(k) : null));
+      for (const child of kids) {
+        if (child.seqFolder) node.assets.push(asSeq(child, node, side));
+        else node.children.push(child);
+      }
+      for (const a of kept) node.assets.push(a);
       node.assets.sort((x, y) => ncmp(x.name, y.name));
     }
 
+    tree._old = reuse ? reuse.tree : null;
+    tree._full = !reuse;
     await walk(tree);
     (function collect(n) {
       let t = n.assets.length;
@@ -1087,7 +1266,7 @@
       n.total = t;
       return t;
     })(tree);
-    return { tree, assets: all, partial };
+    return { tree, assets: all, partial, read };
   }
 
   /* ---------- Cache ---------- */
@@ -1142,13 +1321,61 @@
         const p = IS_WIN ? e.p.toLowerCase() : e.p;
         return unknown.some(r => { r = IS_WIN ? r.toLowerCase() : r; return r === '' || p.indexOf(r + '/') === 0; });
       };
+      const later = [];
       for (const k of Object.keys(this.items)) {
         const sig = valid.get(k), e = this.items[k];
         if (sig === e.sig) continue;
         if (sig === undefined && inUnknown(e)) continue;
-        this._unlinkFiles(e); delete this.items[k]; ch = true;
+        // the file changed: its pictures go at once (the new ones get the same names) · the file is gone: in the
+        // background (a deleted folder with thousands of clips must not make the panel wait)
+        if (sig === undefined) later.push(e); else this._unlinkFiles(e);
+        delete this.items[k]; ch = true;
       }
+      if (later.length) this._unlinkLater(later);
       if (ch) this.save();
+    }
+    _filesOf(e) {
+      const out = [];
+      ['thumb', 'preview', 'strip', 'audio'].forEach(k => { if (e[k]) out.push(e[k]); });
+      Object.keys(e.at || {}).forEach(i => { if (e.at[i]) out.push(e.at[i]); });
+      return out;
+    }
+    _unlinkLater(entries) {
+      const q = this._del || (this._del = []);
+      for (const e of entries) for (const f of this._filesOf(e)) q.push(f);
+      if (this._delRun || !q.length) return;
+      this._delRun = (async () => {
+        while (q.length && !this.dead) {
+          // a clip that is back meanwhile keeps its pictures (they are named after where the clip lies)
+          await Promise.all(q.splice(0, 48).map(f => this.items[path.basename(f).slice(0, 16)] ? null : fsp.unlink(path.join(this.dir, f)).catch(() => {})));
+        }
+        this._delRun = null;
+      })();
+    }
+    /* Files that were moved or renamed inside the library folder ([{ from, to }], clips of the last and of this
+       scan): thumbnail, hover strip, preview and sound preview are named after where the file lies – they get their
+       new names instead of being made again. -> how many clips kept theirs */
+    async adopt(pairs) {
+      const jobs = [];
+      let n = 0;
+      for (const { from, to } of pairs) {
+        const e = this.items[from.ck];
+        if (!e || e.sig !== from.sig || e.sig !== to.sig || from.ck === to.ck || this.items[to.ck]) continue;
+        const ne = Object.assign({}, e, { p: to.relp });
+        const nameOf = rel => rel.slice(0, rel.lastIndexOf('/') + 1) + path.basename(rel).replace(from.ck, to.ck);
+        ['thumb', 'preview', 'strip', 'audio'].forEach(k => { if (e[k]) { ne[k] = nameOf(e[k]); jobs.push({ a: e[k], b: ne[k], undo: () => { delete ne[k]; } }); } });
+        if (e.at) {
+          ne.at = {};
+          Object.keys(e.at).forEach(i => { if (e.at[i]) { ne.at[i] = nameOf(e.at[i]); jobs.push({ a: e.at[i], b: ne.at[i], undo: () => { delete ne.at[i]; } }); } else ne.at[i] = e.at[i]; });
+        }
+        delete this.items[from.ck];
+        this.items[to.ck] = ne;
+        n++;
+      }
+      // a picture that can't be renamed is made again
+      for (let i = 0; i < jobs.length; i += 32) await Promise.all(jobs.slice(i, i + 32).map(j => fsp.rename(this.abs(j.a), this.abs(j.b)).catch(() => j.undo())));
+      if (n) this.save();
+      return n;
     }
     abs(rel) { return rel ? path.join(this.dir, rel) : null; }
     _unlinkFiles(e, keep) {
@@ -1186,7 +1413,7 @@
       return this._w;
     }
     // a background save that is on its way (wait for it before the thumbnail folder is moved)
-    settle() { return this._w || Promise.resolve(); }
+    settle() { return Promise.all([this._w, this._delRun]); }
     flush() {
       clearTimeout(this._t);
       this._t = null;
@@ -1525,13 +1752,18 @@
     if (h.length < 30 || h.readUInt32LE(0) !== 0x04034b50) throw new Error('Damaged pack (' + e.name + ')');
     return e.off + 30 + h.readUInt16LE(26) + h.readUInt16LE(28);
   }
-  // one entry -> Buffer (small files: the info, thumbnails)
-  async function zipRead(file, e) {
+  // one entry -> Buffer (small files: the info, thumbnails). max: the most it may hold – a file that unpacks to
+  // more than the pack's directory says (or than max) is not read into memory
+  async function zipRead(file, e, max) {
+    if (e.method !== 0 && e.method !== 8) throw new Error('Unknown compression in ' + e.name);
+    const cap = Math.min(max > 0 ? max : 1536 * 1024 * 1024, 1536 * 1024 * 1024);
+    if (e.usize > cap || e.csize > cap) throw new Error('Too big to read: ' + e.name);
     const fh = await fsp.open(file, 'r');
     try {
       const raw = await readAt(fh, await zipDataStart(fh, e), e.csize);
-      const buf = e.method === 8 ? require('zlib').inflateRawSync(raw) : raw;
-      if (e.method !== 0 && e.method !== 8) throw new Error('Unknown compression in ' + e.name);
+      let buf;
+      try { buf = e.method === 8 ? require('zlib').inflateRawSync(raw, { maxOutputLength: Math.max(1, e.usize) }) : raw; }
+      catch (x) { throw new Error('Damaged file in the pack: ' + e.name); }
       if (crc32(buf, 0) !== (e.crc >>> 0)) throw new Error('Damaged file in the pack: ' + e.name);
       return buf;
     } finally { await fh.close(); }
@@ -1551,7 +1783,16 @@
       if (e.method !== 0 && !inflater) throw new Error('Unknown compression in ' + e.name);
       const pend = [];
       if (inflater) inflater.on('data', d => pend.push(Buffer.from(d)));
-      const flush = async () => { while (pend.length) { const d = pend.shift(); crc = crc32(d, crc); await out.write(d, 0, d.length); } };
+      // never more on disk than the pack's directory says the file holds (a pack made to fill the disk)
+      let wrote = 0;
+      const flush = async () => {
+        while (pend.length) {
+          const d = pend.shift();
+          wrote += d.length;
+          if (wrote > e.usize) throw new Error('Damaged file in the pack: ' + e.name);
+          crc = crc32(d, crc); await out.write(d, 0, d.length);
+        }
+      };
       while (left > 0) {
         if (guard) guard();
         const r = await fh.read(buf, 0, Math.min(buf.length, left), pos);
@@ -1573,6 +1814,21 @@
       throw err;
     } finally { await fh.close(); }
   }
+  // what a scene pack may bring: clips, pictures, sound – nothing that runs (scripts, programs, projects, presets)
+  const PACK_EXTS = new Set(TYPES.video.concat(TYPES.image, TYPES.audio));
+  const PACK_MAX_CLIPS = 200000;
+  // what a pack says ffmpeg found in a clip: only the fields the panel knows, as numbers and short texts
+  function packMeta(m) {
+    if (!m || typeof m !== 'object' || !(m.w > 0) || !(m.h > 0)) return null;
+    const num = v => typeof v === 'number' && isFinite(v) && v >= 0 ? v : undefined, txt = v => typeof v === 'string' ? v.slice(0, 80) : undefined;
+    const o = { codec: txt(m.codec), pix: txt(m.pix), w: Math.round(num(m.w)), h: Math.round(num(m.h)), alpha: !!m.alpha, tracks: [] };
+    if (num(m.dur) !== undefined) o.dur = m.dur;
+    if (num(m.fps) !== undefined) o.fps = m.fps;
+    if (m.audio) o.audio = true;
+    if (Array.isArray(m.tracks)) o.tracks = m.tracks.slice(0, 64).filter(t => t && typeof t === 'object').map(t => ({ lang: txt(t.lang) || '', name: txt(t.name) || '', ch: num(t.ch) || 2, bits: num(t.bits) || 0, codec: txt(t.codec) || '' }));
+    return o;
+  }
+  const packFileOk = f => typeof f === 'string' && PACK_EXTS.has(extOf(f.replace(/\\/g, '/').split('/').pop()));
   // a name inside a pack -> a safe relative path (no absolute paths, no "..")
   function packRel(n) {
     const parts = String(n).replace(/\\/g, '/').split('/').filter(x => x && x !== '.');
@@ -1892,6 +2148,85 @@
     }
   }
 
+  /* ---------- What the panel knows about clips, as it is saved ----------
+     In the panel a clip is known by its full path. Saved, it is "<n>|<path inside library folder n>" – n counts
+     through the list of library folders saved in the same file ("*|<full path>" for a file in none of them). So the
+     files stay small, and a library folder that gets another path takes everything along.
+       library-settings.json  the settings and the state of the panel (small, written on every change)
+       library-lists.json     favorites, recently used, My folders, scene packs, clips shown in another folder
+       library-tags.json      tags, rating, label, picked audio track / EXR layer, In/Out – per clip
+     Before 1.18 it was settings.json (settings and lists in one) and library-meta.json (full paths). Both are read
+     once, at the first start of 1.18, and never written again – an older version of the panel still finds
+     everything as it left it. */
+  const LIST_KEYS = ['favorites', 'recent', 'placed', 'collections', 'packs'];
+  const SETTINGS_FILE = 'library-settings.json', OLD_SETTINGS_FILE = 'settings.json';
+  const LISTS_FILE = 'library-lists.json', TAGS_FILE = 'library-tags.json', OLD_TAGS_FILE = 'library-meta.json';
+  const rootKeyOf = r => normKey(r).replace(/\/+$/, '');
+  function keyCodec(roots) {
+    const rk = (roots || []).map(rootKeyOf);
+    const order = rk.map((k, i) => i).sort((a, b) => rk[b].length - rk[a].length);   // a library folder inside another: the inner one
+    return {
+      roots: (roots || []).slice(),
+      enc(key) {
+        key = String(key);
+        for (const i of order) { const p = rk[i]; if (key.length > p.length + 1 && key.charCodeAt(p.length) === 47 && key.slice(0, p.length) === p) return i + '|' + key.slice(p.length + 1); }
+        return '*|' + key;
+      },
+      dec(v) {
+        v = String(v);
+        const i = v.indexOf('|');
+        if (i < 1) return null;
+        const h = v.slice(0, i), t = v.slice(i + 1);
+        if (!t) return null;
+        if (h === '*') return t;
+        return /^\d+$/.test(h) && rk[+h] !== undefined ? rk[+h] + '/' + t : null;
+      },
+      encRoot(r) { const i = (roots || []).indexOf(r); return i >= 0 ? i : r; },
+      decRoot(v) { return typeof v === 'number' ? (roots || [])[v] : v; }
+    };
+  }
+  function listsOut(st, c) {
+    const keys = l => (Array.isArray(l) ? l : []).map(k => c.enc(k));
+    const withKeys = l => (Array.isArray(l) ? l : []).map(x => Array.isArray(x.keys) ? Object.assign({}, x, { keys: keys(x.keys) }) : x);
+    const placed = {};
+    Object.keys(st.placed || {}).forEach(k => { const v = st.placed[k]; if (v) placed[c.enc(k)] = { root: c.encRoot(v.root), rel: v.rel }; });
+    return { v: 2, roots: c.roots, favorites: keys(st.favorites), recent: keys(st.recent), placed, collections: withKeys(st.collections), packs: withKeys(st.packs) };
+  }
+  function listsIn(j) {
+    if (!j || j.v !== 2 || !Array.isArray(j.roots)) return null;
+    const c = keyCodec(j.roots);
+    const keys = l => (Array.isArray(l) ? l : []).map(k => c.dec(k)).filter(Boolean);
+    const withKeys = l => (Array.isArray(l) ? l : []).filter(x => x && typeof x === 'object').map(x => Array.isArray(x.keys) ? Object.assign({}, x, { keys: keys(x.keys) }) : x);
+    const placed = {};
+    Object.keys(j.placed && typeof j.placed === 'object' ? j.placed : {}).forEach(k => {
+      const key = c.dec(k), v = j.placed[k], root = v && c.decRoot(v.root);
+      if (key && typeof root === 'string' && typeof v.rel === 'string') placed[key] = { root, rel: v.rel };
+    });
+    return { favorites: keys(j.favorites), recent: keys(j.recent), placed, collections: withKeys(j.collections), packs: withKeys(j.packs) };
+  }
+  // a path that starts with a library folder gets the folder's new path. All the forms the settings use: the path
+  // itself, its key (lower case, forward slashes), with "|rel", "\nrel" or a path after it, "=" in front (AI search)
+  function pathMapper(from, to) {
+    const forms = [[from, to], [rootKeyOf(from), rootKeyOf(to)]];
+    if (from.replace(/[\\/]+$/, '') !== from) forms.push([from.replace(/[\\/]+$/, ''), to.replace(/[\\/]+$/, '')]);
+    const SEP = new Set(['/', '\\', '|', '\n']);
+    const one = v => {
+      for (const [a, b] of forms) {
+        if (v === a) return b;
+        if (v.length > a.length && v.slice(0, a.length) === a && SEP.has(v[a.length])) return b + v.slice(a.length);
+      }
+      return v;
+    };
+    const str = v => v[0] === '=' ? '=' + one(v.slice(1)) : one(v);
+    const deep = v => {
+      if (typeof v === 'string') return str(v);
+      if (Array.isArray(v)) return v.map(deep);
+      if (v && typeof v === 'object') { const o = {}; Object.keys(v).forEach(k => { o[str(k)] = deep(v[k]); }); return o; }
+      return v;
+    };
+    return { str, deep };
+  }
+
   /* ---------- Library ---------- */
   class Library extends EventEmitter {
     constructor(opts) {
@@ -1935,7 +2270,8 @@
       }
       this.migrated = moved;
       try { fs.mkdirSync(this.dir, { recursive: true }); } catch (e) { /* ignore */ }
-      const s = readJson(path.join(this.dir, 'settings.json'), {});
+      const sFile = exists(path.join(this.dir, SETTINGS_FILE)) ? SETTINGS_FILE : OLD_SETTINGS_FILE;
+      const s = readJson(path.join(this.dir, sFile), {});
       // paths in the settings that pointed into a moved folder
       if (moved.length && s && typeof s === 'object') {
         const fix = v => {
@@ -1952,10 +2288,14 @@
           Object.keys(reg.m).forEach(k => { let nk = k; for (const [from, to] of moved) { const f = normKey(from); if (nk.indexOf(f + '/') === 0) nk = normKey(to) + nk.slice(f.length); } m[nk] = reg.m[k]; });
           try { writeJsonSync(path.join(this.dir, 'audio-tracks.json'), { v: 1, m }); } catch (e) { /* ignore */ }
         }
-        try { writeJsonSync(path.join(this.dir, 'settings.json'), s); } catch (e) { /* saved later */ }
+        try { writeJsonSync(path.join(this.dir, sFile), s); } catch (e) { /* saved later */ }
       }
       this.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), s && typeof s === 'object' ? s : {});
+      // favorites, My folders, scene packs …: a file of their own since 1.18 (before: part of settings.json)
+      const lists = listsIn(readJson(path.join(this.dir, LISTS_FILE), null));
+      if (lists) Object.assign(this.settings, lists);
       ['favorites', 'recent', 'roots', 'collections', 'filters', 'packs'].forEach(k => { if (!Array.isArray(this.settings[k])) this.settings[k] = []; });
+      if (!this.settings.placed || typeof this.settings.placed !== 'object') this.settings.placed = {};
       if (!this.settings.expanded || typeof this.settings.expanded !== 'object') this.settings.expanded = {};
       ['rootOpts', 'subView'].forEach(k => { if (!this.settings[k] || typeof this.settings[k] !== 'object') this.settings[k] = {}; });
       if (!Array.isArray(this.settings.aiScope)) this.settings.aiScope = [];
@@ -1979,10 +2319,18 @@
       clearTimeout(this._sT);
       this._sT = setTimeout(() => this.flushSettings(), 400);
     }
+    /* library-settings.json holds the settings and the state of the panel – small, and written whenever one of
+       them changes. The lists that grow with the library are a file of their own, written only when they changed. */
     flushSettings() {
       clearTimeout(this._sT);
-      try { writeJsonSync(path.join(this.dir, 'settings.json'), this.settings, true); }
-      catch (e) { this.emit('error', e); }
+      try {
+        const st = this.settings, small = {};
+        for (const k of Object.keys(st)) if (LIST_KEYS.indexOf(k) < 0) small[k] = st[k];
+        const txt = JSON.stringify(small, null, 2);
+        if (txt !== this._sTxt) { writeTextSync(path.join(this.dir, SETTINGS_FILE), txt); this._sTxt = txt; }
+        const lt = JSON.stringify(listsOut(st, keyCodec(st.roots)));
+        if (lt !== this._lTxt) { writeTextSync(path.join(this.dir, LISTS_FILE), lt); this._lTxt = lt; }
+      } catch (e) { this.emit('error', e); }
     }
 
     async detectFfmpeg() {
@@ -2690,19 +3038,37 @@
         this.emit('idle');
       }
     }
-    // short clips (or clips not probed yet) go together into one ffmpeg run
-    _batchable(a) {
-      if (a.type !== 'video') return false;
-      const m = this.meta(a);
-      return !m || (m.dur > 0 && m.dur <= 60);
+    // what goes together into one ffmpeg run: 'v' short clips (or clips not probed yet), 'i' pictures, '' alone
+    _batchKind(a) {
+      if (a.type === 'video') { const m = this.meta(a); return !m || (m.dur > 0 && m.dur <= 60) ? 'v' : ''; }
+      if (a.type === 'image' && IMG_BATCH.has(a.ext) && !this._canvasOk(a)) return 'i';
+      return '';
     }
     _batchWith(job) {
       const group = [job];
-      if (job.kind !== 'thumb' || job.hi || this.settings.batchThumbs === false || !this._batchable(job.a)) return group;
+      const kind = job.kind === 'thumb' && this.settings.batchThumbs !== false ? this._batchKind(job.a) : '';
+      if (!kind) return group;
+      if (job.hi) {
+        /* Cards on screen. A few of them: one ffmpeg each, side by side – the first picture is there sooner.
+           More than there are free runs: they share runs, so the whole screen is done sooner. */
+        let q = 0;
+        for (const j of this.hi) if (j.state === 'queued' && j.kind === 'thumb') q++;
+        const free = Math.max(1, this.concurrency() - this.running + 1);     // this job's run counts as free
+        const size = Math.min(BATCH, Math.ceil((q + 1) / free));
+        for (let i = this.hi.length - 1; i >= 0 && group.length < size; i--) {
+          const j = this.hi[i];
+          if (j.state !== 'queued') { this.hi.splice(i, 1); continue; }
+          if (j.kind !== 'thumb' || this._batchKind(j.a) !== kind) continue;
+          j.state = 'running';
+          group.push(j);
+          this.hi.splice(i, 1);
+        }
+        return group;
+      }
       const modeOf = this._modes(), mode = modeOf(job.a.root);
       for (let i = 0; i < this.lo.length && group.length < BATCH; i++) {
         const j = this.lo[i];
-        if (j.state !== 'queued' || j.kind !== 'thumb' || modeOf(j.a.root) !== mode || !this._batchable(j.a)) continue;
+        if (j.state !== 'queued' || j.kind !== 'thumb' || modeOf(j.a.root) !== mode || this._batchKind(j.a) !== kind) continue;
         j.state = 'running';
         j.slow = job.slow;
         group.push(j);
@@ -2710,8 +3076,59 @@
       }
       return group;
     }
+    /* PNG, JPG and BMP: the panel scales them itself (app.js sets imageThumb: path, size -> { data, w, h, alpha,
+       png }) – no ffmpeg start per picture. Not available (plain Node, tests) or too big: ffmpeg as before. */
+    _canvasOk(a) {
+      return !!this.imageThumb && a.type === 'image' && CANVAS_IMG.has(a.ext) && a.size > 0 && a.size <= CANVAS_MAX && !(this._noCanvas && this._noCanvas.has(a.key));
+    }
+    async _canvasThumb(a, c) {
+      const size = this.thumbSize();
+      let r = null;
+      try { r = await this.imageThumb(a.path, size); } catch (e) { r = null; }
+      if (!r || !r.data || !(r.w > 0) || !(r.h > 0)) { (this._noCanvas || (this._noCanvas = new Set())).add(a.key); return null; }
+      const rel = 'thumbs/' + a.ck + (r.png ? '.png' : '.jpg');
+      await fsp.mkdir(path.join(c.dir, 'thumbs'), { recursive: true });
+      try { fs.unlinkSync(path.join(c.dir, 'thumbs', a.ck + (r.png ? '.jpg' : '.png'))); } catch (e) { /* none */ }
+      await fsp.writeFile(path.join(c.dir, rel), Buffer.from(r.data));
+      return { meta: { codec: a.ext === 'jpg' || a.ext === 'jpeg' ? 'mjpeg' : a.ext, w: r.w, h: r.h, alpha: !!r.alpha, tracks: [] }, thumb: rel, tsz: size, tv: Date.now() };
+    }
+    async _runImageBatch(list, slow) {
+      const prio = slow ? PRIO_SLOW : PRIO_FAST;
+      const items = list.map(a => { const c = this.cacheFor(a.root); return { a, c, dir: c.dir, cur: c.get(a) || {}, meta: null, fresh: false }; });
+      const need = items.filter(x => !x.cur.meta);
+      if (need.length) {
+        const metas = await probeMany(this.ff.path, need.map(x => x.a), prio);
+        need.forEach((x, i) => { x.meta = metas[i]; x.fresh = !!metas[i]; if (x.meta) delete x.meta.dur; });
+      }
+      items.forEach(x => { if (!x.meta) x.meta = x.cur.meta || null; });
+      const ok = [], rest = [];
+      for (const x of items) {
+        if (!x.meta || !x.meta.w) { rest.push(x); continue; }
+        x.need = this._needs(x.a, x.meta);
+        if (x.need.thumb) { ok.push(x); continue; }
+        if (x.fresh && this.caches.has(x.a.root)) { x.c.patch(x.a, { meta: x.meta }); this.emit('thumb', x.a); }
+      }
+      if (ok.length) {
+        const size = this.thumbSize();
+        const r = await genImageBatch(this.ff.path, ok, size, { prio });
+        ok.forEach((x, i) => {
+          if (!r[i]) { rest.push(x); return; }
+          if (!this.caches.has(x.a.root)) return;
+          const f = { tv: Date.now(), thumb: r[i], tsz: size };
+          if (x.fresh) f.meta = x.meta;
+          x.c.patch(x.a, f);
+          this.emit('thumb', x.a);
+        });
+      }
+      // what the run couldn't do (a broken file …): one by one as before
+      for (const x of rest) {
+        if (x.fresh && x.meta && this.caches.has(x.a.root)) x.c.patch(x.a, { meta: x.meta });
+        await this._runThumb(x.a, slow);
+      }
+    }
     async _runThumbBatch(list, slow) {
       if (!this.ff) return;
+      if (list[0].type === 'image') return this._runImageBatch(list, slow);
       const prio = slow ? PRIO_SLOW : PRIO_FAST;
       const items = list.map(a => { const c = this.cacheFor(a.root); return { a, c, dir: c.dir, cur: c.get(a) || {}, meta: null, fresh: false }; });
       const need = items.filter(x => !x.cur.meta);
@@ -2827,6 +3244,16 @@
       const f = {};
       const prio = slow ? PRIO_SLOW : PRIO_FAST;
       let need = { thumb: true, strip: true };
+      if (this._canvasOk(a) && this._needs(a, cur.meta).thumb) {
+        let r = null;
+        try { r = await this._canvasThumb(a, c); } catch (e) { r = null; }
+        if (r) {
+          if (!this.caches.has(a.root)) return;
+          c.patch(a, r);
+          this.emit('thumb', a);
+          return;
+        }
+      }
       try {
         if (this.isExr(a)) await exrInfoA(a.type === 'sequence' ? a.seq.mid : a.path);   // header read without blocking
         if (!cur.meta && this.thumbable(a)) f.meta = await probe(this.ff.path, a, prio);
@@ -2883,12 +3310,22 @@
     }
 
     /* --- Scan --- */
-    // only: [library folder paths] – read just those again (the watcher: one folder changed); nothing = all
-    async scanAll(only) {
+    /* only: [library folder paths] – read just those again (the watcher: one folder changed); nothing = all.
+       dirs: Map(library folder -> [rel, …]) – only these folders inside it changed: the rest is taken over from the
+       last scan (see scanRoot). After it, lastScan says what it was: { partial, changed, moved }. */
+    async scanAll(only, dirs) {
       const want = only && only.length ? new Set(only) : null;
       if (this.scanning) {
         if (!want) this._againAll = true;
-        else { this._againSet = this._againSet || new Set(); want.forEach(r => this._againSet.add(r)); }
+        else {
+          // library folder -> the folders that changed in it (null: read all of it)
+          const m = this._againSet || (this._againSet = new Map());
+          want.forEach(r => {
+            const d = dirs && dirs.get(r), cur = m.get(r);
+            if (!d || cur === null) m.set(r, null);
+            else { const set = cur || new Set(); d.forEach(x => set.add(x)); m.set(r, set); }
+          });
+        }
         return;
       }
       this.scanning = true;
@@ -2907,10 +3344,15 @@
         }
       }
       const scanned = new Map();
+      const moved = [];   // clips that lie somewhere else in their library folder now: { from, to }
+      const left = [];    // per folder read: what is gone and what is new (for files that went to another library folder)
       await Promise.all(todo.map(async rp => {
         const r = { path: rp, name: path.basename(String(rp).replace(/[\\/]+$/, '')) || rp, tree: null, assets: [], error: null, partial: [] };
+        const o = old.get(rp);
         try {
-          const res = await scanRoot(rp, { noSub: !this.rootOpt(rp).scan, pairThumbs: this.settings.pairThumbs !== false });
+          const dl = dirs && dirs.get(rp);
+          const reuse = dl && o && o.tree && !o.error && !o.snap && !o.emptied ? { tree: o.tree, dirs: Array.from(dl) } : null;
+          const res = await scanRoot(rp, { noSub: !this.rootOpt(rp).scan, pairThumbs: this.settings.pairThumbs !== false, reuse });
           r.tree = res.tree;
           r.tree.name = r.name;
           r.assets = res.assets;
@@ -2920,30 +3362,53 @@
           // before its content is there, a share that lost its files): its thumbnails, AI vectors and the places
           // of its clips stay. They only go when the folder is removed from the library.
           if (!r.assets.length && !r.tree.children.length && !r.partial.length && Object.keys(c.items).length) { r.partial = ['']; r.emptied = true; }
+          // the watcher woke us, but what is there is what was there: the folder stays as it is shown
+          if (reuse && !r.emptied && sameScan(o, r)) { scanned.set(rp, o); return; }
+          // moved or renamed in Explorer: the clips keep their thumbnails, hover strips and AI vectors
+          if (o && o.tree && !o.error && !r.emptied) {
+            const m = findMoved(o.assets, r.assets, r.partial);
+            if (m.pairs.length) {
+              try { if (await c.adopt(m.pairs)) this._aiMoved(rp, m.pairs); } catch (e) { /* made again */ }
+              for (const x of m.pairs) moved.push(x);
+            }
+            left.push(m);
+          }
           c.sync(r.assets, r.partial);
           if (!r.emptied) this._snapLater(rp, r);
-        } catch (e) { r.error = e.message; }
+        } catch (e) {
+          r.error = e.message;
+          if (o && o.error === r.error) { scanned.set(rp, o); return; }   // still not there
+        }
         scanned.set(rp, r);
       }));
       // a folder removed meanwhile is not brought back
       const roots = this.settings.roots.map(rp => scanned.get(rp) || old.get(rp)).filter(Boolean);
-      this.roots = roots;
-      this.assets = [];
-      roots.forEach(r => { for (const a of r.assets) this.assets.push(a); });
-      this._prunePlaced(Array.from(scanned.values()));
-      this._applyPlaced();
-      this.map = new Map(this.assets.map(a => [a.key, a]));
-      // queued jobs of files that are gone
-      for (const [id, j] of this.jobs) if (j.state === 'queued' && !this.map.has(j.a.key)) { j.state = 'cancelled'; this.jobs.delete(id); }
+      const changed = !want || roots.length !== this.roots.length || roots.some((r, i) => r !== this.roots[i]);
+      this.lastScan = { partial: !!want, changed, moved: moved.length };
+      if (changed) {
+        this.roots = roots;
+        this.assets = [];
+        roots.forEach(r => { for (const a of r.assets) this.assets.push(a); });
+        this.map = new Map(this.assets.map(a => [a.key, a]));
+        // what the panel knows about a clip (tags, rating, favorite, My folders …) goes with it
+        this.lastScan.moved = this._metaMoved(moved, left);
+        this._prunePlaced(Array.from(scanned.values()));
+        this._applyPlaced();
+        // queued jobs of files that are gone
+        for (const [id, j] of this.jobs) if (j.state === 'queued' && !this.map.has(j.a.key)) { j.state = 'cancelled'; this.jobs.delete(id); }
+      }
       this.scanning = false;
       if (!want) this._wFail = null;   // a full scan: folders whose watcher kept failing are watched again
       this.setupWatchers();
-      this.queueAll();
+      if (changed) this.queueAll();
       this.emit('scan', this);
       if (this._againAll || this._againSet) {
         const all = this._againAll, set = this._againSet;
         this._againAll = false; this._againSet = null;
-        return this.scanAll(all ? null : Array.from(set));
+        if (all) return this.scanAll();
+        const dm = new Map();
+        set.forEach((v, k) => { if (v) dm.set(k, Array.from(v)); });
+        return this.scanAll(Array.from(set.keys()), dm);
       }
       this._retryLater();
       this._probeTracksLater();
@@ -3046,17 +3511,28 @@
       for (const rp of live) {
         try {
           const w = fs.watch(rp, { recursive: true }, (ev, fn) => {
+            let f = null;
             if (fn) {
-              const f = String(fn).replace(/\\/g, '/');
+              f = String(fn).replace(/\\/g, '/');
               if (f.indexOf(CACHE_DIR) === 0 || f.indexOf('/' + CACHE_DIR) >= 0 || f.indexOf(OLD_CACHE_DIR) >= 0 || TEMP_FILE.test(f)) return;
             }
-            (this._wRoots = this._wRoots || new Set()).add(rp);
+            /* Which folders changed: the file's folder – and the name itself, which may be a folder. Only those are
+               read again (scanRoot). No name, or changes all over the place: the whole library folder. */
+            const m = this._wRoots || (this._wRoots = new Map());
+            let set = m.get(rp);
+            if (set === undefined) { set = new Set(); m.set(rp, set); }
+            if (set) {
+              if (f === null) m.set(rp, null);
+              else { set.add(f); set.add(f.indexOf('/') >= 0 ? f.slice(0, f.lastIndexOf('/')) : ''); if (set.size > 400) m.set(rp, null); }
+            }
             clearTimeout(this._wT);
             this._wT = setTimeout(() => {
-              const list = Array.from(this._wRoots || []);
+              const got = this._wRoots || new Map();
               this._wRoots = null;
+              const list = Array.from(got.keys()), dm = new Map();
+              got.forEach((v, k) => { if (v) dm.set(k, Array.from(v)); });
               this.emit('changed', list);
-              this.scanAll(list);
+              this.scanAll(list, dm);
             }, 1200);
           });
           // A watcher that fails (the drive was gone for a moment) is dead – Node closes it. Read the folder
@@ -3082,11 +3558,21 @@
 
     get(key) { return this.map.get(key); }
 
-    /* --- Tags, rating, color label (per file, in "library-meta.json" next to the settings) --- */
+    /* --- Tags, rating, color label (per file, in "library-tags.json" next to the settings) --- */
     _metaStore() {
       if (!this._ms) {
-        const j = readJson(path.join(this.dir, 'library-meta.json'), null);
-        this._ms = j && typeof j === 'object' && j.items ? j : { v: 1, items: {} };
+        // library-tags.json (1.18: keys inside the library folders); before that library-meta.json (full paths),
+        // which is read once and then stays as it is
+        const t = readJson(path.join(this.dir, TAGS_FILE), null);
+        if (t && t.v === 2 && Array.isArray(t.roots) && t.items && typeof t.items === 'object') {
+          const c = keyCodec(t.roots), items = {};
+          Object.keys(t.items).forEach(k => { const key = c.dec(k), x = t.items[k]; if (key && x && typeof x === 'object') items[key] = x; });
+          this._ms = { v: 1, items };
+        } else {
+          const j = readJson(path.join(this.dir, OLD_TAGS_FILE), null);
+          this._ms = { v: 1, items: j && typeof j === 'object' && j.items && typeof j.items === 'object' ? j.items : {} };
+          if (Object.keys(this._ms.items).length) { clearTimeout(this._mT); this._mT = setTimeout(() => this.flushMeta(), 400); }
+        }
         // 1.15: colors are AE's labels (numbers) – the 7 old colors move to the closest label once
         let changed = false;
         Object.keys(this._ms.items).forEach(k => {
@@ -3099,9 +3585,9 @@
     }
     info(a) {
       const x = this._metaStore().items[a.key];
-      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: labelId(x && x.c) };
+      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: labelId(x && x.c), io: x && Array.isArray(x.io) && x.io.length === 2 ? x.io : null };
     }
-    // patch: { rating } | { label } | { addTags: [...] } | { removeTags: [...] }
+    // patch: { rating } | { label } | { addTags: [...] } | { removeTags: [...] } | { io: [in, out] seconds, or null }
     setInfo(list, patch) {
       const items = this._metaStore().items;
       for (const a of list) {
@@ -3114,6 +3600,10 @@
           (patch.addTags || []).forEach(g => { g = String(g).trim(); if (g && !t.some(y => y.toLowerCase() === g.toLowerCase())) t.push(g); });
           if (t.length) x.t = t; else delete x.t;
         }
+        if (patch.io !== undefined) {
+          const io = patch.io, a0 = io && Math.max(0, +io[0] || 0), b0 = io && +io[1];
+          if (io && b0 > a0) x.io = [Math.round(a0 * 1000) / 1000, Math.round(b0 * 1000) / 1000]; else delete x.io;
+        }
         if (Object.keys(x).length) items[a.key] = x; else delete items[a.key];
       }
       this._tagCache = null;
@@ -3124,7 +3614,11 @@
     flushMeta() {
       clearTimeout(this._mT);
       if (!this._ms) return;
-      try { writeJsonSync(path.join(this.dir, 'library-meta.json'), this._ms, true); } catch (e) { this.emit('error', e); }
+      try {
+        const c = keyCodec(this.settings.roots), items = {}, src = this._ms.items;
+        Object.keys(src).forEach(k => { items[c.enc(k)] = src[k]; });
+        writeTextSync(path.join(this.dir, TAGS_FILE), JSON.stringify({ v: 2, roots: c.roots, items }));
+      } catch (e) { this.emit('error', e); }
     }
     // all tags with how many assets of the library have them
     allTags() {
@@ -3202,6 +3696,71 @@
       if (ch) this.saveSettings();
     }
 
+    /* --- Moved or renamed files keep what the panel knows about them --- */
+    // moved: [{ from, to }] found inside the library folders · left: [{ gone, fresh }] per folder read – for files
+    // that went from one library folder to another (also a moment later: what is gone is remembered for 10 minutes)
+    _metaMoved(moved, left) {
+      const now = Date.now(), G = this._gone || (this._gone = new Map());
+      for (const [k, v] of G) if (now - v.t > 600000 || this.map.has(k)) G.delete(k);
+      const from = new Set(moved.map(p => p.from)), to = new Set(moved.map(p => p.to));
+      const gone = [], fresh = [];
+      for (const m of left) {
+        for (const a of m.gone) if (!from.has(a)) gone.push(a);
+        for (const a of m.fresh) if (!to.has(a)) fresh.push(a);
+      }
+      let extra = [];
+      if (fresh.length && (gone.length || G.size)) {
+        const pool = gone.concat(Array.from(G.values()).map(v => v.a));
+        extra = matchMoved(pool, fresh);
+        for (const p of extra) G.delete(p.from.key);
+      }
+      const taken = new Set(extra.map(p => p.from));
+      for (const a of gone) if (!taken.has(a)) G.set(a.key, { a, t: now });
+      if (G.size > 20000) this._gone = new Map();
+      const all = moved.concat(extra);
+      if (all.length) this._rekey(all.map(p => [p.from.key, p.to.key]));
+      return all.length;
+    }
+    // pairs: [[old key, new key]] – tags, rating, label, picked audio track / EXR layer, In/Out, favorite, recently
+    // used, the place in My folders, scene packs and "shown in another folder"
+    _rekey(pairs) {
+      const m = new Map(pairs.filter(p => p[0] && p[1] && p[0] !== p[1]));
+      if (!m.size) return 0;
+      let n = 0, st = false;
+      const items = this._metaStore().items;
+      m.forEach((nk, ok) => { if (items[ok] && !items[nk]) { items[nk] = items[ok]; delete items[ok]; n++; } });
+      if (n) { this._tagCache = null; clearTimeout(this._mT); this._mT = setTimeout(() => this.flushMeta(), 400); }
+      const s = this.settings;
+      const swap = list => {
+        if (!Array.isArray(list)) return null;
+        let ch = false;
+        const out = list.map(k => { const t = m.get(k); if (t === undefined) return k; ch = true; return t; });
+        return ch ? Array.from(new Set(out)) : null;
+      };
+      ['favorites', 'recent'].forEach(k => { const r = swap(s[k]); if (r) { s[k] = r; st = true; } });
+      (s.collections || []).concat(s.packs || []).forEach(c => { const r = swap(c.keys); if (r) { c.keys = r; st = true; } });
+      if (s.placed) m.forEach((nk, ok) => { if (s.placed[ok] && !s.placed[nk]) { s.placed[nk] = s.placed[ok]; delete s.placed[ok]; st = true; } });
+      if (st) this.saveSettings();
+      if (n || st) this.emit('info', []);
+      return n + (st ? 1 : 0);
+    }
+    // the AI search index of a library folder names its clips by where they lie: moved clips keep their vectors
+    _aiMoved(rp, pairs) {
+      if (this._aiIndexing) return;                           // being written right now: those clips are indexed again
+      try {
+        const ij = path.join(this.aiIndexDir(rp), 'index.json');
+        if (!exists(ij)) return;
+        const j = readJson(ij, null);
+        if (!j || !Array.isArray(j.rows)) return;
+        const m = new Map(pairs.map(p => [p.from.ck, p.to.ck])), have = new Set(j.rows.map(r => r[0]));
+        let n = 0;
+        for (const r of j.rows) { const t = m.get(r[0]); if (t && !have.has(t)) { r[0] = t; n++; } }
+        if (!n) return;
+        this.aiStop();                                        // the worker holds the index in memory – it reads it again
+        writeJsonSync(ij, j);
+      } catch (e) { /* indexed again */ }
+    }
+
     /* --- Favorites / recent --- */
     isFav(a) { return this.settings.favorites.indexOf(a.key) >= 0; }
     toggleFav(list) {
@@ -3249,6 +3808,127 @@
       this.saveSettings();
       return c ? c.dir : null;
     }
+    /* A library folder that lies somewhere else now (moved, renamed, another drive letter): the library points at
+       the new place and keeps everything – tags, ratings, favorites, My folders, scene packs, folder views, and (with
+       the thumbnails in the central folder) thumbnails, hover strips and the AI index. Nothing on disk is moved but
+       the folder with its thumbnails. -> { cache: its thumbnails came along } */
+    async relocateRoot(from, to) {
+      const st = this.settings;
+      if (st.roots.indexOf(from) < 0) throw new Error('Not a library folder: ' + from);
+      to = path.resolve(String(to || ''));
+      let dst;
+      try { dst = await fsp.stat(to); } catch (e) { dst = null; }
+      if (!dst || !dst.isDirectory()) throw new Error('Folder not found: ' + to);
+      if (rootKeyOf(to) === rootKeyOf(from)) throw new Error('That is where the folder is already.');
+      if (st.roots.some(r => rootKeyOf(r) === rootKeyOf(to))) throw new Error('That folder is in the library already.');
+      // nothing of the old place may be on its way
+      for (const [id, j] of this.jobs) if (j.a.root === from && j.state === 'queued') { j.state = 'cancelled'; this.jobs.delete(id); }
+      this.hi = this.hi.filter(j => j.state === 'queued');
+      this.aiStop();
+      const c = this.caches.get(from);
+      const base = this.cacheBase();
+      const dirFrom = c ? c.dir : this.cacheDirFor(from, base);
+      if (c) { c.flush(); await c.settle(); c.dead = true; clearTimeout(c._t); c._t = null; }
+      await this._snapSettle();
+      this.caches.delete(from);
+      // thumbnails in the central folder are named after the library folder's path: the folder gets its new name
+      // (thumbnails inside the library folder moved with it)
+      let cache = false;
+      const inLib = isInside(dirFrom, from) || path.resolve(dirFrom) === path.resolve(from);
+      if (inLib) cache = exists(this._inLibCache(to));
+      else if (exists(dirFrom)) {
+        const dirTo = base ? this.cacheDirFor(to, base) : path.join(path.dirname(dirFrom), sha(normKey(to)));
+        try { fs.unlinkSync(path.join(dirFrom, SNAP_FILE)); } catch (e) { /* none */ }
+        if (!exists(dirTo)) { try { await movePath(dirFrom, dirTo); cache = true; } catch (e) { cache = false; } }
+      }
+      // every place the old path is written down
+      this.flushSettings();
+      const map = pathMapper(from, to);
+      const keep = this.settings.roots.slice();
+      this.settings = map.deep(this.settings);
+      this.settings.roots = keep.map(r => r === from ? to : r);
+      const ms = this._metaStore(), items = {};
+      Object.keys(ms.items).forEach(k => { items[map.str(k)] = ms.items[k]; });
+      ms.items = items;
+      this._tagCache = null;
+      const reg = this._trkReg();
+      Object.keys(reg.m).forEach(k => { if (typeof reg.m[k] === 'string') reg.m[k] = map.str(reg.m[k]); });
+      this._trkFlush();
+      this._rkC = null;
+      this.roots = this.roots.filter(r => r.path !== from);
+      this.flushSettings();
+      this.flushMeta();
+      await this.scanAll();
+      return { cache };
+    }
+
+    /* --- Tags, ratings, labels and favorites as a file: a backup, or to take to another computer. Clips are named
+       by their path inside the library folder, so the file fits wherever the folders lie there. --- */
+    exportInfo(file) {
+      const items = this._metaStore().items, fav = new Set(this.settings.favorites);
+      const folders = this.settings.roots.map(r => ({ name: path.basename(String(r).replace(/[\\/]+$/, '')) || r, path: r, clips: {} }));
+      const c = keyCodec(this.settings.roots);
+      let n = 0;
+      const put = (key, fill) => {
+        const e = c.enc(key), i = e.indexOf('|'), h = e.slice(0, i);
+        if (h === '*') return;
+        // the path as it is written on disk (keys are lower case on Windows) – so the file also fits on a Mac
+        const a = this.map.get(key), at = a && a.root === this.settings.roots[+h] && a.relp;
+        const f = folders[+h], rel = at && (IS_WIN ? at.toLowerCase() : at) === e.slice(i + 1) ? at : e.slice(i + 1);
+        fill(f.clips[rel] || (f.clips[rel] = {}));
+      };
+      Object.keys(items).forEach(k => {
+        const x = items[k];
+        if (!x || !(x.t || x.r || x.c || x.io)) return;
+        put(k, o => { if (x.t && x.t.length) o.tags = x.t.slice(); if (x.r) o.rating = x.r; if (x.c) o.label = x.c; if (x.io) o.inOut = x.io.slice(); n++; });
+      });
+      fav.forEach(k => put(k, o => { if (!Object.keys(o).length) n++; o.favorite = true; }));
+      const out = { format: 'library-clip-info', v: 1, app: APP_NAME + ' ' + this.version, exported: new Date().toISOString(), folders: folders.filter(f => Object.keys(f.clips).length) };
+      writeTextSync(file, JSON.stringify(out, null, 1));
+      return { clips: n, folders: out.folders.length };
+    }
+    // -> { clips: entries taken over, found: of those, clips that are in the library now, folders, skipped: [folder names without a library folder here] }
+    importInfo(file) {
+      const j = readJson(file, null);
+      if (!j || j.format !== 'library-clip-info' || !Array.isArray(j.folders)) throw new Error('Not a file with tags and ratings from this panel');
+      const roots = this.settings.roots, items = this._metaStore().items;
+      const nameOf = r => (path.basename(String(r).replace(/[\\/]+$/, '')) || r).toLowerCase();
+      const res = { clips: 0, found: 0, folders: 0, skipped: [] };
+      const favs = new Set(this.settings.favorites);
+      let favCh = false;
+      for (const f of j.folders) {
+        if (!f || typeof f !== 'object' || !f.clips || typeof f.clips !== 'object') continue;
+        // the same folder: the same path, else the only library folder with that name
+        let root = roots.find(r => typeof f.path === 'string' && rootKeyOf(r) === rootKeyOf(f.path));
+        if (!root) { const same = roots.filter(r => nameOf(r) === String(f.name || '').toLowerCase()); if (same.length === 1) root = same[0]; }
+        if (!root) { res.skipped.push(String(f.name || f.path || '?')); continue; }
+        res.folders++;
+        const rk = rootKeyOf(root);
+        for (const rel of Object.keys(f.clips)) {
+          const o = f.clips[rel], r2 = String(rel).replace(/\\/g, '/');
+          // a path inside the folder: nothing absolute, nothing that leads out of it
+          if (!o || typeof o !== 'object' || !r2 || r2[0] === '/' || /^[a-zA-Z]:/.test(r2) || r2.split('/').some(x => !x || x === '.' || x === '..')) continue;
+          const key = rk + '/' + (IS_WIN ? r2.toLowerCase() : r2);
+          const x = Object.assign({}, items[key] || {});
+          if (Array.isArray(o.tags)) { const t = (x.t || []).slice(); o.tags.forEach(g => { g = String(g).trim(); if (g && !t.some(y => y.toLowerCase() === g.toLowerCase())) t.push(g); }); if (t.length) x.t = t; }
+          if (o.rating > 0 && o.rating <= 5) x.r = Math.round(o.rating);
+          if (labelId(o.label)) x.c = labelId(o.label);
+          if (Array.isArray(o.inOut) && o.inOut.length === 2 && +o.inOut[1] > +o.inOut[0] && +o.inOut[0] >= 0) x.io = [+o.inOut[0], +o.inOut[1]];
+          if (Object.keys(x).length) items[key] = x;
+          if (o.favorite === true && !favs.has(key)) { favs.add(key); favCh = true; }
+          res.clips++;
+          if (this.map.has(key)) res.found++;
+        }
+      }
+      if (favCh) { this.settings.favorites = Array.from(favs); this.saveSettings(); }
+      this._tagCache = null;
+      this.flushMeta();
+      this.emit('info', []);
+      return res;
+    }
+
+    // the names in a folder, or null when it can't be read
+    dirNames(p) { try { return fs.readdirSync(p); } catch (e) { return null; } }
     subdirCount(p) {
       try { return fs.readdirSync(p, { withFileTypes: true }).filter(d => d.isDirectory() && d.name[0] !== '.' && d.name !== CACHE_DIR).length; }
       catch (e) { return 0; }
@@ -3416,16 +4096,18 @@
       await fsp.mkdir(tmpDir, { recursive: true });
       const out = path.join(tmpDir, 'in-' + Date.now().toString(36) + '.mkv');
       let inp, ext;
+      const made = [];
       if (src.type === 'sequence') {
         ext = String(src.seq.ext || '').toLowerCase();
-        inp = ['-f', 'image2', '-framerate', String(src.fps || 24), '-start_number', String(src.seq.start)].concat(trc(ext), ['-i', src.seq.pattern]);
+        inp = await seqInput(src, src.fps || 24, trc(ext), made);
       } else {
         ext = path.extname(src.path).slice(1).toLowerCase();
         inp = trc(ext).concat(['-i', src.path, '-frames:v', '1']);
       }
       const lf = lin(ext);
       const args = PRE.concat(inp, lf ? ['-vf', lf.replace(/,$/, '')] : [], ['-an', '-c:v', 'ffv1', '-pix_fmt', 'bgr0', out]);
-      const r = await run(this.ff.path, args, 30 * 60000);
+      let r;
+      try { r = await run(this.ff.path, args, 30 * 60000); } finally { unlinkAll(made); }
       if (r.code !== 0 || !exists(out)) throw new Error('Could not prepare the input: ' + lastLine(r.err));
       return { input: out, tmp: out };
     }
@@ -3552,6 +4234,64 @@
       return { path: out, tmp: out };
     }
     toolsTmp() { return path.join(os.tmpdir(), 'aelib-tools'); }
+    // where results go when their source is no file (a pre-comp of a project that isn't saved yet)
+    userDocs() { return path.join(os.homedir(), 'Documents'); }
+    /* The sound of a pre-comp as one WAV (Sound in space): plan = { dur, pieces: [{ path, at, from, len, rate, db: [l, r] }] }
+       from host.jsx (tfLib_soundSource). Every piece is cut out of its file, made faster/slower like a stretched
+       layer (pitch changes with it, as in After Effects), set to its level, put at its time – and all are mixed.
+       Many pieces are mixed in groups first (a command line has a length limit on Windows). -> the WAV's path */
+    async compMix(plan, tmpDir, onStep) {
+      if (!this.ff) throw new Error('ffmpeg is needed for the sound of a pre-comp');
+      const dur = Math.max(0.05, Math.min(4 * 3600, +plan.dur || 0));
+      const pieces = (plan.pieces || []).filter(x => x && typeof x.path === 'string' && x.len > 0.0005 && x.at < dur && exists(x.path));
+      if (!pieces.length) throw new Error('No sound plays in this pre-comp');
+      await fsp.mkdir(tmpDir, { recursive: true });
+      const tag = 'mix-' + Date.now().toString(36);
+      const out = path.join(tmpDir, tag + '.wav'), made = [];
+      const lin = d => Math.pow(10, (+d || 0) / 20);
+      const piece = (x, i) => {
+        let f = '[' + i + ':a:0]aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=48000';
+        const r = +x.rate || 1;
+        if (Math.abs(r - 1) > 1e-4) f += ',asetrate=' + Math.max(1000, Math.round(48000 * r)) + ',aresample=48000';
+        const g = Array.isArray(x.db) ? x.db : [0, 0];
+        if (Math.abs(g[0]) > 0.01 || Math.abs(g[1]) > 0.01) f += ',pan=stereo|c0=' + lin(g[0]).toFixed(6) + '*c0|c1=' + lin(g[1]).toFixed(6) + '*c1';
+        const ms = Math.max(0, Math.round(x.at * 1000));
+        if (ms > 0) f += ',adelay=' + ms + '|' + ms;
+        return f + '[p' + i + ']';
+      };
+      const inputOf = x => ['-ss', Math.max(0, x.from).toFixed(4), '-t', Math.max(0.001, x.len).toFixed(4), '-i', x.path];
+      let norm = true;   // amix's "normalize" came with ffmpeg 4.4 – older ones scale by the number of inputs
+      const mix = async (inputs, filters, n, dest) => {
+        const tail = 'apad=whole_dur=' + dur.toFixed(4) + ',atrim=0:' + dur.toFixed(4) + '[out]';
+        const run1 = async nm => {
+          const labels = Array.from({ length: n }, (_, i) => '[p' + i + ']').join('');
+          const fc = filters.join(';') + ';' + (n > 1 ? labels + 'amix=inputs=' + n + ':duration=longest:dropout_transition=0' + (nm ? ':normalize=0' : '') + (nm ? '' : ',volume=' + n) + ',' : '[p0]') + tail;
+          return run(this.ff.path, PRE.concat(inputs, ['-filter_complex', fc, '-map', '[out]', '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s24le', dest]), 30 * 60000);
+        };
+        let r = await run1(norm);
+        if (r.code !== 0 && norm && /normalize/i.test(r.err)) { norm = false; r = await run1(false); }
+        if (r.code !== 0 || !exists(dest)) throw new Error('Could not mix the sound of the pre-comp: ' + lastLine(r.err));
+      };
+      try {
+        const G = 48;
+        const groups = [];
+        for (let i = 0; i < pieces.length; i += G) groups.push(pieces.slice(i, i + G));
+        const parts = [];
+        for (let gi = 0; gi < groups.length; gi++) {
+          if (onStep) onStep(gi + 1, groups.length + (groups.length > 1 ? 1 : 0));
+          const g = groups[gi], dest = groups.length === 1 ? out : path.join(tmpDir, tag + '-' + gi + '.wav');
+          if (dest !== out) made.push(dest);
+          // pieces of the same file share nothing – each one is read on its own (they may be anywhere in it)
+          await mix([].concat.apply([], g.map(inputOf)), g.map(piece), g.length, dest);
+          parts.push(dest);
+        }
+        if (parts.length > 1) {
+          if (onStep) onStep(groups.length + 1, groups.length + 1);
+          await mix([].concat.apply([], parts.map(p => ['-i', p])), parts.map((p, i) => '[' + i + ':a:0]anull[p' + i + ']'), parts.length, out);
+        }
+        return out;
+      } finally { unlinkAll(made); }
+    }
 
     /* ---------- Own AI environment: "Install AI" (uv → Python 3.12 → PyTorch for the GPU → amverge + models) ---------- */
     aiRoot() { return aiRootOf(this.settings); }
@@ -4048,15 +4788,7 @@
     /* ---------- Scene packs: clips + their info (tags, ratings, labels, audio track names), thumbnails and
        optionally the AI search index in one file (a ZIP) to share. ---------- */
     // the frame files of an image sequence
-    seqFiles(a) {
-      if (a.type !== 'sequence' || !a.seq) return [a.path];
-      const pre = String(a.seq.prefix || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp('^' + pre + '(\\d+)\\.' + String(a.seq.ext).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
-      let names = [];
-      try { names = fs.readdirSync(a.dir); } catch (e) { return [a.path]; }
-      return names.filter(n => { const m = re.exec(n); if (!m) return false; const k = parseInt(m[1], 10); return k >= a.seq.start && k <= a.seq.end && (!a.seq.pad || m[1].length === a.seq.pad); })
-        .sort(ncmp).map(n => path.join(a.dir, n));
-    }
+    seqFiles(a) { return seqFilesOf(a); }
     /* what goes into a pack: [{ a, files: [{ src, rel }] }] – inside a folder (baseDir) the clips keep their
        subfolders, else they lie side by side (sequences in a folder of their own) */
     packItems(list, baseDir) {
@@ -4240,29 +4972,46 @@
       const je = by.get('scenepack.json');
       if (!je) throw new Error('Not a scene pack (scenepack.json is missing)');
       let info;
-      try { info = JSON.parse((await zipRead(file, je)).toString('utf8')); } catch (e) { throw new Error('The pack\'s info can\'t be read: ' + e.message); }
+      try { info = JSON.parse((await zipRead(file, je, 256 * 1024 * 1024)).toString('utf8')); } catch (e) { throw new Error('The pack\'s info can\'t be read: ' + e.message); }
       if (!info || info.format !== PACK_FORMAT || !Array.isArray(info.clips)) throw new Error('Not a scene pack of this panel');
-      let bytes = 0;
-      info.clips.forEach(c => (c.files || [c.file]).forEach(f => { const e = by.get(f); if (e) bytes += e.usize; }));
-      return { file, info, by, size: fs.statSync(file).size, bytes };
+      if (info.clips.length > PACK_MAX_CLIPS) throw new Error('This pack lists more clips than a pack can hold (' + info.clips.length + ')');
+      /* Only clips, pictures and sound come out of a pack. An entry that names anything else (a script, a program,
+         a project) is left out – "blocked" says how many. */
+      let bytes = 0, blocked = 0;
+      info.clips = info.clips.map(c => c && typeof c === 'object' ? c : { file: '', name: '' });   // (the AI index counts the clips: the list keeps its order)
+      info.clips.forEach(c => {
+        const files = Array.isArray(c.files) && c.files.length ? c.files : [c.file];
+        c._ok = files.every(packFileOk) && files.length <= 1000000;
+        if (!c._ok) { blocked++; return; }
+        files.forEach(f => { const e = by.get(f); if (e) bytes += e.usize; });
+        c.name = String(c.name === undefined ? '' : c.name).slice(0, 300);
+        if (typeof c.thumb !== 'string' || !/^thumbs\/[^\\/]+\.(jpe?g|png|webp)$/i.test(c.thumb)) delete c.thumb;
+        if (typeof c.strip !== 'string' || !/^strips\/[^\\/]+\.jpe?g$/i.test(c.strip)) delete c.strip;
+      });
+      return { file, info, by, size: fs.statSync(file).size, bytes, blocked };
     }
-    // the first n thumbnails, unpacked into a temp folder (for the preview before importing)
+    _packPrevDir(pk) { return path.join(os.tmpdir(), 'aelib-packprev-' + sha(pk.file + pk.size)); }
+    // the thumbnail of clip i, unpacked into a temp folder (the list of clips before importing) -> its path, or null
+    async packThumb(pk, i) {
+      const c = pk.info.clips[i], e = c && c._ok !== false && c.thumb && pk.by.get(c.thumb);
+      if (!e || e.usize > 8 * 1024 * 1024) return null;
+      const dir = this._packPrevDir(pk), p = path.join(dir, i + path.extname(c.thumb).toLowerCase());
+      if (exists(p)) return p;
+      try { await fsp.mkdir(dir, { recursive: true }); await zipExtract(pk.file, e, p); return p; } catch (x) { return null; }
+    }
+    // the first n thumbnails (for the preview before importing)
     async packThumbs(pk, n) {
-      const dir = path.join(os.tmpdir(), 'aelib-packprev-' + sha(pk.file + pk.size));
-      await fsp.mkdir(dir, { recursive: true });
       const out = [];
-      for (const c of pk.info.clips) {
-        if (out.length >= n) break;
-        const e = c.thumb && pk.by.get(c.thumb);
-        if (!e) continue;
-        const p = path.join(dir, path.basename(c.thumb));
-        if (!exists(p)) { try { await zipExtract(pk.file, e, p); } catch (x) { continue; } }
-        out.push({ path: p, name: c.name, label: c.label || 0 });
+      for (let i = 0; i < pk.info.clips.length && out.length < n; i++) {
+        const p = await this.packThumb(pk, i);
+        if (p) out.push({ path: p, name: pk.info.clips[i].name, label: pk.info.clips[i].label || 0, i });
       }
       return out;
     }
+    packPrevClear(pk) { try { rmrf(this._packPrevDir(pk)); } catch (e) { /* ignore */ } }
     /* o: { dest: folder the clips go into, meta: tags/ratings/labels, ai: AI index, addRoot: add dest as a library folder
-       when it is in none }  onEv({ phase: 'unpack', done, total, name } | { phase: 'finish' }) */
+       when it is in none, skip: Set of clip numbers that stay in the pack }
+       onEv({ phase: 'unpack', done, total, name } | { phase: 'finish' }) */
     async packImport(pk, o, onEv) {
       if (this._packJob) throw new Error('A scene pack is being made or unpacked already');
       const ev = x => { if (onEv) try { onEv(x); } catch (e) { /* ignore */ } };
@@ -4273,12 +5022,21 @@
         await fsp.mkdir(dest, { recursive: true });
         const target = rel => { const r = packRel(String(rel).replace(/^clips\//, '')); return r ? path.join.apply(path, [dest].concat(r.split('/'))) : null; };
         let done = 0, last = 0;
-        const total = pk.bytes || 1;
+        const skip = o.skip && o.skip.size ? o.skip : null;
+        const takes = (c, i) => c._ok !== false && !(skip && skip.has(i));
+        let total = 0;
+        info.clips.forEach((c, i) => { if (takes(c, i)) (c.files || [c.file]).forEach(f => { const e = pk.by.get(f); if (e) total += e.usize; }); });
+        // the disk must hold what the pack says it brings
+        const free = this.freeSpace(dest);
+        if (free !== null && free < total + 64 * 1024 * 1024) throw new Error('Not enough space in ' + dest + ' (the clips need ' + Math.ceil(total / 1048576) + ' MB)');
+        total = total || 1;
         const placed = [];   // per clip: its file on disk (first file)
         let skipped = 0, n = 0;
-        for (const c of info.clips) {
+        for (let ci = 0; ci < info.clips.length; ci++) {
+          const c = info.clips[ci];
           guard();
-          const list = (c.files || [c.file]).map(f => ({ e: pk.by.get(f), p: target(f) })).filter(x => x.e && x.p);
+          if (!takes(c, ci)) { placed.push(null); continue; }
+          const list = (c.files || [c.file]).map(f => ({ e: pk.by.get(f), p: target(f) })).filter(x => x.e && x.p && PACK_EXTS.has(extOf(x.p)));
           if (!list.length) { placed.push(null); continue; }
           for (const x of list) {
             guard();
@@ -4295,8 +5053,8 @@
         }
         // folder settings (blend mode, scale, color of the folders)
         for (const f of info.folders || []) {
-          const e = pk.by.get(f), p = target(f);
-          if (e && p && path.basename(p) === CONFIG_FILE && !exists(p)) { try { await zipExtract(pk.file, e, p); } catch (x) { /* ignore */ } }
+          const e = pk.by.get(f), p = typeof f === 'string' ? target(f) : null;
+          if (e && p && e.usize <= 1024 * 1024 && path.basename(p) === CONFIG_FILE && !exists(p)) { try { await zipExtract(pk.file, e, p); } catch (x) { /* ignore */ } }
         }
         ev({ phase: 'finish' });
         // a library folder for them
@@ -4329,11 +5087,12 @@
             const rel = path.relative(root, p).replace(/\\/g, '/');
             const ck = sha(IS_WIN ? rel.toLowerCase() : rel), sig = st.size + '-' + Math.floor(st.mtimeMs) + '-' + CACHE_VER;
             const f = { sig, tv: Date.now(), p: rel };
-            if (c.meta) f.meta = c.meta;
+            const pm = packMeta(c.meta);
+            if (pm) f.meta = pm;
             const te = c.thumb && pk.by.get(c.thumb);
-            if (te) { const r = 'thumbs/' + ck + (/\.png$/i.test(c.thumb) ? '.png' : '.jpg'); try { await zipExtract(pk.file, te, cache.abs(r)); f.thumb = r; f.tsz = this.thumbSize(); } catch (e) { /* made again */ } }
+            if (te && te.usize <= 8 * 1024 * 1024) { const r = 'thumbs/' + ck + (/\.png$/i.test(c.thumb) ? '.png' : '.jpg'); try { await zipExtract(pk.file, te, cache.abs(r)); f.thumb = r; f.tsz = this.thumbSize(); } catch (e) { /* made again */ } }
             const se = c.strip && pk.by.get(c.strip);
-            if (se && f.thumb) { const r = 'strips/' + ck + '.jpg'; try { await zipExtract(pk.file, se, cache.abs(r)); f.strip = r; f.sn = c.sn || STRIP_N; } catch (e) { /* made again */ } }
+            if (se && se.usize <= 16 * 1024 * 1024 && f.thumb) { const r = 'strips/' + ck + '.jpg'; try { await zipExtract(pk.file, se, cache.abs(r)); f.strip = r; f.sn = c.sn || STRIP_N; } catch (e) { /* made again */ } }
             if (f.thumb || f.meta) { cache.items[ck] = f; c._ck = ck; c._sig = sig; }
           }
           cache.flush();
@@ -4677,15 +5436,35 @@
       } catch (e) { /* ignore */ }
     }
 
+    /* The newest release of the panel on GitHub: its tag ("v1.2.3"). Updates come from a release, not from whatever
+       is on the main branch at that moment – GitHub makes a release only after the checks passed (workflow), and
+       the files under a tag belong together and never change. null: the version on main is not released (yet). */
+    _updHost() { return this._updHosts || { api: 'https://api.github.com/repos/', raw: 'https://raw.githubusercontent.com/' }; }
+    async _latestTag(repo) {
+      const H = this._updHost(), raw = H.raw + repo + '/';
+      try {
+        const j = JSON.parse(String(await httpGet(H.api + repo + '/releases/latest', { Accept: 'application/vnd.github+json' }, 10000)));
+        if (j && /^v\d+\.\d+\.\d+$/.test(String(j.tag_name || ''))) return j.tag_name;
+      } catch (e) { /* API limit / offline: ask without it */ }
+      const v = JSON.parse(String(await httpGet(raw + 'main/version.json?t=' + Date.now(), null, 15000)));
+      if (!v || !/^\d+\.\d+\.\d+$/.test(String(v.version))) throw new Error('version.json on GitHub is invalid');
+      const tag = 'v' + v.version;
+      try { await httpGet(raw + tag + '/version.json', null, 15000); return tag; }
+      catch (e) { if (/^HTTP 404/.test(String(e && e.message))) return null; throw e; }
+    }
     async checkUpdate() {
       const repo = this.updateRepo;
-      let base = this.settings.updateBase || ('https://raw.githubusercontent.com/' + repo + '/main/');
-      if (!this.settings.updateBase) {
-        // pin to the newest commit: 'main' on raw.githubusercontent can be cached for minutes
-        try {
-          const sha = String(await httpGet('https://api.github.com/repos/' + repo + '/commits/main', { Accept: 'application/vnd.github.sha' }, 10000)).trim();
-          if (/^[0-9a-f]{40}$/.test(sha)) base = 'https://raw.githubusercontent.com/' + repo + '/' + sha + '/';
-        } catch (e) { /* API limit / offline -> plain main */ }
+      let base = this.settings.updateBase || '';
+      if (!base) {
+        const tag = await this._latestTag(repo);
+        if (!tag) {
+          this.settings.lastUpdateCheck = Date.now();
+          this.saveSettings();
+          this.update = null;
+          this.emit('update', null);
+          return { version: this.version, notes: '', newer: false, base: '', info: null, pending: true };
+        }
+        base = this._updHost().raw + repo + '/' + tag + '/';
       }
       const info = JSON.parse(String(await httpGet(base + 'version.json?t=' + Date.now(), null, 15000)));
       if (!info || !info.version || !Array.isArray(info.files) || !info.files.length) throw new Error('version.json on GitHub is invalid');
@@ -4885,6 +5664,7 @@
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
     AE_LABELS, labelId, nearestLabel, exrLayersOfFile, exrInfo, exrForFF, matchExrLayer, splitNames,
     PACK_EXT, PACK_NOTE, zipList, zipRead, ZipOut, crc32,
-    Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
+    Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path,
+    keyCodec, pathMapper, matchMoved, seqInput, zipExtract
   };
 });

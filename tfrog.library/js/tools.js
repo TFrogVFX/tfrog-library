@@ -996,37 +996,80 @@
   }
 
   /* ================= Sound in space ================= */
-  // presets: what plays the sound, and the space it is in
+  /* Presets. Building blocks for Advanced: what plays the sound (a device, or what muffles it) and the room around
+     it. Simple has "looks" made of them: device + room + where the sound is – e.g. "TV" is a TV three metres away in
+     a living room. */
   const SPEAKERS = {
     'Natural': { hp: 20, lp: 20000, pkF: 1000, pkG: 0, drive: 0, comp: 0, noise: 0, mono: false },
-    'Old radio': { hp: 450, lp: 3200, pkF: 1500, pkG: 6, drive: 35, comp: 60, noise: 20, mono: true },
-    'Pocket radio': { hp: 300, lp: 4500, pkF: 1800, pkG: 4, drive: 20, comp: 50, noise: 10, mono: true },
     'Phone call': { hp: 400, lp: 3200, pkF: 1200, pkG: 7, drive: 25, comp: 70, noise: 5, mono: true },
     'Smartphone': { hp: 550, lp: 9000, pkF: 2500, pkG: 5, drive: 10, comp: 45, noise: 0, mono: true },
     'Laptop': { hp: 250, lp: 11000, pkF: 3000, pkG: 3, drive: 5, comp: 40, noise: 0, mono: false },
     'TV': { hp: 150, lp: 7500, pkF: 2500, pkG: 3, drive: 8, comp: 40, noise: 0, mono: true },
+    'Old radio': { hp: 450, lp: 3200, pkF: 1500, pkG: 6, drive: 35, comp: 60, noise: 20, mono: true },
+    'Pocket radio': { hp: 300, lp: 4500, pkF: 1800, pkG: 4, drive: 20, comp: 50, noise: 10, mono: true },
     'Walkie-talkie': { hp: 600, lp: 2600, pkF: 1800, pkG: 10, drive: 65, comp: 85, noise: 30, mono: true },
     'Megaphone': { hp: 700, lp: 4000, pkF: 2000, pkG: 9, drive: 55, comp: 75, noise: 5, mono: true },
     'Gramophone': { hp: 500, lp: 4000, pkF: 1400, pkG: 6, drive: 15, comp: 30, noise: 45, mono: true },
+    'Through a door': { hp: 40, lp: 1400, pkF: 500, pkG: 2, drive: 0, comp: 15, noise: 0, mono: true },
     'Through a wall': { hp: 20, lp: 500, pkF: 400, pkG: 3, drive: 0, comp: 20, noise: 0, mono: true },
     'Underwater': { hp: 20, lp: 750, pkF: 400, pkG: 5, drive: 0, comp: 35, noise: 4, mono: true }
   };
+  const SP_GROUPS = [['Device', ['Natural', 'Phone call', 'Smartphone', 'Laptop', 'TV', 'Old radio', 'Pocket radio', 'Walkie-talkie', 'Megaphone', 'Gramophone']],
+    ['Muffled', ['Through a door', 'Through a wall', 'Underwater']]];
   const ROOMS = {
     'Dry': { rt: 0.2, damp: 50, pre: 0, wet: 0 },
+    'Car': { rt: 0.15, damp: 80, pre: 1, wet: 15 },
     'Small room': { rt: 0.4, damp: 60, pre: 4, wet: 22 },
     'Living room': { rt: 0.5, damp: 70, pre: 6, wet: 20 },
     'Office': { rt: 0.6, damp: 55, pre: 8, wet: 18 },
     'Bathroom': { rt: 1.1, damp: 20, pre: 5, wet: 38 },
-    'Car': { rt: 0.15, damp: 80, pre: 1, wet: 15 },
     'Hallway': { rt: 1.4, damp: 40, pre: 15, wet: 34 },
     'Stairwell': { rt: 1.8, damp: 25, pre: 12, wet: 40 },
+    'Tunnel': { rt: 2.0, damp: 35, pre: 10, wet: 42 },
     'Concert hall': { rt: 2.2, damp: 45, pre: 28, wet: 36 },
-    'Church': { rt: 3.4, damp: 40, pre: 35, wet: 45 },
     'Warehouse': { rt: 2.4, damp: 30, pre: 30, wet: 40 },
+    'Arena': { rt: 3.0, damp: 35, pre: 45, wet: 40 },
+    'Church': { rt: 3.4, damp: 40, pre: 35, wet: 45 },
     'Cave': { rt: 2.8, damp: 55, pre: 40, wet: 50 },
     'Street': { rt: 0.6, damp: 60, pre: 18, wet: 12 },
     'Open field': { rt: 0.3, damp: 75, pre: 25, wet: 5 }
   };
+  /* Looks (Simple): [name, what it sounds like, { sp: device, amt: its strength, rm: room, wet: how much room,
+     d: metres away, dir: degrees (0 in front, 90 right, -90 left), far: how much distance dulls it }] */
+  const SND_LOOKS = [
+    ['Device', [
+      ['Phone call', 'The voice on the other end of a call', { sp: 'Phone call', rm: 'Dry', wet: 0, d: 0.3 }],
+      ['Speakerphone', 'A phone lying on the table', { sp: 'Smartphone', rm: 'Small room', wet: 24, d: 1.2, dir: 25 }],
+      ['Radio', 'An old radio in the room', { sp: 'Old radio', rm: 'Living room', wet: 20, d: 2.5, dir: -35 }],
+      ['TV', 'A TV across the room', { sp: 'TV', rm: 'Living room', wet: 26, d: 3.5 }],
+      ['Walkie-talkie', 'Radio talk, crackling', { sp: 'Walkie-talkie', rm: 'Dry', wet: 0, d: 0.5 }],
+      ['Megaphone', 'Shouted through a megaphone, outside', { sp: 'Megaphone', rm: 'Street', wet: 22, d: 10 }],
+      ['Announcement', 'Loudspeakers in a station or an arena', { sp: 'Megaphone', amt: 55, rm: 'Arena', wet: 40, d: 25, far: 30 }],
+      ['Record player', 'Old music from a gramophone', { sp: 'Gramophone', rm: 'Living room', wet: 18, d: 2, dir: 20 }]
+    ]],
+    ['Place', [
+      ['Next room', 'Behind the wall', { sp: 'Through a wall', rm: 'Small room', wet: 28, d: 3, dir: 60 }],
+      ['Behind a door', 'Muffled, close by', { sp: 'Through a door', rm: 'Small room', wet: 22, d: 2, dir: -40 }],
+      ['Car', 'Inside a car', { rm: 'Car', wet: 15, d: 0.8, dir: -30 }],
+      ['Bathroom', 'Tiles, a short echo', { rm: 'Bathroom', wet: 38, d: 1.5 }],
+      ['Stairwell', 'Hard walls, a long echo', { rm: 'Stairwell', wet: 40, d: 4 }],
+      ['Tunnel', 'Round and booming', { rm: 'Tunnel', wet: 42, d: 6 }],
+      ['Big hall', 'A hall or a theatre', { rm: 'Concert hall', wet: 36, d: 8 }],
+      ['Church', 'High and ringing', { rm: 'Church', wet: 45, d: 10 }],
+      ['Cave', 'Deep echo', { rm: 'Cave', wet: 50, d: 6 }],
+      ['Street', 'Outside between houses', { rm: 'Street', wet: 14, d: 8 }],
+      ['Far away', 'Outside, across a field', { rm: 'Open field', wet: 8, d: 40, far: 85 }],
+      ['Underwater', 'Below the surface', { sp: 'Underwater', rm: 'Small room', wet: 15, d: 1 }]
+    ]],
+    ['Mood', [
+      ['As it is', 'The sound itself, a little in front of you', { rm: 'Dry', wet: 0, d: 1.5 }],
+      ['Thoughts', 'An inner voice – close, with a little room', { rm: 'Small room', wet: 14, d: 0.4 }],
+      ['Flashback', 'A memory – old and echoing', { sp: 'Gramophone', amt: 40, rm: 'Church', wet: 46, d: 3 }],
+      ['Dream', 'Soft and floating', { sp: 'Through a door', amt: 35, rm: 'Concert hall', wet: 55, d: 4 }]
+    ]]
+  ];
+  const LOOK = Object.create(null);
+  SND_LOOKS.forEach(g => g[1].forEach(l => { LOOK[l[0]] = Object.assign({ sp: 'Natural', amt: 100, d: 1.5, dir: 0, far: 60 }, l[2], { tip: l[1] }); }));
   const F = {
     hz: v => v >= 1000 ? (v / 1000).toFixed(1) + ' kHz' : Math.round(v) + ' Hz',
     db: v => (v > 0.0001 ? '+' : '') + v.toFixed(1) + ' dB', pc: v => Math.round(v) + ' %', s: v => v.toFixed(2) + ' s', ms: v => Math.round(v) + ' ms',
@@ -1042,17 +1085,22 @@
     noise: { l: 'Hiss & crackle', min: 0, max: 100, step: 1, f: 'pc', g: 'r' },
     pan: { l: 'Stereo width', min: 0, max: 100, step: 1, f: 'pc', g: 'p', only: 'st' },
     dist: { l: 'Quieter with distance', min: 0, max: 100, step: 1, f: 'pc', g: 'p' },
-    air: { l: 'Air (duller far away)', min: 0, max: 100, step: 1, f: 'pc', g: 'p' },
-    rt: { l: 'Reverb time (RT60)', min: 0.1, max: 4, step: 0.05, f: 's', g: 'h' },
-    damp: { l: 'High damping', min: 0, max: 100, step: 1, f: 'pc', g: 'h' },
-    pre: { l: 'Pre-delay', min: 0, max: 80, step: 1, f: 'ms', g: 'h' },
-    wet: { l: 'Reverb amount', min: 0, max: 100, step: 1, f: 'pc', g: 'h' },
-    vol: { l: 'Volume', min: -24, max: 12, step: 0.5, f: 'db', g: 'o' }
+    air: { l: 'Duller with distance', min: 0, max: 100, step: 1, f: 'pc', g: 'p' },
+    rt: { l: 'How long the room rings', min: 0.1, max: 4, step: 0.05, f: 's', g: 'h' },
+    damp: { l: 'Soft walls (duller ring)', min: 0, max: 100, step: 1, f: 'pc', g: 'h' },
+    pre: { l: 'Size (delay before the ring)', min: 0, max: 80, step: 1, f: 'ms', g: 'h' },
+    // the two that are on the main page (g 's'): how much of the room, and how loud
+    wet: { l: 'How much room you hear', min: 0, max: 100, step: 1, f: 'pc', g: 's' },
+    vol: { l: 'Volume', min: -24, max: 12, step: 0.5, f: 'db', g: 's' }
   };
   const RANGES = [['5', '5 m'], ['10', '10 m'], ['25', '25 m'], ['50', '50 m'], ['100', '100 m']];
   const SDEF = Object.assign({}, SPEAKERS['Natural'], ROOMS['Small room'], {
     x: 1.5, y: 1.5, h: 0, pan: 70, dist: 60, air: 40, vol: 0, mode: 'st', loop: true, bits: 24, range: 10, doppler: true, tail: 'cut',
-    sp: 'Natural', rm: 'Small room', animate: false, smooth: true, keys: []
+    sp: 'Natural', rm: 'Small room', animate: false, smooth: true, keys: [],
+    amt: 100,      // how strongly "what plays it" colors the sound (0 = natural … 100 = the full preset)
+    ui: 'simple',  // simple | adv
+    look: 'As it is', str: 100,   // Simple: the look, and how strong it is
+    det: ''        // Advanced: the sections whose details are open (letters p r h o)
   });
   // sliders that can be animated (the others rebuild the reverb or the distortion curve)
   const ANIM = ['hp', 'lp', 'pkF', 'pkG', 'comp', 'noise', 'pan', 'dist', 'air', 'pre', 'wet', 'vol'];
@@ -1063,6 +1111,8 @@
     const o = O().snd || {};
     const S = Object.assign({}, SDEF);
     for (const k in SDEF) if (typeof o[k] === typeof SDEF[k] && k !== 'keys') S[k] = o[k];
+    if (Object.keys(o).length && o.look === undefined) S.look = '';   // saved before there were looks: its own mix
+    if (S.look && !LOOK[S.look]) S.look = '';
     S.keys = [];
     S.pa = {}; // slider k is animated
     S.pk = {}; // its keyframes [{ t, v }]
@@ -1231,6 +1281,65 @@
     else { x = { t: Math.max(0, t), v, p: k }; K.push(x); K.sort((a, b) => a.t - b.t); }
     return x;
   }
+  /* What plays it, at a strength: 0 % is the natural sound, 100 % the full preset – everything in between is
+     mixed slider by slider (frequencies in slider space, so 50 % sounds like half-way). */
+  function applySpeaker(name) {
+    const S = SS(), pr = SPEAKERS[name], nat = SPEAKERS['Natural'];
+    if (!pr) return;
+    const u = Math.max(0, Math.min(1, S.amt / 100));
+    Object.keys(pr).forEach(k => {
+      if (!P[k]) return;
+      const v = unsc(k, sc(k, nat[k]) + (sc(k, pr[k]) - sc(k, nat[k])) * u);
+      setParam(k, P[k].log ? Math.round(v) : Math.round(v / P[k].step) * P[k].step);
+    });
+    S.mono = !!pr.mono && u >= 0.35;
+    S.sp = name;
+  }
+  /* A look (Simple): device, room and where the sound is. Strength scales device and room together –
+     0 % is the sound as it is, 100 % the full look. */
+  function applyLookMix() {
+    const S = SS(), lk = LOOK[S.look];
+    if (!lk) return;
+    const k = Math.max(0, Math.min(1, S.str / 100));
+    S.amt = Math.round(lk.amt * k);
+    applySpeaker(lk.sp);
+    const pr = ROOMS[lk.rm] || ROOMS['Dry'];
+    Object.keys(pr).forEach(q => { if (P[q]) setParam(q, q === 'wet' ? Math.round(lk.wet * k) : pr[q]); });
+    S.rm = lk.rm;
+  }
+  function applyLook(name) {
+    const S = SS(), lk = LOOK[name];
+    if (!lk) return;
+    S.look = name;
+    applyLookMix();
+    applyFar(lk.far);
+    if (!(S.animate && S.keys.length)) setPolar(lk.d, lk.dir, 0);
+  }
+  // where the sound is, as distance (m) and direction (degrees: 0 in front, 90 right, -90 left, ±180 behind)
+  function setPolar(d, deg, h) {
+    const S = SS(), r = deg * Math.PI / 180;
+    d = Math.max(0.3, Math.min(100, d));
+    S.range = [5, 10, 25, 50, 100].find(x => x >= d * 1.15) || 100;
+    S.x = Math.round(d * Math.sin(r) * 100) / 100;
+    S.y = Math.round(d * Math.cos(r) * 100) / 100;
+    if (h !== undefined) S.h = h;
+  }
+  const distTo = v => Math.round(0.3 * Math.pow(100 / 0.3, v / 1000) * 10) / 10;           // slider 0–1000 -> 0.3–100 m
+  const distFrom = d => Math.round(1000 * Math.log(Math.max(0.3, d) / 0.3) / Math.log(100 / 0.3));
+  function dirWord(deg) {
+    const a = Math.abs(deg);
+    if (a <= 7) return 'in front';
+    if (a >= 173) return 'behind';
+    const side = deg > 0 ? 'right' : 'left';
+    if (Math.abs(a - 90) <= 7) return side;
+    return (a < 90 ? 'front ' : 'back ') + side + ' (' + Math.round(a) + '°)';
+  }
+  // one control for "far away sounds different": quieter, and duller (two thirds as much)
+  function applyFar(v) {
+    v = Math.max(0, Math.min(100, Math.round(v)));
+    setParam('dist', v);
+    setParam('air', Math.round(v * 2 / 3));
+  }
   // a slider moved / a preset picked: a keyframe at the playhead if that slider is animated
   function setParam(k, v) {
     const S = SS();
@@ -1263,7 +1372,7 @@
     const S = SS(), t = sndPos();
     const keepPos = posAt(t);
     S.keys = S.keys.filter(k => !set.has(k));
-    if (!S.keys.length) Object.assign(S, keepPos); // the last one gone: stays where it was
+    if (!S.keys.length) { Object.assign(S, keepPos); S.animate = false; } // the last one gone: stays where it was
     ANIM.forEach(k => {
       if (!S.pk[k]) return;
       const v = pVal(k, t);
@@ -1310,11 +1419,13 @@
     const t = c.currentTime + 0.03, o = SND.off >= SND.buf.duration - 0.01 ? 0 : SND.off;
     SND.ch.apply(stateAt(o), 'set');
     SND.src.start(t, o); SND.nsrc.start(t); SND.startAt = t - o; SND.playing = true;
-    SND.src.onended = () => { if (SND.playing) { sndStopNodes(); SND.off = 0; sndUi(); } };
+    SND.src.onended = () => { if (SND.playing) { sndStopNodes(); SND.off = 0; recEnd(); sndUi(); } };
     sndUi();
     sndTick();
   }
-  function sndPause() { SND.off = sndPos(); sndStopNodes(); SND.rec = false; sndUi(); }
+  function sndPause() { SND.off = sndPos(); sndStopNodes(); recEnd(); sndUi(); }
+  // recording over: nothing was dragged – then nothing moves
+  function recEnd() { const S = SS(); SND.rec = false; if (S.animate && !S.keys.length) S.animate = false; sndKeys(); }
   function sndSeek(t) { const was = SND.playing; if (was) sndStopNodes(); SND.off = Math.max(0, Math.min(t, SND.buf ? SND.buf.duration : 0)); if (was) sndPlay(); else { if (SND.ch) SND.ch.apply(stateAt(SND.off), 'set'); sndUi(); sndMap(); sndSliders(SND.off); } }
   function setAB(on) {
     SND.ab = on;
@@ -1367,12 +1478,41 @@
       const w = await L.toolWav(x.src.path, L.toolsTmp());
       const b = await SND.ctx.decodeAudioData(L.readFileBuf(w.path));
       if (w.tmp) L.removeFile(w.tmp);
+      if (x.src.mix) L.removeFile(x.src.path);   // a pre-comp's mix: it is in memory now
       SND.buf = b; SND.off = 0; SND.file = x.src; SND.peaks = peaksOf(b);
       const S0 = SS();
       S0.keys = []; S0.pk = {}; S0.pa = {}; SND.ksel.clear();
       sndStatus('');
       if (T.tab === 'sound') renderSound();
     } catch (e) { sndStatus(''); A.toast('Could not load the sound: ' + e.message, true); }
+  }
+  /* "After Effects": the selected layer – a clip, or a pre-comp, whose sound is mixed from its pieces first
+     (host.jsx lists them, ffmpeg mixes them). The new WAV goes above that layer later, like for a clip. */
+  async function sndFromAe() {
+    const r = await A.jsx('tfLib_soundSource');
+    if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return; }
+    const x = r.item;
+    if (!x) { A.toast(r.why || 'Select a layer with sound first.', true); return; }
+    const ae = x.comp ? { comp: x.comp, layer: x.layer, lid: x.lid, layerName: x.layerName, item: x.item, lin: x.lin, lout: x.lout, lst: x.lst, lsx: x.lsx, remap: x.remap } : { item: x.item };
+    if (x.kind === 'file') {
+      const a = L.get(Core.normKey(x.path)), f = a ? fromAsset(a) : null;
+      sndLoad({ src: Object.assign({ path: x.path, type: x.video ? 'video' : 'audio', name: String(x.name).replace(/\.[^.]+$/, ''), audio: !!x.audio, ae }, f ? { asset: f.src.asset, segs: f.src.segs } : {}) });
+      return;
+    }
+    // a pre-comp
+    if (SND.playing) sndPause();
+    sndStatus('Mixing the sound of “' + x.name + '” …');
+    let wav;
+    try {
+      wav = await L.compMix(x, L.toolsTmp(), (i, n) => { if (n > 1) sndStatus('Mixing the sound of “' + x.name + '” … ' + i + '/' + n); });
+    } catch (e) { sndStatus(''); A.toast(x.name + ': ' + e.message, true); return; }
+    sndStatus('');
+    if (x.msgs && x.msgs.length) A.toast(x.name + ': ' + x.msgs.slice(0, 4).join(' · ') + (x.msgs.length > 4 ? ' · …' : ''), true);
+    if (x.remap) A.toast('The pre-comp layer has time remapping – the new sound follows the pre-comp\'s own time, not the remapped one.', true);
+    // where results go: next to the AE project (not into the temp folder the mix lies in)
+    const name = String(x.name || 'Pre-comp');
+    const home = x.proj ? Core.path.join(Core.path.dirname(x.proj), name + '.wav') : Core.path.join(L.userDocs(), name + '.wav');
+    sndLoad({ src: { path: wav, type: 'audio', name, audio: true, mix: true, home, ae } });
   }
   function peaksOf(b) {
     const N = 1600, d0 = b.getChannelData(0), d1 = b.numberOfChannels > 1 ? b.getChannelData(1) : d0, st = Math.max(1, Math.floor(b.length / N)), p = new Float32Array(N * 2);
@@ -1443,7 +1583,8 @@
       const r = await sndRender();
       let pk = 1e-9;
       for (let c = 0; c < 2; c++) { const d = r.getChannelData(c); for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > pk) pk = a; } }
-      const target = await L.toolTarget(Object.assign({}, SND.file, { type: 'audio' }), 'sound', { where: o.where, dir: o.dir, suffix: '_space' });
+      // a pre-comp's sound lies in the temp folder: "next to the file" means next to the AE project there
+      const target = await L.toolTarget(Object.assign({}, SND.file, { type: 'audio' }, SND.file.mix ? { path: SND.file.home } : {}), 'sound', { where: o.where, dir: o.dir, suffix: '_space' });
       L.writeFileSync(target, encodeWav(r, S.bits));
       SND.lastOut = target;
       sndStatus('Saved ' + Core.path.basename(target) + ' · ' + r.duration.toFixed(1) + ' s · ' + S.bits + ' bit · peak ' + F.db(20 * Math.log10(pk)) + 'FS');
@@ -1456,50 +1597,94 @@
   /* ---- UI ---- */
   const toS = (k, v) => { const p = P[k]; return p.log ? Math.round(1000 * Math.log(v / p.min) / Math.log(p.max / p.min)) : v; };
   const fromS = (k, s) => { const p = P[k]; if (!p.log) return +s; const v = p.min * Math.pow(p.max / p.min, s / 1000), r = v < 1000 ? 5 : 50; return Math.round(v / r) * r; };
-  const rows = g => Object.keys(P).filter(k => P[k].g === g).map(k => {
+  const row = (k, o) => {
     const p = P[k];
-    const sw = ANIM.indexOf(k) >= 0 ? '<button class="sw' + (SS().pa[k] ? ' on' : '') + '" data-sw="' + k + '" title="Animate ' + esc(p.l) + ' (keyframes at the playhead)">◷</button>' : '';
-    return '<div class="sn-row" id="snr-' + k + '"><label for="sn-' + k + '">' + sw + esc(p.l) + (p.only ? '<small>stereo only</small>' : '') + '</label><output id="sno-' + k + '"></output>' +
+    o = o || {};
+    const sw = ANIM.indexOf(k) >= 0 ? '<button class="sw' + (SS().pa[k] ? ' on' : '') + '" data-sw="' + k + '" title="Animate ' + esc(o.l || p.l) + ' (keyframes at the playhead)">◷</button>' : '';
+    return '<div class="sn-row" id="snr-' + k + '"' + (o.tip ? ' data-tip="' + esc(o.tip) + '"' : '') + '><label for="sn-' + k + '">' + sw + esc(o.l || p.l) + (p.only ? '<small>stereo only</small>' : '') + '</label><output id="sno-' + k + '"></output>' +
       '<input id="sn-' + k + '" type="range" data-k="' + k + '" min="' + (p.log ? 0 : p.min) + '" max="' + (p.log ? 1000 : p.max) + '" step="' + (p.log ? 1 : p.step) + '"></div>';
-  }).join('');
+  };
+  const rows = g => Object.keys(P).filter(k => P[k].g === g).map(k => row(k)).join('');
+  // one slider that stands for several of the detailed ones
+  const macro = (id, label, tip, max) => '<div class="sn-row" id="' + id + 'Row"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><label for="' + id + '">' + esc(label) + '</label><output id="' + id + 'O"></output>' +
+    '<input id="' + id + '" type="range" data-m="' + id + '" min="' + (max ? max[0] : 0) + '" max="' + (max ? max[1] : 100) + '" step="' + (max ? max[2] : 1) + '"></div>';
+  const chips = (attr, names, tipOf) => '<div class="sn-chips">' + names.map(n => '<button data-' + attr + '="' + esc(n) + '"' + (tipOf ? ' data-tip="' + esc(tipOf(n)) + '"' : '') + '>' + esc(n) + '</button>').join('') + '</div>';
+  const step = (n, title, sub) => '<h4><i class="sn-n">' + n + '</i>' + title + '</h4>' + (sub ? '<p class="sn-sub">' + sub + '</p>' : '');
+  // Advanced: every section has its details folded away until they are wanted
+  const details = (key, html) => '<button class="sn-det" data-det="' + key + '"></button><div class="sn-detbox" data-detbox="' + key + '">' + html + '</div>';
+  const saveRows = (o, n) => '<section class="sn-grp">' + step(n, 'Save it', '') + row('vol') +
+    '<div class="sn-line"><label>Save to</label>' + sel('tWhere', whereOpts(), whereVal()) + '</div>' +
+    '<div class="sn-line"><label>Then in AE</label>' + sel('tAe', AE_DO.sound, o.ae.sound) + '</div>';
+  /* Two ways to use it, switched at the top (remembered):
+     Simple – pick a look (phone call, TV, next room, church …), how strong, where (direction, distance), save.
+     Advanced – the plan to drag the sound around (and record a movement), what plays it and the room as separate
+     building blocks with their strength, and every single slider behind them in each section's details. */
   function renderSound() {
-    const S = SS(), o = O(), f = SND.file;
-    $('#tlBody').innerHTML =
-      '<div class="spc">' +
+    const S = SS(), o = O(), f = SND.file, simple = S.ui !== 'adv';
+    const head =
       '<div class="sn-deck">' +
-      '<div class="sn-src"><span class="sn-fn" id="snFile">' + (f ? '<b>' + esc(f.name) + '</b> · ' + SND.buf.duration.toFixed(1) + ' s · ' + SND.buf.sampleRate + ' Hz' : 'No sound loaded – drop an audio or video file here, or take it from') + '</span>' +
-      '<button class="btn sm" data-sa="fromLib">Library selection</button><button class="btn sm" data-sa="fromAe"' + (A.CEP.available ? '' : ' disabled') + '>After Effects</button><button class="btn sm" data-sa="file">File …</button></div>' +
+      '<div class="sn-src"><i class="sn-n">1</i><span class="sn-fn" id="snFile">' + (f ? '<b>' + esc(f.name) + '</b> · ' + SND.buf.duration.toFixed(1) + ' s' + (f.mix ? ' · pre-comp' : '') : 'Pick the sound – drop a file here, or take it from') + '</span>' +
+      '<button class="btn sm" data-sa="fromLib" data-tip="The clip or sound that is selected in the library">Library</button>' +
+      '<button class="btn sm" data-sa="fromAe"' + (A.CEP.available ? '' : ' disabled') + ' data-tip="The layer that is selected in After Effects – a clip, or a pre-comp (its sound is mixed for you)">After Effects</button>' +
+      '<button class="btn sm" data-sa="file">File …</button>' +
+      '<span class="sn-ui" data-tip="Simple: pick a look and where it is. Advanced: build it yourself – every slider, movements, keyframes.">' +
+      '<button data-ui="simple">Simple</button><button data-ui="adv">Advanced</button></span></div>' +
       '<div class="sn-tr"><button class="btn pri" id="snPlay" data-sa="play"' + (f ? '' : ' disabled') + '>▶ Play</button>' +
-      '<button class="btn tg' + (S.loop ? ' on' : '') + '" data-sa="loop" data-tip="Loop">⟲</button>' +
-      '<button class="btn tg' + (SND.ab ? ' on' : '') + '" data-sa="ab" data-tip="Hear the original without effects">Original</button>' +
+      '<button class="btn tg' + (S.loop ? ' on' : '') + '" data-sa="loop" data-tip="Play it again and again">⟲</button>' +
+      '<button class="btn tg' + (SND.ab ? ' on' : '') + '" data-sa="ab" data-tip="Hear the sound as it was, to compare">Original</button>' +
       '<span class="sn-time mono" id="snTime">0:00.0 / 0:00.0</span><span class="sp"></span>' +
-      '<span class="sn-st" id="snStatus"></span>' +
-      '<button class="btn pri" id="snExp" data-sa="export"' + (f ? '' : ' disabled') + '>Export WAV</button></div>' +
+      '<span class="sn-st" id="snStatus"></span></div>' +
       '<div class="sn-wave" id="snWave"><canvas id="snCv"></canvas><div class="sn-played" id="snPlayed"></div><div class="sn-ph" id="snPh"></div></div>' +
-      '<div class="sn-keys" id="snKeys" tabindex="0"></div>' +
-      '<div class="sn-anim"><label class="schk" data-tip="Like the stopwatch in After Effects: moving the sound sets a keyframe at the playhead."><input type="checkbox" id="snAnim"' + (S.animate ? ' checked' : '') + '><span>Animate position</span></label>' +
-      '<button class="btn sm" data-sa="key" data-tip="Keyframe at the playhead (K)">◆ Key</button>' +
-      '<button class="btn sm tg' + (SND.rec ? ' on rec' : '') + '" data-sa="rec" data-tip="Plays the sound – drag it on the plan and the movement is recorded as keyframes">● Record</button>' +
-      '<select id="snInterp" data-tip="How it moves between keyframes"><option value="1"' + (S.smooth ? ' selected' : '') + '>Smooth</option><option value="0"' + (S.smooth ? '' : ' selected') + '>Linear</option></select>' +
-      '<button class="btn sm" data-sa="delkey" data-tip="Delete the selected keyframes (Del). Select several: Ctrl/Shift-click or drag a box around them.">Delete selected</button>' +
-      '<button class="btn sm" data-sa="clearkeys">Clear all</button><span class="sn-kn" id="snKn"></span></div>' +
-      '</div>' +
-      '<div class="sn-main"><div class="sn-stage">' +
-      '<div class="sn-plans"><div class="sn-fig" id="snFig"><svg id="snMap" tabindex="0"></svg></div><div class="sn-hfig" id="snHfig"><svg id="snH" tabindex="0"></svg></div></div>' +
-      '<div class="sn-read" id="snRead"></div>' +
-      '<p class="hint">Seen from above: up is the front (where the camera looks), you are in the middle. Drag the speaker; the bar on the right is the height. Arrow keys move it 10 cm (Shift: 50 cm).</p></div>' +
-      '<div class="sn-ctl" id="snCtl">' +
-      '<section class="sn-grp"><h4>What plays it <label class="schk"><input type="checkbox" id="snMono"' + (S.mono ? ' checked' : '') + '><span>Mono</span></label></h4><div class="sn-chips" id="snSp">' + Object.keys(SPEAKERS).map(n => '<button data-sp="' + esc(n) + '">' + esc(n) + '</button>').join('') + '</div>' + rows('r') + '</section>' +
-      '<section class="sn-grp"><h4>Position</h4><div class="sn-seg"><button data-mode="st">Stereo</button><button data-mode="bin">Binaural (headphones)</button></div><p class="hint" id="snMnote"></p>' +
-      '<div class="sn-line"><label>Plan size</label>' + sel('snRange', RANGES, String(S.range)) + '<label class="schk" data-tip="Moving sounds change pitch, like a passing car; far sounds arrive later."><input type="checkbox" id="snDop"' + (S.doppler ? ' checked' : '') + '><span>Doppler &amp; delay</span></label></div>' +
-      rows('p') + '</section>' +
-      '<section class="sn-grp"><h4>Space</h4><div class="sn-chips" id="snRm">' + Object.keys(ROOMS).map(n => '<button data-rm="' + esc(n) + '">' + esc(n) + '</button>').join('') + '</div>' + rows('h') + '</section>' +
-      '<section class="sn-grp"><h4>Output</h4>' + rows('o') +
-      '<div class="sn-line"><label>WAV</label>' + sel('snBits', [['16', '16 bit'], ['24', '24 bit']], String(S.bits)) + '</div>' +
-      '<div class="sn-line" data-tip="Same as the clip: the WAV is exactly as long as the sound it was made from, the reverb is faded out at the end. With the reverb tail: it rings out after the end (longer than the clip)."><label>Length</label>' + sel('snTail', [['cut', 'Same as the clip'], ['keep', 'With the reverb tail (rings out longer)']], S.tail === 'keep' ? 'keep' : 'cut') + '</div>' +
-      '<div class="sn-line"><label>Save to</label>' + sel('tWhere', whereOpts(), whereVal()) + '</div>' +
-      '<div class="sn-line"><label>Then in AE</label>' + sel('tAe', AE_DO.sound, o.ae.sound) + '</div></section>' +
-      '</div></div></div>';
+      '<div class="sn-keys" id="snKeys" tabindex="0"></div><div class="sn-kt" id="snKt"></div>' +
+      '</div>';
+    const exp = '<div class="sn-go"><button class="btn pri" id="snExp" data-sa="export"' + (f ? '' : ' disabled') + '>Export WAV</button></div>';
+    const body = simple
+      ? '<div class="sn-main sn-simple">' +
+        '<section class="sn-grp sn-looks">' + step(2, 'How should it sound?', 'Pick one – hover a button to see what it is.') +
+        SND_LOOKS.map(g => '<div class="sn-lg"><span>' + esc(g[0]) + '</span>' + chips('look', g[1].map(l => l[0]), n => LOOK[n].tip) + '</div>').join('') +
+        macro('snStr', 'How strong', '0 %: the sound as it is. 100 %: the full look.') +
+        '<p class="sn-sub" id="snOwn">Your own mix from Advanced – pick a look to start from one again.</p></section>' +
+        '<div class="sn-col">' +
+        '<section class="sn-grp">' + step(3, 'Where is it?', '') +
+        macro('snDir', 'Direction', 'Where the sound comes from: in front, left, right or behind you.', [-180, 180, 5]) +
+        '<div class="sn-scale"><span>behind</span><span>left</span><span>front</span><span>right</span><span>behind</span></div>' +
+        macro('snDist', 'Distance', 'How far away – further away is quieter.', [0, 1000, 1]) +
+        '<div class="sn-read" id="snRead"></div>' +
+        '<p class="sn-sub sn-moves" id="snMoves">It moves (set in Advanced). <button class="btn sm" data-sa="clearpos">Remove movement</button></p>' +
+        '<div class="sn-line"><label>You listen on</label><div class="sn-seg"><button data-mode="st" data-tip="Left and right – sounds right everywhere">Speakers</button>' +
+        '<button data-mode="bin" data-tip="Real 3D – in front, behind, above and below too. Only sounds right on headphones.">Headphones (3D)</button></div></div>' +
+        '</section>' +
+        saveRows(o, 4) + exp + '</section></div></div>'
+      : '<div class="sn-main"><div class="sn-stage">' +
+        '<section class="sn-grp">' + step(2, 'Where is the sound?', 'You are in the middle and look up. Drag the speaker; the bar on the right moves it up or down.') +
+        '<div class="sn-plans"><div class="sn-fig" id="snFig"><svg id="snMap" tabindex="0"></svg>' + sel('snRange', RANGES, String(S.range), ' class="sn-zoom" data-tip="How far the plan reaches"') + '</div><div class="sn-hfig" id="snHfig"><svg id="snH" tabindex="0"></svg></div></div>' +
+        '<div class="sn-read" id="snRead"></div>' +
+        '<div class="sn-move"><button class="btn sm tg' + (SND.rec ? ' on rec' : '') + '" data-sa="rec"' + (f ? '' : ' disabled') + ' data-tip="The sound plays – drag the speaker around, and it moves like that in the result. Click again to stop."><i class="sn-dot"></i>Record a movement</button>' +
+        '<span class="sn-kn" id="snKn"></span><span class="sp"></span>' +
+        '<button class="btn sm" data-sa="clearpos" id="snClearPos" data-tip="The sound stays in one place again">Remove movement</button></div>' +
+        macro('snFar', 'Far away sounds quieter and duller', '0 %: the distance changes nothing. 100 %: far away it is much quieter and muffled, like outdoors.') +
+        '<div class="sn-line"><label>You listen on</label><div class="sn-seg"><button data-mode="st" data-tip="Left and right in the stereo picture – sounds right everywhere">Speakers or headphones</button>' +
+        '<button data-mode="bin" data-tip="Real 3D – in front, behind, above and below too. Only sounds right on headphones.">Headphones only (3D)</button></div></div>' +
+        details('p', rows('p') +
+          '<label class="schk" data-tip="Moving sounds change pitch, like a passing car; far sounds arrive later."><input type="checkbox" id="snDop"' + (S.doppler ? ' checked' : '') + '><span>Doppler &amp; delay</span></label>' +
+          '<div class="sn-line"><button class="btn sm" data-sa="key" data-tip="A keyframe for the position at the playhead (K). Once there is one, moving the speaker sets more.">◆ Position keyframe here</button></div>' +
+          '<p class="sn-sub">◷ next to a slider gives it keyframes at the playhead, like the stopwatch in After Effects. They show up under the waveform.</p>') +
+        '</section></div>' +
+        '<div class="sn-ctl" id="snCtl">' +
+        '<section class="sn-grp">' + step(3, 'What plays it?', '') +
+        SP_GROUPS.map(g => '<div class="sn-lg"><span>' + esc(g[0]) + '</span>' + chips('sp', g[1]) + '</div>').join('') +
+        macro('snAmt', 'How strong', '0 %: the sound as it is. 100 %: completely like what you picked.') +
+        details('r', rows('r') + '<label class="schk" data-tip="One channel, like a single small speaker"><input type="checkbox" id="snMono"' + (S.mono ? ' checked' : '') + '><span>Mono</span></label>') + '</section>' +
+        '<section class="sn-grp">' + step(4, 'Where does it play?', '') +
+        chips('rm', Object.keys(ROOMS)) +
+        row('wet', { l: 'How much room you hear', tip: '0 %: no room at all. More: the room rings along.' }) +
+        details('h', rows('h')) + '</section>' +
+        saveRows(o, 5) +
+        details('o', '<div class="sn-line"><label>WAV</label>' + sel('snBits', [['16', '16 bit'], ['24', '24 bit']], String(S.bits)) + '</div>' +
+          '<div class="sn-line" data-tip="Same as the clip: the WAV is exactly as long as the sound it was made from, the room is faded out at the end. Ringing out: the room is heard after the end (longer than the clip)."><label>Length</label>' + sel('snTail', [['cut', 'Same as the clip'], ['keep', 'With the room ringing out (longer)']], S.tail === 'keep' ? 'keep' : 'cut') + '</div>') +
+        exp + '</section>' +
+        '</div></div>';
+    $('#tlBody').innerHTML = '<div class="spc ' + (simple ? 'simple' : 'adv') + '">' + head + body + '</div>';
     sndSync();
     sndUi();
     sndWave();
@@ -1520,12 +1705,33 @@
       $('#snr-' + k).classList.toggle('off', !!off);
       i.disabled = !!off;
     }
-    $$('#snSp button').forEach(b => b.classList.toggle('on', b.dataset.sp === S.sp));
-    $$('#snRm button').forEach(b => b.classList.toggle('on', b.dataset.rm === S.rm));
-    $$('.sn-seg button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));
-    const mn = $('#snMnote');
-    if (mn) mn.textContent = S.mode === 'bin' ? 'Real 3D direction (HRTF) – front/back and up/down too. Use headphones.' : 'Left/right in the stereo image; height and behind through the sound color. Works on speakers and headphones.';
+    sndMacros();
     sndRead(); sndMap(); sndH();
+  }
+  // the choices and the sliders that stand for several
+  function sndMacros() {
+    const S = SS(), t = sndPos();
+    $$('#tlBody [data-sp]').forEach(b => b.classList.toggle('on', b.dataset.sp === S.sp));
+    $$('#tlBody [data-rm]').forEach(b => b.classList.toggle('on', b.dataset.rm === S.rm));
+    $$('#tlBody [data-look]').forEach(b => b.classList.toggle('on', b.dataset.look === S.look));
+    $$('#tlBody .sn-seg button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));
+    $$('#tlBody .sn-ui button').forEach(b => b.classList.toggle('on', b.dataset.ui === (S.ui === 'adv' ? 'adv' : 'simple')));
+    const out = (id, v, txt, off) => { const i = $('#' + id); if (!i) return; if (i !== SND.slideEl) i.value = v; i.disabled = !!off; $('#' + id + 'Row').classList.toggle('off', !!off); $('#' + id + 'O').textContent = txt; };
+    // Advanced: how strong the device is
+    const spOff = !S.sp || S.sp === 'Natural';
+    out('snAmt', S.amt, !S.sp ? 'own settings' : S.sp === 'Natural' ? 'nothing to add' : Math.round(S.amt) + ' %', spOff);
+    out('snFar', Math.round(pVal('dist', t)), Math.round(pVal('dist', t)) + ' %');
+    // Simple: the look's strength, direction and distance
+    const own = !LOOK[S.look];
+    out('snStr', S.str, own ? 'own mix' : Math.round(S.str) + ' %', own);
+    const ow = $('#snOwn'); if (ow) ow.style.display = own ? '' : 'none';
+    const moving = S.animate && S.keys.length > 0, q = geo(stateAt(t)), deg = Math.round(q.az * 180 / Math.PI);
+    out('snDir', deg, dirWord(deg), moving);
+    out('snDist', distFrom(q.d), (q.d < 10 ? q.d.toFixed(1) : Math.round(q.d)) + ' m', moving);
+    const mv = $('#snMoves'); if (mv) mv.style.display = moving ? '' : 'none';
+    const mo = $('#snMono'); if (mo) mo.checked = !!S.mono;
+    $$('#tlBody [data-det]').forEach(b => { const on = S.det.indexOf(b.dataset.det) >= 0; b.textContent = (on ? '▾' : '▸') + ' Details'; b.classList.toggle('on', on); });
+    $$('#tlBody [data-detbox]').forEach(x => x.classList.toggle('on', S.det.indexOf(x.dataset.detbox) >= 0));
   }
   function sndUi() {
     const b = $('#snPlay');
@@ -1547,13 +1753,8 @@
   function sndChange(e) {
     const S = SS(), t = e.target, id = t.id;
     if (t.dataset.k) return; // range inputs: 'input' event
-    if (id === 'snAnim') {
-      if (!t.checked) { Object.assign(S, posAt(sndPos())); S.keys.forEach(k => SND.ksel.delete(k)); }
-      S.animate = t.checked;
-      if (S.animate && !S.keys.length) setKey(sndPos(), { x: S.x, y: S.y, h: S.h });
-      sndKeys(); sndMap(); changed('pos');
-    } else if (id === 'snInterp') { S.smooth = t.value === '1'; sndMap(); sndSliders(sndPos()); changed('pos'); }
-    else if (id === 'snMono') { S.mono = t.checked; S.sp = ''; sndSync(); changed('mono'); }
+    if (id === 'snInterp') { S.smooth = t.value === '1'; sndMap(); sndSliders(sndPos()); changed('pos'); }
+    else if (id === 'snMono') { S.mono = t.checked; S.sp = ''; S.look = ''; sndSync(); changed('mono'); }
     else if (id === 'snRange') { S.range = +t.value; clampPos(); sndSync(); changed('pos'); }
     else if (id === 'snDop') { S.doppler = t.checked; changed('pos'); }
     else if (id === 'snBits') { S.bits = +t.value; sndSave(); }
@@ -1578,48 +1779,57 @@
     if (!b) return;
     const d = b.dataset;
     if (d.sw) { toggleSw(d.sw); return; }
+    if (d.ui) { if (S.ui !== d.ui) { S.ui = d.ui; sndSave(); renderSound(); } return; }
+    if (d.det) { S.det = S.det.indexOf(d.det) >= 0 ? S.det.replace(d.det, '') : S.det + d.det; sndSave(); sndMacros(); sndMap(); sndH(); return; }
+    if (d.look) { applyLook(d.look); sndSync(); sndKeys(); changed('all'); return; }
     if (d.sp || d.rm) {
-      // a preset: animated sliders get a keyframe at the playhead, the rest just changes
-      const pr = d.sp ? SPEAKERS[d.sp] : ROOMS[d.rm];
-      Object.keys(pr).forEach(k => { if (P[k]) setParam(k, pr[k]); else S[k] = pr[k]; });
-      if (d.sp) S.sp = d.sp; else S.rm = d.rm;
-      const m = $('#snMono'); if (m) m.checked = S.mono;
+      // a building block (Advanced): animated sliders get a keyframe at the playhead, the rest just changes.
+      // It is the user's own mix from here on – no look any more.
+      if (d.sp) applySpeaker(d.sp);
+      else {
+        const pr = ROOMS[d.rm];
+        Object.keys(pr).forEach(k => { if (P[k]) setParam(k, pr[k]); else S[k] = pr[k]; });
+        S.rm = d.rm;
+      }
+      S.look = '';
       sndSync(); sndKeys(); changed('all');
       return;
     }
     if (d.mode) { S.mode = d.mode; sndSync(); changed('mode'); return; }
     const a = d.sa;
     if (!a) return;
+    if (a === 'clearpos') { deleteKeys(new Set(S.keys)); return; }
     if (a === 'play') { SND.playing ? sndPause() : sndPlay(); }
     else if (a === 'loop') { S.loop = !S.loop; b.classList.toggle('on', S.loop); sndSave(); if (SND.playing) { SND.off = sndPos(); sndStopNodes(); sndPlay(); } }
     else if (a === 'ab') { setAB(!SND.ab); b.classList.toggle('on', !!SND.ab); }
     else if (a === 'export') sndExport();
     else if (a === 'fromLib') { const s = A.selected().map(fromAsset).filter(x => x && x.src.audio); if (s.length) sndLoad(s[0]); else A.toast('Select an audio file or a video with sound in the library first.', true); }
-    else if (a === 'fromAe') { const s = (await fromAe()).filter(x => x.src.audio); if (s.length) sndLoad(s[0]); else A.toast('The selected layer has no sound.', true); }
+    else if (a === 'fromAe') sndFromAe();
     else if (a === 'file') { const p = await A.pickFiles('Audio or video file'); const x = p && p[0] ? fromPath(p[0]) : null; if (x) sndLoad(x); }
     else if (a === 'key') { addKeyNow(); }
     else if (a === 'rec') {
       if (!SND.buf) return;
       SND.rec = !SND.rec;
       if (SND.rec) {
-        if (!S.animate) { S.animate = true; const c = $('#snAnim'); if (c) c.checked = true; }
+        S.animate = true;
         SND.recLast = -1;
         if (!SND.playing) sndPlay();
-        A.toast('Recording – drag the speaker on the plan while it plays. Click Record again to stop.');
+        A.toast('Recording – drag the speaker on the plan while it plays. Click again to stop.');
       }
-      sndUi();
+      else recEnd();
+      sndUi(); sndKeys();
     }
-    else if (a === 'delkey') { if (SND.ksel.size) deleteKeys(new Set(SND.ksel)); else A.toast('Select keyframes first – click one, Ctrl/Shift-click more, or drag a box around them.'); }
+    else if (a === 'delkey') { if (SND.ksel.size) deleteKeys(new Set(SND.ksel)); else A.toast('Select keyframes first (the diamonds under the waveform) – click one, Ctrl/Shift-click more, or drag a box around them.'); }
     else if (a === 'clearkeys') { deleteKeys(new Set(allKeys().map(x => x.key))); }
   }
   function addKeyNow() {
     const S = SS();
-    if (!S.animate) { S.animate = true; const c = $('#snAnim'); if (c) c.checked = true; }
+    S.animate = true;
     const p = posAt(sndPos());
     setKey(sndPos(), p);
     afterKeys();
   }
-  function afterKeys() { sndKeys(); sndMap(); sndSliders(sndPos()); changed('pos'); }
+  function afterKeys() { sndKeys(); sndMap(); sndSliders(sndPos()); sndMacros(); sndRead(); changed('pos'); }
   // animated sliders show their value at the playhead
   function sndSliders(t) {
     const S = SS();
@@ -1632,13 +1842,14 @@
       o.textContent = F[P[k].f](v);
     });
   }
+  const DIRS = ['in front of you', 'front right', 'to your right', 'back right', 'behind you', 'back left', 'to your left', 'front left'];
   function sndRead() {
     const el = $('#snRead');
     if (!el) return;
-    const q = geo(stateAt(sndPos())), deg = Math.round(q.az * 180 / Math.PI), a = Math.abs(deg);
-    const fb = a < 88 ? 'front ' : a > 92 ? 'back ' : '', sd = a < 3 || a > 177 ? '' : deg > 0 ? 'right' : 'left';
-    const ed = Math.round(q.el * 180 / Math.PI), hz = Math.abs(ed) < 1 ? 'ear level' : Math.abs(ed) + '° ' + (ed > 0 ? 'above' : 'below');
-    el.innerHTML = '<span>Direction <b>' + a + '° ' + fb + sd + '</b></span><span>Height <b>' + hz + '</b></span><span>Distance <b>' + q.d.toFixed(1) + ' m</b></span><span>Level <b>' + F.db(q.db) + '</b></span>';
+    const q = geo(stateAt(sndPos())), deg = q.az * 180 / Math.PI;
+    const dir = DIRS[((Math.round(deg / 45) % 8) + 8) % 8];
+    const ed = Math.round(q.el * 180 / Math.PI), hz = Math.abs(ed) < 8 ? '' : ed > 0 ? ', above you' : ', below you';
+    el.innerHTML = '<b>' + q.d.toFixed(1) + ' m</b> away, <b>' + dir + hz + '</b><span class="sn-db" data-tip="How much quieter the distance makes it">' + F.db(q.db) + '</span>';
   }
 
   /* ---- waveform + keyframe row ---- */
@@ -1661,19 +1872,27 @@
     if (!el) return;
     const D = SND.buf ? SND.buf.duration : 1;
     const lanes = [];
-    if (S.animate) lanes.push(['pos', 'Position', S.keys]);
+    if (S.animate && S.keys.length) lanes.push(['pos', 'Movement', S.keys]);
     ANIM.forEach(k => { if (S.pa[k]) lanes.push([k, P[k].l, S.pk[k] || []]); });
     SND.keyIx = [];
+    el.style.display = lanes.length ? '' : 'none';
     el.innerHTML = lanes.length ? lanes.map(l => '<div class="sn-lane" data-lane="' + l[0] + '"><b>' + esc(l[1]) + '</b>' +
       l[2].map(k => { SND.keyIx.push(k); return '<i class="' + (SND.ksel.has(k) ? 'on' : '') + '" data-kx="' + (SND.keyIx.length - 1) + '" style="left:' + (k.t / D * 100) + '%" title="' + fmtT(k.t) + '"></i>'; }).join('') + '</div>').join('') +
-      '<div class="sn-box" id="snBox"></div>'
-      : '<div class="sn-lane empty">Keyframes show up here – tick <b>Animate position</b> or the ◷ next to a slider.</div>';
-    const kn = $('#snKn'), n = allKeys().length;
-    if (kn) kn.textContent = n ? A.plural(n, 'keyframe') + (SND.ksel.size ? ' · ' + SND.ksel.size + ' selected' : '') : '';
+      '<div class="sn-box" id="snBox"></div>' : '';
+    // in words, next to "Record a movement"
+    const kn = $('#snKn'), np = S.animate ? S.keys.length : 0;
+    if (kn) kn.textContent = SND.rec ? 'Recording – drag the speaker' : np > 1 ? 'It moves (' + np + ' points' + (SND.ksel.size ? ', ' + SND.ksel.size + ' selected' : '') + ')' : np === 1 ? 'Start point set – go to another time and drag the speaker' : 'It stays in one place';
+    const cp = $('#snClearPos');
+    if (cp) cp.style.display = np ? '' : 'none';
+    // what to do with the keyframes – only there when there are some
+    const kt = $('#snKt'), n = allKeys().length;
+    if (kt) kt.innerHTML = !n ? '' : '<span>' + A.plural(n, 'keyframe') + (SND.ksel.size ? ' · ' + SND.ksel.size + ' selected' : ' · click, Ctrl-click or drag a box to select') + '</span><span class="sp"></span>' +
+      '<select id="snInterp" data-tip="How it moves between keyframes"><option value="1"' + (S.smooth ? ' selected' : '') + '>Smooth</option><option value="0"' + (S.smooth ? '' : ' selected') + '>Linear</option></select>' +
+      '<button class="btn sm" data-sa="delkey"' + (SND.ksel.size ? '' : ' disabled') + '>Delete selected</button><button class="btn sm" data-sa="clearkeys">Delete all</button>';
   }
   function bindSndPointers() {
     const wave = $('#snWave'), keys = $('#snKeys'), svg = $('#snMap'), hs = $('#snH');
-    $('#snCtl').addEventListener('pointerdown', e => {
+    $('#tlBody .spc').addEventListener('pointerdown', e => {
       if (e.target.type !== 'range') return;
       SND.slideEl = e.target;
       const up = () => { SND.slideEl = null; window.removeEventListener('pointerup', up); };
@@ -1756,6 +1975,12 @@
       if (!SND.ksel.has(key)) { SND.ksel.clear(); SND.ksel.add(key); }
       deleteKeys(new Set(SND.ksel));
     });
+    if (!SND.ro) {
+      SND.ro = new ResizeObserver(() => { if (T.open && T.tab === 'sound') { sndWave(); sndMap(); sndH(); } });
+    }
+    SND.ro.disconnect();
+    [svg, hs, $('#snCv')].forEach(x => { if (x) SND.ro.observe(x); });
+    if (!svg) return;   // Simple: no plan
     // plan from above
     const ZZ = () => window.tfZoom ? window.tfZoom() : 1;
     const fromPt = ev => { const r = svg.getBoundingClientRect(), z = ZZ(); place(((ev.clientX - r.left) / z - SND.M.cx) / SND.M.sc, (SND.M.cy - (ev.clientY - r.top) / z) / SND.M.sc); };
@@ -1772,11 +1997,6 @@
     hs.addEventListener('pointermove', e => { if (SND.drag === 'h') fromH(e); });
     hs.addEventListener('pointerup', stop); hs.addEventListener('pointercancel', stop);
     hs.addEventListener('keydown', e => { const st = e.shiftKey ? 0.5 : 0.1, m = { ArrowUp: st, ArrowDown: -st }[e.key]; if (m) { e.preventDefault(); setH(posAt(sndPos()).h + m); } });
-    if (!SND.ro) {
-      SND.ro = new ResizeObserver(() => { if (T.open && T.tab === 'sound') { sndWave(); sndMap(); sndH(); } });
-    }
-    SND.ro.disconnect();
-    [svg, hs, $('#snCv')].forEach(x => SND.ro.observe(x));
   }
   // a new position: static, or a keyframe at the playhead when animating
   function moveTo(p) {
@@ -1837,21 +2057,37 @@
     SND.HM = { cy, sc };
     let s = '';
     const st = HR <= 3 ? 1 : HR <= 10 ? 2 : 5;
-    for (let i = -HR; i <= HR + 1e-6; i += st) { const v = Math.round(i); s += '<line class="' + (v ? 'gr' : 'zero') + '" x1="0" y1="' + Y(v) + '" x2="' + W + '" y2="' + Y(v) + '"/>' + (v ? '<text class="rl" x="3" y="' + (Y(v) - 3) + '">' + (v > 0 ? '+' : '') + v + '</text>' : ''); }
+    for (let i = -HR; i <= HR + 1e-6; i += st) { const v = Math.round(i), y = Y(v); s += '<line class="' + (v ? 'gr' : 'zero') + '" x1="0" y1="' + y + '" x2="' + W + '" y2="' + y + '"/>' + (v && y - 3 > 24 && y < H - 18 ? '<text class="rl" x="3" y="' + (y - 3) + '">' + (v > 0 ? '+' : '') + v + '</text>' : ''); }
     s += '<text class="ax" x="' + (W / 2) + '" y="14" text-anchor="middle">up</text><text class="ax" x="' + (W / 2) + '" y="' + (H - 5) + '" text-anchor="middle">down</text>';
     s += '<line class="ray" x1="' + hx + '" y1="' + cy + '" x2="' + rx + '" y2="' + ry + '"/><circle class="head" cx="' + hx + '" cy="' + cy + '" r="7"/>';
     s += '<g transform="translate(' + rx + ' ' + ry + ')"><rect class="body" x="-11" y="-8" width="22" height="16" rx="4"/><circle class="grille" cx="-4" cy="0" r="4"/></g>';
     hs.innerHTML = s;
   }
   function sndInput(e) {
-    const k = e.target.dataset && e.target.dataset.k;
+    const k = e.target.dataset && e.target.dataset.k, mm = e.target.dataset && e.target.dataset.m;
+    if (mm && T.tab === 'sound' && e.target.closest('#tools')) {
+      const S0 = SS(), v0 = +e.target.value;
+      if (mm === 'snAmt') { S0.amt = v0; if (S0.sp) applySpeaker(S0.sp); S0.look = ''; }
+      else if (mm === 'snFar') applyFar(v0);
+      else if (mm === 'snStr') { S0.str = v0; applyLookMix(); }
+      else if (mm === 'snDir' || mm === 'snDist') {
+        const q = geo(S0);
+        setPolar(mm === 'snDist' ? distTo(v0) : q.d, mm === 'snDir' ? v0 : q.az * 180 / Math.PI);
+        if (SND.ch) SND.ch.apply(stateAt(sndPos()), SND.playing ? 'live' : 'set');
+      }
+      sndSync(); sndKeys(); changed(mm);
+      return;
+    }
     if (!k || T.tab !== 'sound' || !e.target.closest('#tools')) return;
     const S = SS(), v = fromS(k, e.target.value), was = S.pa[k] && S.pk[k] ? S.pk[k].length : 0;
     setParam(k, v);
     if (S.pa[k] && S.pk[k].length !== was) sndKeys();
-    if (P[k].g === 'r') { S.sp = ''; $$('#snSp button').forEach(b => b.classList.remove('on')); }
-    if (P[k].g === 'h') { S.rm = ''; $$('#snRm button').forEach(b => b.classList.remove('on')); }
+    // a detail changed by hand: it is no longer the preset, and no longer a look
+    if (P[k].g === 'r') S.sp = '';
+    if (P[k].g === 'h') S.rm = '';
+    if (k !== 'vol') S.look = '';
     $('#sno-' + k).textContent = F[P[k].f](v);
+    sndMacros();
     if (P[k].g === 'p') { sndRead(); sndMap(); }
     changed(k);
   }
@@ -1863,7 +2099,7 @@
     if (T.tab === 'slowmo' && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'i' || e.key === 'I' || e.key === 'o' || e.key === 'O')) { smAct(/i/i.test(e.key) ? 'smIn' : 'smOut'); return; }
     if (T.tab !== 'sound') return;
     if (e.key === ' ' && tag !== 'button' && tag !== 'select') { e.preventDefault(); if (SND.buf) (SND.playing ? sndPause() : sndPlay()); }
-    else if ((e.key === 'k' || e.key === 'K') && SND.buf) addKeyNow();
+    else if ((e.key === 'k' || e.key === 'K') && SND.buf && SS().ui === 'adv') addKeyNow();
     else if ((e.key === 'Delete' || e.key === 'Backspace') && SND.ksel.size && tag !== 'select') { e.preventDefault(); deleteKeys(new Set(SND.ksel)); }
     else if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A') && tag !== 'select') { e.preventDefault(); SND.ksel = new Set(allKeys().map(x => x.key)); sndKeys(); sndMap(); }
   }

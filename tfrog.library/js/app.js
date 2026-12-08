@@ -57,7 +57,10 @@
       document.body.innerHTML = '<div class="fatal">Node.js is not enabled in this panel.<br>Install it again (see github.com/TFrogVFX/tfrog-library) and restart After Effects.</div>';
       return;
     }
+    // boot.js watches the start: from here on the panel's scripts are known to run
+    if (window.TF_BOOT) window.TF_BOOT.alive();
     L = new Core.Library({ extPath: CEP.extPath });
+    L.imageThumb = imageThumb;
     await L.init();
     // 1.14: the panel's folder is "Library for After Effects" (was "tfrog.library") – copy over once, then restart AE
     let moved = null;
@@ -73,7 +76,12 @@
     applyTheme();
     CEP.onThemeChange(() => applyTheme());
     L.on('scan-start', () => { $('#btnRefresh').classList.add('spin'); status(); });
-    L.on('scan', () => { $('#btnRefresh').classList.remove('spin'); labelsChanged(); onScan(); refreshAeNames(true); refreshInProject(true); });
+    L.on('scan', () => {
+      $('#btnRefresh').classList.remove('spin');
+      // the watcher woke the scan, but nothing in the library is different: nothing to draw, nothing to ask AE
+      if (L.lastScan && L.lastScan.partial && !L.lastScan.changed) { status(); return; }
+      labelsChanged(); onScan(); refreshAeNames(true); refreshInProject(true);
+    });
     window.addEventListener('focus', () => { pollProject(false, true); if (Date.now() - lblAt > 1500) readAeLabels(true); L.retryUnreachable(); });
     document.documentElement.addEventListener('mouseenter', () => { refreshAeNames(); refreshInProject(); });
     L.on('info', onInfo);
@@ -96,6 +104,7 @@
     if (window.TFTools) window.TFTools.init(toolApi());
     if (window.TFAI) window.TFAI.init(toolApi());
     render();
+    if (window.TF_BOOT) window.TF_BOOT.started();
     if (L.settings.justUpdated) {
       toast('Library updated to v' + L.settings.justUpdated + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : ''));
       delete L.settings.justUpdated; delete L.settings.justUpdatedNotes; L.saveSettings();
@@ -109,6 +118,45 @@
       await L.scanAll();
     }
     if (askFf) { L.settings.ffmpegAsked = true; L.saveSettings(); ffmpegDialog(); }
+  }
+
+  /* Thumbnails of PNG, JPG and BMP: the panel scales the picture itself (the browser inside it reads these
+     formats) – no ffmpeg start per picture. -> { data, w, h, alpha, png } or null (ffmpeg does it then). */
+  function imageThumb(file, size) {
+    return new Promise(resolve => {
+      const img = new Image();
+      let done = false;
+      const end = v => { if (done) return; done = true; clearTimeout(t); img.onload = img.onerror = null; img.src = ''; resolve(v); };
+      const t = setTimeout(() => end(null), 30000);
+      img.onerror = () => end(null);
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth, h = img.naturalHeight;
+          if (!(w > 0) || !(h > 0) || w > 16000 || h > 16000) { end(null); return; }
+          const k = Math.min(1, size / Math.max(w, h)), tw = Math.max(1, Math.round(w * k)), th = Math.max(1, Math.round(h * k));
+          const cv = document.createElement('canvas');
+          cv.width = tw; cv.height = th;
+          const g = cv.getContext('2d');
+          g.imageSmoothingEnabled = true;
+          g.imageSmoothingQuality = 'high';
+          g.drawImage(img, 0, 0, tw, th);
+          // see-through anywhere? then a PNG (like ffmpeg does it), else a JPG
+          let alpha = false;
+          if (!/\.jpe?g$/i.test(file)) {
+            const d = g.getImageData(0, 0, tw, th).data;
+            for (let i = 3; i < d.length; i += 4) if (d[i] < 250) { alpha = true; break; }
+          }
+          cv.toBlob(b => {
+            if (!b) { end(null); return; }
+            const fr = new FileReader();
+            fr.onload = () => end({ data: new Uint8Array(fr.result), w, h, alpha, png: alpha });
+            fr.onerror = () => end(null);
+            fr.readAsArrayBuffer(b);
+          }, alpha ? 'image/png' : 'image/jpeg', 0.88);
+        } catch (e) { end(null); }
+      };
+      img.src = Core.fileUrl(file) + '?t=' + Date.now();
+    });
   }
 
   // the panel's ExtendScript part. Loaded at the top level on purpose: $.evalFile inside a function puts the
@@ -161,12 +209,24 @@
     if (S.view.kind === 'coll') { v = vfCfg(S.view.id); first = true; }
     else if (S.view.kind === 'folder') { const id = vfOfFolder(S.view.rootPath, S.view.rel); if (id) v = vfCfg(id); }
     const pick = k => first ? (v[k] || own[k]) : (own[k] || v[k]);
-    const lb = L.settings.aeLabels !== false ? (L.info(a).label || Core.labelId(pick('label'))) : 0;
-    return {
+    const inf = L.info(a);
+    const lb = L.settings.aeLabels !== false ? (inf.label || Core.labelId(pick('label'))) : 0;
+    const h = {
       path: a.path, type: a.type, name: a.name, folder: aRel(a), segs: segsFor(a),
       blend: blend || pick('blendMode') || '', fit: pick('fit') || L.settings.fit || 'none', label: lb || 0, fps: seqFps(a)
     };
+    if (a.seq && a.seq.gaps) h.gaps = true;
+    // folder settings: how After Effects reads the file (alpha, loops) and how the layer comes in
+    const al = pick('alpha'), lp = parseInt(pick('loop'), 10), op = parseFloat(pick('opacity'));
+    if (al === 'straight' || al === 'premul' || al === 'ignore') h.alpha = al;
+    if (lp > 1) h.loop = Math.min(9999, lp);
+    if (op >= 0 && op < 100) h.opacity = op;
+    if (pick('fill') === true) h.fill = true;
+    // In/Out set in the panel: only that part goes onto the timeline
+    if (inf.io && TRIMMABLE.test(a.type)) { h.tin = inf.io[0]; h.tout = inf.io[1]; }
+    return h;
   }
+  const TRIMMABLE = /^(video|audio|sequence)$/;
 
   // seq: several clips one after another on the timeline (hold Ctrl)
   async function insert(assets, mode, blend, seq) {
@@ -497,6 +557,13 @@
   function onScan() {
     if (S.view.kind === 'folder' && !findNode(S.view.rootPath, S.view.rel)) S.view = { kind: 'all' };
     S.sel.forEach(k => { if (!L.get(k)) S.sel.delete(k); });
+    /* A change somewhere else in the library (the watcher read one folder): the folder list is drawn again (its
+       numbers), the clips only when what is on screen is no longer what the library holds. Clips that didn't change
+       are the same objects after such a scan, so comparing the two lists is all it takes. */
+    if (L.lastScan && L.lastScan.partial && !S.ai) {
+      const now = viewAssets();
+      if (now.length === S.list.length && now.every((a, i) => a === S.list[i])) { renderTree(); if (S.view.kind === 'packs') renderPacks(); status(); return; }
+    }
     render(true);
   }
 
@@ -975,7 +1042,11 @@
     else if (a.type === 'video' && m.dur && m.dur < 0.5) d = Math.max(1, Math.round(m.dur * (m.fps || 24))) + 'f'; // a few frames: count them
     else if ((a.type === 'video' || a.type === 'audio') && m.dur) d = fmtDur(m.dur);
     else if (a.type === 'image' && m.w) d = m.w + '×' + m.h;
+    // In/Out set: the length of the part that goes to After Effects
+    const io0 = TRIMMABLE.test(a.type) ? L.info(a).io : null;
+    if (io0) d = '✂ ' + fmtDur(io0[1] - io0[0]);
     c.querySelector('.b-dur').textContent = d;
+    c.classList.toggle('trim', !!io0);
     c.classList.toggle('alpha', !!m.alpha);
     const tr = a.type === 'video' ? L.tracksOf(a) : null, many = !!(tr && tr.length > 1);
     c.classList.toggle('trk', many);
@@ -1737,7 +1808,7 @@
     e.preventDefault();
     const root = tn.dataset.root, rel = tn.dataset.rel;
     if (tn.dataset.broken) {
-      showMenu(e, [{ label: 'Remove library', act: () => removeLibrary(root) }]);
+      showMenu(e, [{ label: 'Folder moved or renamed …', hint: 'keeps tags & thumbnails', act: () => relocateLibrary(root) }, { label: 'Look again', act: () => L.scanAll([root]) }, { sep: true }, { label: 'Remove library', act: () => removeLibrary(root) }]);
       return;
     }
     const dir = nodeDir(tn);
@@ -1766,6 +1837,7 @@
         { label: (o.thumbs === 'slow' ? '✓ ' : '    ') + 'In the background (slow)', sub: true, act: () => { L.startThumbs(root, 'slow'); status(); } },
         { label: (o.thumbs === 'later' ? '✓ ' : '    ') + 'Later / stop', sub: true, act: () => { L.setRootOpt(root, { thumbs: 'later' }); status(); } },
         { sep: true },
+        { label: 'Folder moved or renamed …', hint: 'new path, keeps everything', act: () => relocateLibrary(root) },
         { label: 'Remove from library …', hint: 'deletes thumbnails', act: () => removeLibrary(root) });
     }
     showMenu(e, items);
@@ -1816,6 +1888,11 @@
         if (!tr) items.push({ label: 'Audio track …', hint: 'for AE', act: () => trackMenu(e, [a].concat(list.filter(x => x !== a))) });
         else if (tr.length > 1) items.push.apply(items, trackItems([a].concat(list.filter(x => x !== a)), tr));
       }
+      if (TRIMMABLE.test(a.type)) {
+        const io = L.info(a).io, trimmed = list.filter(x => TRIMMABLE.test(x.type) && L.info(x).io);
+        if (n === 1) items.push({ label: 'In / Out …', hint: io ? '✂ ' + tcOf(io[0]) + ' – ' + tcOf(io[1]) : 'only a part to AE', act: () => inOutDialog(a) });
+        if (trimmed.length) items.push({ label: 'Whole clip again' + (trimmed.length > 1 ? ' (' + trimmed.length + ')' : ''), hint: 'clears In / Out', act: () => { L.setInfo(trimmed, { io: null }); toast('In / Out cleared'); } });
+      }
       if (window.TFTools) items.push.apply(items, [{ head: 'Tools' }].concat(toolMenuItems(list).map(x => Object.assign(x, { sub: true }))));
       items.push({ head: 'Add with blend mode' });
       [['screen', 'Screen'], ['add', 'Add'], ['multiply', 'Multiply'], ['overlay', 'Overlay'], ['soft_light', 'Soft Light'], ['normal', 'Normal']]
@@ -1845,6 +1922,99 @@
     items.push({ label: 'Copy path', act: () => { copyText(list.map(x => x.path).join('\n')); toast('Path copied'); } });
     if (list.some(x => L.thumbable(x))) items.push({ label: 'Rebuild preview', act: () => { list.forEach(x => L.regenerate(x)); list.forEach(x => refreshCard(x.key)); } });
     showMenu(e, items);
+  }
+
+  /* ---- In / Out: only a part of a clip goes to After Effects (whole episodes, long recordings). Kept with the
+     clip like its tags; adding it to a comp – double-click, drag, one after another – puts just that part on the
+     timeline. The file itself is not touched. ---- */
+  const tcOf = t => { t = Math.max(0, +t || 0); const m = Math.floor(t / 60), sec = t - m * 60; return m + ':' + (sec < 10 ? '0' : '') + sec.toFixed(2); };
+  function tcParse(v) {
+    const p = String(v).trim().replace(',', '.').split(':').map(x => parseFloat(x));
+    if (!p.length || p.some(x => !(x >= 0))) return NaN;
+    return p.reduce((t, x) => t * 60 + x, 0);
+  }
+  async function inOutDialog(a) {
+    const m = L.meta(a) || {}, D = durOf(a, m);
+    if (!(D > 0)) { toast('The length of “' + a.name + '” isn\'t known yet – wait until its thumbnail is there.', true); return; }
+    const fd = 1 / (a.type === 'sequence' ? (seqFps(a) || m.fps || 24) : (m.fps || 24));
+    const cur = L.info(a).io;
+    let tin = cur ? Math.min(cur[0], D) : 0, tout = cur ? Math.min(cur[1], D) : D, ph = tin;
+    const playable = (a.type === 'video' && L.clipPlayable(a, m)) || (a.type === 'audio' && /^(wav|mp3|m4a|aac)$/.test(a.ext));
+    const st = a.type !== 'audio' && !(a.type === 'video' && playable) ? L.stripFor(a) : null, th = L.thumbFor(a);
+    const media = !playable ? '' : a.type === 'audio' ? '<audio id="ioV" src="' + esc(Core.fileUrl(a.path)) + '" preload="auto"></audio>' : '<video id="ioV" src="' + esc(Core.fileUrl(a.path)) + '" preload="auto" playsinline></video>';
+    const still = a.type === 'video' && playable ? '' : st ? '<div class="io-strip" id="ioS" style="background-image:url(&quot;' + esc(Core.fileUrl(st.path)) + '?v=' + st.v + '&quot;);background-size:' + (st.n * 100) + '% 100%"></div>'
+      : th ? '<img class="io-img" src="' + esc(Core.fileUrl(th.path)) + '?v=' + th.v + '" alt="">' : '<div class="io-none">' + esc(a.name) + '</div>';
+    const body =
+      '<div class="io-view' + (a.type === 'audio' ? ' snd' : '') + '">' + media + still + '</div>' +
+      '<div class="io-bar" id="ioBar"' + TIP('Click or drag: look through the clip. Drag the two handles: In and Out.') + '><div class="io-sel" id="ioSel"></div><i class="io-ph" id="ioPh"></i><i class="io-h" id="ioHi"></i><i class="io-h" id="ioHo"></i></div>' +
+      '<div class="io-row">' + (playable ? '<button class="btn sm" id="ioPlay"' + TIP('Play the part between In and Out (Space)') + '>▶</button>' : '') + '<span class="mono" id="ioT"></span><span class="sp"></span><span class="hint" id="ioLen"></span></div>' +
+      '<div class="io-row"><button class="btn sm" id="ioSetIn"' + TIP('In = where you are in the clip (I)') + '>In here</button><input type="text" class="mono" id="ioIn" spellcheck="false">' +
+      '<span class="sp"></span><input type="text" class="mono" id="ioOut" spellcheck="false"><button class="btn sm" id="ioSetOut"' + TIP('Out = where you are in the clip (O)') + '>Out here</button></div>' +
+      '<p class="hint">Only the part between In and Out goes onto the timeline when you add this clip to a comp. The file stays as it is' +
+      (playable || st ? '' : ' – no moving preview for this file, set the times by hand') + '.</p>';
+    const res = await openModal('In / Out · <em>' + esc(a.name) + '</em>', body,
+      [{ label: 'Cancel', value: null }, { label: 'Whole clip', value: 'clear' }, { label: 'Save', pri: true, value: () => ({ tin, tout }) }], md => {
+        md.querySelector('.dlg').classList.add('wide');
+        const v = $('#ioV', md), bar = $('#ioBar', md), strip = $('#ioS', md);
+        const snap = t => Math.max(0, Math.min(D, Math.round(t / fd) * fd));
+        const paint = () => {
+          const pc = t => (t / D * 100) + '%';
+          $('#ioSel', md).style.left = pc(tin); $('#ioSel', md).style.width = pc(tout - tin);
+          $('#ioHi', md).style.left = pc(tin); $('#ioHo', md).style.left = pc(tout); $('#ioPh', md).style.left = pc(ph);
+          $('#ioT', md).textContent = tcOf(ph) + ' / ' + tcOf(D);
+          $('#ioLen', md).textContent = tin <= 0 && tout >= D ? 'whole clip' : 'part: ' + fmtDur(tout - tin) + ' of ' + fmtDur(D);
+          if (document.activeElement !== $('#ioIn', md)) $('#ioIn', md).value = tcOf(tin);
+          if (document.activeElement !== $('#ioOut', md)) $('#ioOut', md).value = tcOf(tout);
+          if (strip && st) strip.style.backgroundPosition = (st.n > 1 ? Math.min(st.n - 1, Math.floor(ph / D * st.n)) / (st.n - 1) * 100 : 0) + '% 0';
+        };
+        const seek = t => { ph = Math.max(0, Math.min(D, t)); if (v) { try { v.currentTime = Math.min(ph, Math.max(0, (v.duration || D) - 0.001)); } catch (e) { /* not ready */ } } paint(); };
+        const setIn = t => { tin = snap(Math.min(t, D - fd)); if (tout <= tin) tout = Math.min(D, tin + fd); paint(); };
+        const setOut = t => { tout = snap(Math.max(t, fd)); if (tin >= tout) tin = Math.max(0, tout - fd); paint(); };
+        const stopAt = () => { if (v && !v.paused && v.currentTime >= tout) { v.pause(); } };
+        let raf = 0;
+        const tick = () => { if (v && !v.paused) { ph = v.currentTime; stopAt(); paint(); raf = requestAnimationFrame(tick); } };
+        const play = () => {
+          if (!v) return;
+          if (!v.paused) { v.pause(); return; }
+          if (ph < tin || ph >= tout - fd) seek(tin);
+          v.play().then(() => { raf = requestAnimationFrame(tick); }).catch(() => {});
+        };
+        if (v) { v.addEventListener('pause', () => { const b = $('#ioPlay', md); if (b) b.textContent = '▶'; }); v.addEventListener('play', () => { const b = $('#ioPlay', md); if (b) b.textContent = '❚❚'; }); }
+        bar.addEventListener('pointerdown', e => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          const r = bar.getBoundingClientRect(), at = ev => Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * D;
+          const what = e.target.id === 'ioHi' ? 'in' : e.target.id === 'ioHo' ? 'out' : 'ph';
+          if (v && !v.paused) v.pause();
+          const mv = ev => { const t = at(ev); if (what === 'in') { setIn(t); seek(tin); } else if (what === 'out') { setOut(t); seek(tout); } else seek(t); };
+          const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+          window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+          mv(e);
+        });
+        const typed = (id, set) => $(id, md).addEventListener('change', e => { const t = tcParse(e.target.value); if (t >= 0) set(t); e.target.blur(); paint(); });
+        typed('#ioIn', t => { setIn(t); seek(tin); }); typed('#ioOut', t => { setOut(t); seek(tout); });
+        $('#ioSetIn', md).addEventListener('click', () => setIn(ph));
+        $('#ioSetOut', md).addEventListener('click', () => setOut(ph));
+        if ($('#ioPlay', md)) $('#ioPlay', md).addEventListener('click', play);
+        const key = e => {
+          const tag = (e.target.tagName || '').toLowerCase();
+          if (tag === 'input') { if (e.key === 'Enter') e.target.blur(); return; }
+          const k = e.key.toLowerCase();
+          if (k === 'i') setIn(ph);
+          else if (k === 'o') setOut(ph);
+          else if (k === ' ') { e.preventDefault(); play(); }
+          else if (k === 'arrowleft' || k === 'arrowright') { e.preventDefault(); if (v && !v.paused) v.pause(); seek(snap(ph + (k === 'arrowleft' ? -1 : 1) * fd * (e.shiftKey ? 10 : 1))); }
+          else return;
+          e.stopPropagation();
+        };
+        document.addEventListener('keydown', key, true);
+        md._cleanup = () => { document.removeEventListener('keydown', key, true); cancelAnimationFrame(raf); if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* ignore */ } } };
+        if (v) v.addEventListener('loadedmetadata', () => seek(ph), { once: true });
+        paint();
+      });
+    if (!res) return;
+    if (res === 'clear' || (res.tin <= 0 && res.tout >= D - fd / 2)) { L.setInfo([a], { io: null }); toast('“' + a.name + '”: the whole clip goes to After Effects'); }
+    else { L.setInfo([a], { io: [res.tin, res.tout] }); toast('“' + a.name + '”: ' + tcOf(res.tin) + ' – ' + tcOf(res.tout) + ' (' + fmtDur(res.tout - res.tin) + ') goes to After Effects'); }
   }
 
   /* ---- Tools (tools.js): upscale, depth map, scene cut, slow motion, sound in space ---- */
@@ -1975,7 +2145,13 @@
     let pk;
     try { pk = await L.packOpen(file); } catch (e) { toast('Scene pack: ' + e.message, true); return; }
     const info = pk.info, s = L.settings;
-    const thumbs = await L.packThumbs(pk, 24).catch(() => []);
+    // every clip of the pack is listed (its picture is unpacked when it scrolls into view); a click leaves one out
+    const clips = info.clips.map((c, i) => ({ c, i })).filter(x => x.c._ok !== false);
+    const sizeOf = c => (c.files || [c.file]).reduce((t, f) => { const e = pk.by.get(f); return t + (e ? e.usize : 0); }, 0);
+    const sizes = new Map(clips.map(x => [x.i, sizeOf(x.c)]));
+    const skip = new Set();
+    const clipTip = c => [c.name, [c.type === 'sequence' ? 'sequence' : '', c.dur ? fmtDur(c.dur) : '', c.w ? c.w + '×' + c.h : '', c.rating ? '★'.repeat(c.rating) : ''].filter(Boolean).join(' · '),
+      Array.isArray(c.tags) && c.tags.length ? '#' + c.tags.join('  #') : ''].filter(Boolean).join('\n');
     const roots = L.roots.filter(r => !r.error).map(r => r.path);
     const dirs = [];
     [preferDir, s.packImportDir].concat(roots).forEach(d => { if (d && !dirs.some(x => Core.normKey(x) === Core.normKey(d))) dirs.push(d); });
@@ -1986,8 +2162,12 @@
       '<div class="pk-head"><b>' + esc(info.name || 'Scene pack') + '</b><span class="hint">' + [info.creator ? 'by ' + esc(info.creator) : '', when, plural(info.clips.length, 'clip'), bytesTxt(pk.bytes), info.smaller ? 'made smaller (H.264)' : ''].filter(Boolean).join(' · ') + '</span></div>' +
       (info.tags && info.tags.length ? '<div class="pk-tags">' + info.tags.map(t => '<span class="pk-tag">' + esc(t) + '</span>').join('') + '</div>' : '') +
       (info.description ? '<p>' + esc(info.description) + '</p>' : '') +
-      (thumbs.length ? '<div class="pk-thumbs">' + thumbs.map(t => '<span' + TIP(t.name) + '><img src="' + esc(Core.fileUrl(t.path)) + '" alt="">' + (t.label ? '<i style="background:' + esc(labelColor(t.label)) + '"></i>' : '') + '</span>').join('') +
-        (info.clips.length > thumbs.length ? '<span class="pk-more">+' + (info.clips.length - thumbs.length) + '</span>' : '') + '</div>' : '') +
+      '<div class="pk-bar"><b id="pkCount"></b><span class="sp"></span>' +
+      (clips.length > 12 ? '<input type="text" id="pkFind" placeholder="Find a clip or #tag …" spellcheck="false">' : '') +
+      '<button class="btn sm" id="pkAll"' + TIP('Take every clip') + '>All</button><button class="btn sm" id="pkNone"' + TIP('Leave every clip out – then click the ones you want') + '>None</button></div>' +
+      '<div class="pk-clips" id="pkClips">' + clips.map(x => '<div class="pk-clip" data-i="' + x.i + '"' + TIP(clipTip(x.c)) + '><span class="pk-th"><img alt="" draggable="false">' +
+        (x.c.label ? '<i style="background:' + esc(labelColor(x.c.label)) + '"></i>' : '') + (x.c.dur ? '<u>' + esc(fmtDur(x.c.dur)) + '</u>' : '') + '</span><span class="pk-nm">' + esc(x.c.name) + '</span></div>').join('') + '</div>' +
+      '<p class="hint">All clips of the pack. Click a clip to leave it out (click again: back in).' + (pk.blocked ? ' <span class="bad">' + (pk.blocked > 1 ? pk.blocked + ' entries of this pack are no clips, pictures or sounds and stay out.' : '1 entry of this pack is no clip, picture or sound and stays out.') + '</span>' : '') + '</p>' +
       '<h3>Where</h3>' +
       '<div class="fr"><label>Into</label><select id="pkDir">' + dirs.map(dopt).join('') + '<option value="pick">Choose a folder …</option></select></div>' +
       '<div class="fr"><label>New folder</label><input id="pkSub" type="text" value="' + esc(String(info.name || 'Scene pack').replace(/[\\/:*?"<>|]/g, '_').trim()) + '" placeholder="(none – straight into it)"></div>' +
@@ -1997,12 +2177,57 @@
       (nAi ? '<label class="schk"' + TIP(aiOk ? 'AI search finds these clips right away – no indexing.' : 'The pack was indexed with another AI model (' + info.ai.model + ') – AI search indexes the clips again.') + '><input type="checkbox" id="pkAi"' + (aiOk ? ' checked' : ' disabled') + '><span>AI search index <span class="hint">' + (aiOk ? '(' + nAi + ' clips)' : '– another AI model, indexed again') + '</span></span></label>' : '') +
       '<p class="hint pk-note">' + esc(info.note || Core.PACK_NOTE) + '</p>',
       [{ label: 'Cancel', value: null }, {
-        label: 'Import', pri: true, value: md => {
+        label: 'Import', pri: true, click: md => {
           const v = $('#pkDir', md).value, dir = dirs[+v];
-          return dir ? { dir, sub: $('#pkSub', md).value.replace(/[\\/:*?"<>|]/g, '_').trim(), meta: $('#pkMeta', md).checked, mine: $('#pkMine', md).checked, ai: !!($('#pkAi', md) && $('#pkAi', md).checked) } : null;
+          if (skip.size >= clips.length) { toast('No clip is picked – click the clips you want.', true); return; }
+          if (!dir) { toast('Choose where the clips should go.', true); return; }
+          closeModal({ dir, sub: $('#pkSub', md).value.replace(/[\\/:*?"<>|]/g, '_').trim(), meta: $('#pkMeta', md).checked, mine: $('#pkMine', md).checked, ai: !!($('#pkAi', md) && $('#pkAi', md).checked) });
         }
       }], md => {
-        md.querySelector('.dlg').classList.add('wide');
+        md.querySelector('.dlg').classList.add('wide', 'pk');
+        const box = $('#pkClips', md);
+        const count = () => {
+          let bytes = 0;
+          clips.forEach(x => { if (!skip.has(x.i)) bytes += sizes.get(x.i) || 0; });
+          const n = clips.length - skip.size;
+          $('#pkCount', md).textContent = (skip.size ? n + ' of ' + plural(clips.length, 'clip') : plural(clips.length, 'clip')) + ' · ' + bytesTxt(bytes);
+        };
+        box.addEventListener('click', e => {
+          const el = e.target.closest('.pk-clip');
+          if (!el) return;
+          const i = +el.dataset.i;
+          if (skip.has(i)) skip.delete(i); else skip.add(i);
+          el.classList.toggle('off', skip.has(i));
+          count();
+        });
+        const setAll = off => { $$('.pk-clip', box).forEach(el => { if (el.style.display === 'none') return; const i = +el.dataset.i; if (off) skip.add(i); else skip.delete(i); el.classList.toggle('off', off); }); count(); };
+        $('#pkAll', md).addEventListener('click', () => setAll(false));
+        $('#pkNone', md).addEventListener('click', () => setAll(true));
+        const find = $('#pkFind', md);
+        if (find) find.addEventListener('input', () => {
+          const toks = norm(find.value).split(/\s+/).filter(Boolean);
+          $$('.pk-clip', box).forEach(el => {
+            const c = info.clips[+el.dataset.i], h = norm(c.name + ' ' + (Array.isArray(c.tags) ? c.tags.map(t => '#' + t).join(' ') : ''));
+            el.style.display = toks.every(t => h.indexOf(t) >= 0) ? '' : 'none';
+          });
+        });
+        // pictures: only for the clips in view, a few at a time
+        let alive = true, running = 0;
+        const queue = [];
+        const pump = () => {
+          while (alive && running < 4 && queue.length) {
+            const el = queue.shift();
+            running++;
+            L.packThumb(pk, +el.dataset.i).then(p => { if (alive && p) { const im = el.querySelector('img'); im.src = Core.fileUrl(p); el.classList.add('has'); } }).catch(() => {}).then(() => { running--; pump(); });
+          }
+        };
+        const io = new IntersectionObserver(ents => {
+          ents.forEach(en => { if (en.isIntersecting && !en.target._q) { en.target._q = true; io.unobserve(en.target); queue.push(en.target); } });
+          pump();
+        }, { root: box, rootMargin: '200px' });
+        $$('.pk-clip', box).forEach(el => io.observe(el));
+        md._cleanup = () => { alive = false; io.disconnect(); };
+        count();
         const where = () => {
           const v = $('#pkDir', md).value, dir = dirs[+v], sub = $('#pkSub', md).value.replace(/[\\/:*?"<>|]/g, '_').trim();
           const el = $('#pkWhere', md);
@@ -2022,14 +2247,14 @@
         $('#pkSub', md).addEventListener('input', where);
         where();
       });
-    if (!res) return;
+    if (!res) { L.packPrevClear(pk); return; }
     const dest = res.sub ? Core.path.join(res.dir, res.sub) : res.dir;
     s.packImportDir = res.dir;
     L.saveSettings();
     const pm = progressModal('Importing scene pack', () => L.packStop());
     const t0 = Date.now();
     try {
-      const r = await L.packImport(pk, { dest, meta: res.meta, ai: res.ai }, ev => {
+      const r = await L.packImport(pk, { dest, meta: res.meta, ai: res.ai, skip }, ev => {
         if (ev.phase === 'unpack') {
           const el = (Date.now() - t0) / 1000, pct = ev.total ? ev.done / ev.total * 100 : 0;
           pm.set(pct, 'Unpacking ' + (ev.name || ''), bytesTxt(ev.done) + ' of ' + bytesTxt(ev.total) + (pct > 3 && el > 3 ? ' · about ' + Math.max(1, Math.round(el * (100 - pct) / pct)) + ' s left' : ''));
@@ -2039,15 +2264,22 @@
       await L.scanAll();
       const mine = res.mine ? packFromImport(info, r.files || [], dest) : null;
       if (r.root) {
-        const rel = Core.path.relative(r.root, dest).replace(/\\/g, '/');
-        if (rel === '' || L.roots.some(x => x.path === r.root)) setView({ kind: 'folder', rootPath: r.root, rel: rel === '.' ? '' : rel });
+        const rel0 = Core.path.relative(r.root, dest).replace(/\\/g, '/'), rel = rel0 === '.' ? '' : rel0;
+        if (rel === '' || L.roots.some(x => x.path === r.root)) {
+          // every clip of the pack is on screen: also those that went into subfolders of it
+          if (!subOn({ kind: 'folder', rootPath: r.root, rel })) L.settings.subView[Core.normKey(r.root) + '|' + rel] = true;
+          S.q = ''; $('#q').value = ''; $('.search').classList.remove('has');
+          if (S.type !== 'all') { S.type = 'all'; $$('#chips button[data-t]').forEach(x => x.classList.toggle('on', x.dataset.t === 'all')); }
+          setView({ kind: 'folder', rootPath: r.root, rel });
+        }
       }
-      toast(plural(r.count, 'clip') + ' imported' + (r.skipped ? ' (' + r.skipped + ' file' + (r.skipped > 1 ? 's were' : ' was') + ' there already)' : '') + (r.added ? ' – new library folder' : '') + (mine ? ' · also in Tools › Scene packs' : ''));
+      toast(plural(r.count, 'clip') + ' imported' + (skip.size ? ' (' + skip.size + ' left out)' : '') + (r.skipped ? ' (' + r.skipped + ' file' + (r.skipped > 1 ? 's were' : ' was') + ' there already)' : '') + (r.added ? ' – new library folder' : '') + (mine ? ' · also in Tools › Scene packs' : ''));
     } catch (e) {
       pm.close();
       if (e.stopped) { toast('Import stopped – what was unpacked stays in ' + dest + '.'); L.scanAll(); }
       else toast('Scene pack: ' + e.message, true);
     }
+    L.packPrevClear(pk);
   }
 
   /* ---- My scene packs (Tools › Scene packs): lists of clips, only in Library – independent of the library folders.
@@ -2457,6 +2689,55 @@
     await L.scanAll();
     render();
   }
+  /* The folder was moved or renamed (or the drive has another letter): point the library at where it is now.
+     Tags, ratings, favorites, My folders, scene packs and – with the thumbnails in the central folder – thumbnails
+     and the AI index come along. */
+  async function relocateLibrary(root) {
+    const name = Core.path.basename(String(root).replace(/[\\/]+$/, '')) || root;
+    const p = await pickFolder('Where is “' + name + '” now?');
+    if (!p) return false;
+    if (Core.normKey(p) === Core.normKey(root)) { toast('That is where the folder is already.'); return false; }
+    // the same folder? a look at what is in it
+    let hint = '';
+    try {
+      const r = L.roots.find(x => x.path === root);
+      const had = r && r.tree ? r.tree.children.map(c => c.name) : [];
+      const now = new Set((L.dirNames(p) || []).map(x => x.toLowerCase()));
+      const hit = had.filter(n => now.has(n.toLowerCase())).length;
+      if (had.length && !hit) hint = '<p class="hint bad">None of the ' + plural(had.length, 'subfolder') + ' the library knows from “' + esc(name) + '” is in there. Tags and thumbnails only fit when the folders and files inside have the names they had.</p>';
+    } catch (e) { /* can't look: ask anyway */ }
+    const ok = await openModal('“' + esc(name) + '” is here now?',
+      '<p class="hint mono">' + esc(root) + '</p><p>→</p><p class="hint mono">' + esc(p) + '</p>' + hint +
+      '<p>The library points at the new place. <b>Tags, ratings, labels, favorites, My folders and scene packs stay</b>, thumbnails and the AI index too. Nothing in the folder is changed.</p>',
+      [{ label: 'Cancel', value: false }, { label: 'Use this folder', pri: true, value: true }]);
+    if (!ok) return false;
+    try {
+      const r = await L.relocateRoot(root, p);
+      S.view = L.settings.lastView || { kind: 'all' };
+      S.fsel = new Set(); S.sel.clear(); S.ai = null;
+      render();
+      toast('“' + name + '” is now ' + p + (r.cache ? '' : ' – its thumbnails are made again'));
+      return true;
+    } catch (e) { toast('Could not change the folder: ' + e.message, true); return false; }
+  }
+  async function exportInfoAsk() {
+    const d = new Date(), stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const file = await saveFileAs('Save tags and ratings', Core.path.join(L.settings.lastFileDir || L.dir, 'Library tags ' + stamp + '.json'), [['Tags and ratings', 'json']], 'json');
+    if (!file) return;
+    try { const r = L.exportInfo(file); toast('Saved: tags, ratings, labels and favorites of ' + plural(r.clips, 'clip') + ' → ' + Core.path.basename(file)); }
+    catch (e) { toast('Saving failed: ' + e.message, true); }
+  }
+  async function importInfoAsk() {
+    const f = await openFiles('Tags and ratings from a file', { multi: false, filter: [['Tags and ratings', 'json']] });
+    if (!f[0]) return;
+    try {
+      const r = L.importInfo(f[0]);
+      render(true);
+      toast(plural(r.clips, 'clip') + ' taken over' + (r.found < r.clips ? ' (' + (r.clips - r.found) + ' of them are not in the library right now)' : '') +
+        (r.skipped.length ? ' – no library folder here for: ' + r.skipped.join(', ') : ''), !r.clips && r.skipped.length > 0);
+    } catch (e) { toast('Could not read the file: ' + e.message, true); }
+  }
+
   async function removeLibrary(root) {
     const name = Core.path.basename(String(root).replace(/[\\/]+$/, '')) || root;
     const ok = await openModal('Remove “' + esc(name) + '”?',
@@ -2680,6 +2961,15 @@
     const seqV = own.sequences === true ? 'on' : own.sequences === false ? 'off' : '';
     const inhL = pc.label ? 'inherited (' + labelName(pc.label) + ')' : 'none';
     const inhFps = seqFpsSet(pc.fps) ? 'inherited (' + seqFpsSet(pc.fps) + ')' : seqFpsSet(L.settings.seqFps) ? 'from the settings (' + seqFpsSet(L.settings.seqFps) + ')' : 'as in After Effects';
+    const ALPHA = [['straight', 'Straight (unmatted)'], ['premul', 'Premultiplied (matted with black)'], ['ignore', 'Ignore']];
+    const inhA = pc.alpha ? 'inherited (' + lbl(ALPHA, pc.alpha).split(' ')[0] + ')' : 'as After Effects reads it';
+    const inhLoop = parseInt(pc.loop, 10) > 1 ? 'inherited (' + parseInt(pc.loop, 10) + '×)' : '1×';
+    const inhOp = parseFloat(pc.opacity) >= 0 && parseFloat(pc.opacity) < 100 ? 'inherited (' + parseFloat(pc.opacity) + ' %)' : '100 %';
+    const fillV = own.fill === true ? 'on' : own.fill === false ? 'off' : '';
+    // the empty choice is what the folder does without a setting of its own – the list only offers the other one
+    const FILL_ON = ['on', 'Until the end of the comp (repeats)'], FILL_OFF = ['off', 'As long as the clip'];
+    const fillList = pc.fill === true ? [FILL_OFF] : [FILL_ON];
+    if (fillV && !fillList.some(o => o[0] === fillV)) fillList.push(fillV === 'on' ? FILL_ON : FILL_OFF);
     // EXR render layers in this folder (and its subfolders) – how many files have which
     const fAssets = L.assets.filter(a => a.root === root && (!rel || a.folder === rel || (a.folder || '').indexOf(rel + '/') === 0));
     const xc = fAssets.some(a => L.isExr(a)) ? await L.exrLayerCounts(fAssets) : null;
@@ -2694,17 +2984,27 @@
       '<div class="fr"><label>Color</label>' + labelSelect('fLbl', own.label || 0, inhL) + '</div>' +
       '<div class="fr"><label>Image sequences</label><select id="fSeq">' + opt([['on', 'always detect'], ['off', 'never (single images)']], seqV, 'automatic') + '</select></div>' +
       '<div class="fr"' + TIP('The frame rate image sequences from this folder get in After Effects (1–99). Empty: inherited, else Settings › After Effects, else After Effects\' own (Preferences › Import – 30 by default).') + '><label>Sequence fps</label><input type="number" id="fFps" min="0" max="99" step="0.001" placeholder="' + esc(inhFps) + '" value="' + (seqFpsSet(own.fps) || '') + '"></div>' +
+      '<h3>In After Effects</h3>' +
+      '<div class="fr"' + TIP('For overlays that should cover the whole comp (light leaks, grain, dust): the layer lasts from where it starts to the end of the comp – a clip that is shorter is repeated until there (Interpret Footage › Loop).') + '><label>Layer length</label><select id="fFill">' + opt(fillList, fillV, pc.fill === true ? 'Until the end of the comp (inherited)' : 'As long as the clip') + '</select></div>' +
+      '<div class="fr"' + TIP('How often the clip plays in a row (Interpret Footage › Loop). Empty: inherited, else once.') + '><label>Repeat</label><input type="number" id="fLoop" min="1" max="999" step="1" placeholder="' + esc(inhLoop) + '" value="' + (parseInt(own.loop, 10) > 1 ? parseInt(own.loop, 10) : '') + '"> ×</div>' +
+      '<div class="fr"' + TIP('Opacity the layer gets (0–100). Empty: inherited, else 100 %.') + '><label>Opacity</label><input type="number" id="fOp" min="0" max="100" step="1" placeholder="' + esc(inhOp) + '" value="' + (parseFloat(own.opacity) >= 0 && parseFloat(own.opacity) < 100 ? parseFloat(own.opacity) : '') + '"> %</div>' +
+      '<div class="fr"' + TIP('How After Effects reads the alpha channel of clips from here (Interpret Footage › Alpha) – for clips with see-through parts that come in with a dark or bright edge. Only for files that are new in the project.') + '><label>Alpha</label><select id="fAlpha">' + opt(ALPHA, own.alpha || '', inhA) + '</select></div>' +
       xRow +
       '<p class="hint">Applies to this folder and all subfolders, on double-click and after drag &amp; drop. The color is an After Effects label: layers from here get it in AE. Saved as <span class="mono">' + Core.CONFIG_FILE + '</span> in the folder.</p>';
     const res = await openModal('Folder settings · <em>' + esc(node.name) + '</em>', body,
       [{ label: 'Cancel', value: null }, {
         label: 'Save', pri: true, value: md => {
-          const s = $('#fSeq', md).value, xl = $('#fXl', md);
+          const s = $('#fSeq', md).value, xl = $('#fXl', md), fl = $('#fFill', md).value;
+          const lp = parseInt($('#fLoop', md).value, 10), op = parseFloat($('#fOp', md).value);
           return Object.assign({}, own, {
             blendMode: $('#fBlend', md).value, fit: $('#fFit', md).value,
             label: Core.labelId($('#fLbl', md).value), color: '',
             sequences: s === 'on' ? true : s === 'off' ? false : '',
             fps: seqFpsSet($('#fFps', md).value) || '',
+            fill: fl === 'on' ? true : fl === 'off' ? false : '',
+            loop: lp > 1 ? Math.min(999, lp) : '',
+            opacity: op >= 0 && op < 100 ? op : '',
+            alpha: $('#fAlpha', md).value,
             exrLayers: xl ? Core.splitNames(xl.value).join(', ') : (own.exrLayers || '')
           });
         }
@@ -2773,7 +3073,9 @@
       const n = r && !r.error ? (r.assets || []).length || r.tree.total || 0 : 0, miss = missAll ? (missAll.get(rp) || 0) : L.thumbsMissing(rp);
       return '<div class="lroot" data-i="' + i + '">' +
         '<div class="lr1"><b>' + esc(r ? r.name : rp) + '</b><span class="hint mono" title="' + esc(rp) + '">' + esc(rp) + '</span>' +
-        '<button class="btn sm" data-open="' + i + '" title="Open in Explorer">Open</button><button class="btn x" data-rm="' + i + '" title="Remove from the library (deletes its thumbnails, never your files)">×</button></div>' +
+        '<button class="btn sm" data-open="' + i + '" title="Open in Explorer">Open</button>' +
+        '<button class="btn sm' + (r && r.error ? ' pri' : '') + '" data-mv="' + i + '" title="The folder was moved or renamed, or its drive has another letter: choose where it is now. Tags, ratings, favorites and thumbnails stay.">Moved …</button>' +
+        '<button class="btn x" data-rm="' + i + '" title="Remove from the library (deletes its thumbnails, never your files)">×</button></div>' +
         '<div class="lr2">' +
         '<label class="schk"' + TIP('Off: only the files directly in this folder – its subfolders are ignored (no thumbnails, not in the list).') + '><input type="checkbox" data-scan="' + i + '"' + (o.scan ? ' checked' : '') + '><span>Include subfolders</span></label>' +
         '<span' + TIP('Fast: all CPU cores now. Background: one file at a time with low priority – you can keep working. Later: only the thumbnails you scroll to.') + '>Thumbnails <select data-thumbs="' + i + '">' + opt(THUMB_MODES, o.thumbs) + '</select></span>' +
@@ -2880,8 +3182,11 @@
             : kind === 'readonly' ? 'This copy is write-protected (ZXP Installer). The next update is installed into your user folder; from then on updates install themselves.'
             : 'Panel folder: <span class="mono">' + esc(CEP.extPath || '') + '</span>') + '</p>') +
         sgroup('AI – search, upscale, depth map, scene cut', '<div id="sAiBox"></div>') +
+        sgroup('Tags, ratings, favorites',
+          '<div class="row"><button class="btn sm" id="sInfoOut"' + TIP('Writes tags, ratings, labels, In/Out and favorites of all clips into one file – a backup, or to take them to another computer. Clips are named by their path inside the library folder, so the file fits wherever the folders lie there.') + '>Save to a file …</button>' +
+          '<button class="btn sm" id="sInfoIn"' + TIP('Reads such a file: tags are added to the ones a clip has, ratings and labels from the file replace them. A folder of the file goes to the library folder with the same path – or the same name.') + '>Read from a file …</button></div>') +
         sgroup('Maintenance',
-          '<div class="row"><button class="btn sm" id="sReload"' + TIP('Reloads the panel (like closing and opening it).') + '>Reload panel</button><button class="btn sm" id="sCfg"' + TIP('Opens the folder with settings.json and the downloaded ffmpeg.') + '>Settings folder</button></div>')],
+          '<div class="row"><button class="btn sm" id="sReload"' + TIP('Reloads the panel (like closing and opening it).') + '>Reload panel</button><button class="btn sm" id="sCfg"' + TIP('Opens the folder with the settings, the tags and the downloaded ffmpeg.') + '>Settings folder</button></div>')],
       ['about', 'About',
         sgroup(esc(Core.APP_NAME),
           '<p>Version <b>' + esc(L.version) + '</b></p>' +
@@ -2967,9 +3272,11 @@
       const refreshRoots = () => { $('#sRoots', md).innerHTML = rootsHtml(); sizes(); };
       setTimeout(sizes, 300);
       $('#sRoots', md).addEventListener('click', async e => {
-        const rm = e.target.closest('[data-rm]'), op = e.target.closest('[data-open]');
+        const rm = e.target.closest('[data-rm]'), op = e.target.closest('[data-open]'), mv = e.target.closest('[data-mv]');
         const yes = e.target.closest('[data-rmyes]'), no = e.target.closest('[data-rmno]');
         if (op) L.openFolder(s.roots[+op.dataset.open]);
+        // (another dialog opens on top: the settings close, the answer is shown in the panel)
+        if (mv) { const root = L.settings.roots[+mv.dataset.mv]; closeModal(true); relocateLibrary(root); return; }
         if (rm) {
           const i = +rm.dataset.rm;
           md.querySelector('.lroot[data-i="' + i + '"] .lr2').innerHTML = '<span class="hint bad">Remove from the library? Its thumbnails are deleted – your files stay.</span>' +
@@ -3076,11 +3383,13 @@
         try {
           const r = await L.checkUpdate();
           if (r.newer) { closeModal(true); openUpdate(r); }
-          else st.innerHTML = '<span class="hint ok">✓ Up to date (newest on GitHub: v' + esc(r.version) + ')</span>';
+          else st.innerHTML = r.pending ? '<span class="hint ok">✓ Up to date (the next version is not released yet)</span>' : '<span class="hint ok">✓ Up to date (newest release on GitHub: v' + esc(r.version) + ')</span>';
         } catch (e) { st.innerHTML = '<span class="hint bad">Couldn\'t check: ' + esc(e.message) + '</span>'; }
         status();
       });
       $('#sReload', md).addEventListener('click', reloadPanel);
+      $('#sInfoOut', md).addEventListener('click', () => { closeModal(true); exportInfoAsk(); });
+      $('#sInfoIn', md).addEventListener('click', () => { closeModal(true); importInfoAsk(); });
       $('#sCfg', md).addEventListener('click', () => L.openFolder(L.dir));
       // About: links open in the browser
       $$('[data-url]', md).forEach(a => a.addEventListener('click', e => { e.preventDefault(); openUrl(a.dataset.url); }));

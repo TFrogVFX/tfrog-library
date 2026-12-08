@@ -1,5 +1,6 @@
-# Builds a signed tfrog-library.zxp for every new version (when version.json changes on main)
-# and publishes it as a GitHub release, so it can be dropped into the aescripts ZXP/UXP Installer.
+# Checks the panel (syntax of every script, the tests in tools/tests), then builds a signed tfrog-library.zxp for
+# every new version (when version.json changes on main) and publishes it as a GitHub release "v<version>".
+# Installed panels update from that release - a version whose checks fail is not released and reaches nobody.
 # Download link that always points to the newest one:
 #   https://github.com/TFrogVFX/tfrog-library/releases/latest/download/tfrog-library.zxp
 name: Build ZXP
@@ -14,7 +15,37 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Syntax checks and tests
+        run: python tools/release.py --check
+      - name: version.json matches the files
+        run: |
+          python - <<'EOF'
+          import hashlib, json, os, sys
+          info = json.load(open('version.json', encoding='utf-8'))
+          bad = []
+          for f in info['files']:
+              p = os.path.join('tfrog.library', *f['path'].split('/'))
+              if not os.path.isfile(p):
+                  bad.append(f['path'] + ' (missing)')
+              elif hashlib.sha256(open(p, 'rb').read()).hexdigest() != f['sha256']:
+                  bad.append(f['path'] + ' (changed after release.py ran)')
+          if bad:
+              sys.exit('version.json does not match the panel files - run tools/release.py again:\n  ' + '\n  '.join(bad))
+          print(info['version'], '-', len(info['files']), 'files match')
+          EOF
+
   zxp:
+    needs: check
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

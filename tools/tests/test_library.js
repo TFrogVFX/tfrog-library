@@ -1,0 +1,690 @@
+// Checks for core.js: sequences with gaps, partial scans (watcher), moved files, the saved lists and tags,
+// a library folder that gets another path, export/import of tags, scene pack limits, the thumbnail queue,
+// the update check.
+// usage: node tools/tests/test_library.js   (from the repo folder; another core.js can be given as argument)
+const path = require('path'), fs = require('fs'), os = require('os'), assert = require('assert'), zlib = require('zlib'), http = require('http');
+const Core = require(path.resolve(process.argv[2] || path.join(__dirname, '..', '..', 'tfrog.library', 'js', 'core.js')));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const touch = (p, txt) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, txt === undefined ? '' : txt); };
+let failed = 0;
+const check = (name, fn) => Promise.resolve().then(fn).then(() => console.log('ok   ' + name), e => { failed++; console.log('FAIL ' + name + ': ' + (e && (e.stack || e.message))); });
+const pad = (i, n) => String(i).padStart(n || 4, '0');
+
+// what the panel reads of a clip / a folder – without object identity
+const plainAsset = a => { const o = {}; Object.keys(a).sort().forEach(k => { if (k !== 'cfg' && k !== '_h' && k !== 'diskCfg') o[k] = a[k]; }); o.cfg = JSON.parse(JSON.stringify(a.diskCfg || a.cfg || {})); return JSON.parse(JSON.stringify(o)); };
+const plainTree = n => JSON.parse(JSON.stringify({ name: n.name, rel: n.rel, path: n.path, cfg: n.cfg, own: n.own || null, total: n.total, error: n.error, assets: n.assets.map(a => a.key), children: n.children.map(plainTree) }));
+
+// a ZIP with deflated entries; lie: { name: bytes the directory claims the file unpacks to }
+function makeZip(file, entries, lie) {
+  const parts = [], cd = [];
+  let off = 0;
+  for (const [name, data] of entries) {
+    const nb = Buffer.from(name, 'utf8'), raw = Buffer.from(data), z = zlib.deflateRawSync(raw);
+    const usize = lie && lie[name] !== undefined ? lie[name] : raw.length;
+    let c = ~0;
+    for (let i = 0; i < raw.length; i++) { c ^= raw[i]; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); }
+    const crc = (~c) >>> 0;
+    const h = Buffer.alloc(30);
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(0x0800, 6); h.writeUInt16LE(8, 8);
+    h.writeUInt32LE(crc, 14); h.writeUInt32LE(z.length, 18); h.writeUInt32LE(usize, 22); h.writeUInt16LE(nb.length, 26);
+    parts.push(h, nb, z);
+    const d = Buffer.alloc(46);
+    d.writeUInt32LE(0x02014b50, 0); d.writeUInt16LE(20, 4); d.writeUInt16LE(20, 6); d.writeUInt16LE(0x0800, 8); d.writeUInt16LE(8, 10);
+    d.writeUInt32LE(crc, 16); d.writeUInt32LE(z.length, 20); d.writeUInt32LE(usize, 24); d.writeUInt16LE(nb.length, 28); d.writeUInt32LE(off, 42);
+    cd.push(d, nb);
+    off += 30 + nb.length + z.length;
+  }
+  const cdb = Buffer.concat(cd), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(cdb.length, 12); end.writeUInt32LE(off, 16);
+  fs.writeFileSync(file, Buffer.concat(parts.concat([cdb, end])));
+}
+
+(async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'libtest2-'));
+  let n = 0;
+  const mk = async (lib, o) => {
+    const cfgDir = (o && o.cfgDir) || path.join(base, 'cfg' + (n++));
+    const L = new Core.Library({ settingsDir: cfgDir });
+    await L.init();
+    if (lib) L.settings.roots = Array.isArray(lib) ? lib : [lib];
+    L.settings.cacheMode = 'central';
+    L.settings.cachePath = (o && o.thumbs) || path.join(base, 'thumbs');
+    L.settings.watch = false;
+    if (!(o && o.ff)) { L.ff = null; }                         // no ffmpeg runs unless a check asks for them
+    return L;
+  };
+  const stop = L => { L.watchers.forEach(w => w.close()); clearTimeout(L._wT); clearTimeout(L._rT); clearTimeout(L._sT); clearTimeout(L._mT); if (L._snapT) L._snapT.forEach(t => clearTimeout(t)); L.caches.forEach(c => clearTimeout(c._t)); };
+
+  await check('"always detect": numbered files with gaps are one sequence, automatic keeps them apart', async () => {
+    const lib = path.join(base, 'seq');
+    for (let i = 1; i <= 199; i += 2) touch(path.join(lib, 'twos', 'shot_' + pad(i) + '.png'), 'p');
+    touch(path.join(lib, 'twos', '_library.json'), JSON.stringify({ sequences: true }));
+    for (let i = 1; i <= 199; i += 2) touch(path.join(lib, 'auto', 'shot_' + pad(i) + '.png'), 'p');
+    for (let i = 1; i <= 30; i++) touch(path.join(lib, 'dense', 'a_' + pad(i) + '.png'), 'p');
+    const r = await Core.scanRoot(lib, {});
+    const by = k => r.assets.filter(a => a.relp.indexOf(k + '/') === 0 || a.dir.endsWith(k));
+    const tw = by('twos');
+    assert.strictEqual(tw.length, 1, 'forced: one sequence');
+    assert.strictEqual(tw[0].type, 'sequence');
+    assert.strictEqual(tw[0].seq.count, 100);
+    assert.strictEqual(tw[0].seq.gaps, true);
+    assert.strictEqual(by('auto').length, 100, 'automatic: single pictures');
+    const de = by('dense');
+    assert.strictEqual(de.length, 1);
+    assert.strictEqual(de[0].seq.gaps, undefined, 'no gaps: no flag');
+    // ffmpeg gets the frames with gaps as a list (the name pattern would stop at the first missing number)
+    const made = [];
+    const inp = await Core.seqInput(tw[0], 24, [], made);
+    assert.deepStrictEqual(inp.slice(0, 4), ['-f', 'concat', '-safe', '0']);
+    const txt = fs.readFileSync(made[0], 'utf8');
+    assert.strictEqual((txt.match(/^file /gm) || []).length, 100);
+    assert.ok(txt.indexOf("shot_0003.png'") > txt.indexOf("shot_0001.png'"));
+    fs.unlinkSync(made[0]);
+    const inp2 = await Core.seqInput(de[0], 24, [], []);
+    assert.deepStrictEqual(inp2.slice(0, 2), ['-f', 'image2']);
+  });
+
+  await check('GIF is a clip', async () => {
+    const lib = path.join(base, 'gif');
+    touch(path.join(lib, 'loop.gif'), 'g'); touch(path.join(lib, 'comp.aep'), 'a'); touch(path.join(lib, 'comp.preview.gif'), 'g');
+    const r = await Core.scanRoot(lib, {});
+    assert.deepStrictEqual(r.assets.map(a => a.file + ':' + a.type).sort(), ['comp.aep:project', 'loop.gif:video']);
+    assert.ok(r.assets.find(a => a.file === 'comp.aep').side.thumb.endsWith('comp.preview.gif'), 'a preview GIF next to a project stays its preview');
+  });
+
+  /* ---------- partial scans ---------- */
+  const lib = path.join(base, 'My Library');
+  const build = () => {
+    for (let s = 1; s <= 3; s++) for (let e = 1; e <= 4; e++) for (let i = 0; i < 6; i++) touch(path.join(lib, 'show' + s, 'ep' + pad(e, 2), 'clip_' + pad(i) + '.mp4'), 'v' + s + e + i);
+    touch(path.join(lib, 'show1', '_library.json'), JSON.stringify({ blendMode: 'screen' }));
+    for (let i = 1; i <= 5; i++) touch(path.join(lib, 'renders', 'shotA', 'shotA_' + pad(i) + '.exr'), 'x');
+    for (let i = 1; i <= 5; i++) touch(path.join(lib, 'renders', 'shotB', 'shotB_' + pad(i) + '.exr'), 'y');
+    touch(path.join(lib, 'sfx', 'whoosh.wav'), 'w');
+    touch(path.join(lib, 'top.png'), 'p');
+  };
+  build();
+  const same = async (res, label) => {
+    const full = await Core.scanRoot(lib, {});
+    assert.deepStrictEqual(res.assets.map(plainAsset), full.assets.map(plainAsset), label + ': clips differ from a full scan');
+    assert.deepStrictEqual(plainTree(res.tree), plainTree(full.tree), label + ': folders differ from a full scan');
+    assert.deepStrictEqual(res.partial.slice().sort(), full.partial.slice().sort(), label + ': unread folders differ');
+    return full;
+  };
+
+  await check('partial scan: only the changed folder is read, the result is that of a full scan', async () => {
+    let cur = await Core.scanRoot(lib, {});
+    const totalDirs = cur.read;
+    assert.ok(totalDirs >= 19, 'full scan reads every folder (' + totalDirs + ')');
+    // a new clip
+    touch(path.join(lib, 'show2', 'ep03', 'new.mp4'), 'n');
+    let r = await Core.scanRoot(lib, { reuse: { tree: cur.tree, dirs: ['show2/ep03/new.mp4', 'show2/ep03'] } });
+    assert.ok(r.read <= 2, 'read ' + r.read + ' folders for one new file');
+    await same(r, 'new clip');
+    // untouched folders keep their clips (the same objects), so the panel sees that nothing changed there
+    const idOf = (res, file, dir) => res.assets.find(a => a.file === file && a.relp.indexOf(dir) === 0);
+    assert.strictEqual(idOf(r, 'clip_0000.mp4', 'show1/ep01'), idOf(cur, 'clip_0000.mp4', 'show1/ep01'));
+    // also in the folder that was read again: the clips that are the same stay the same objects
+    assert.strictEqual(idOf(r, 'clip_0002.mp4', 'show2/ep03'), idOf(cur, 'clip_0002.mp4', 'show2/ep03'));
+    cur = r;
+    // a clip deleted, one changed
+    fs.unlinkSync(path.join(lib, 'show3', 'ep01', 'clip_0001.mp4'));
+    await sleep(15);
+    touch(path.join(lib, 'show3', 'ep02', 'clip_0001.mp4'), 'changed and longer');
+    r = await Core.scanRoot(lib, { reuse: { tree: cur.tree, dirs: ['show3/ep01/clip_0001.mp4', 'show3/ep01', 'show3/ep02/clip_0001.mp4', 'show3/ep02'] } });
+    assert.ok(r.read <= 3, 'read ' + r.read);
+    await same(r, 'deleted + changed');
+    cur = r;
+    // a new folder with subfolders, a folder deleted
+    touch(path.join(lib, 'show4', 'ep01', 'a.mp4'), 'a'); touch(path.join(lib, 'show4', 'ep01', 'extras', 'b.mp4'), 'b');
+    fs.rmSync(path.join(lib, 'sfx'), { recursive: true });
+    r = await Core.scanRoot(lib, { reuse: { tree: cur.tree, dirs: ['show4', '', 'show4/ep01', 'show4/ep01/a.mp4', 'sfx'] } });
+    await same(r, 'new and deleted folder');
+    assert.ok(r.read <= 5, 'read ' + r.read);
+    cur = r;
+    // a sequence folder gets a second kind of file: it is a folder now – and back
+    touch(path.join(lib, 'renders', 'shotA', 'notes.png'), 'n');
+    r = await Core.scanRoot(lib, { reuse: { tree: cur.tree, dirs: ['renders/shotA/notes.png', 'renders/shotA'] } });
+    await same(r, 'sequence folder becomes a folder');
+    cur = r;
+    fs.unlinkSync(path.join(lib, 'renders', 'shotA', 'notes.png'));
+    r = await Core.scanRoot(lib, { reuse: { tree: cur.tree, dirs: ['renders/shotA/notes.png', 'renders/shotA'] } });
+    await same(r, 'folder becomes a sequence folder again');
+    assert.strictEqual(idOf(r, 'shotB_0001.exr', 'renders/shotB'), idOf(cur, 'shotB_0001.exr', 'renders/shotB'), 'the other sequence folder was left alone');
+    cur = r;
+    // folder settings changed: everything below inherits them
+    touch(path.join(lib, 'show1', '_library.json'), JSON.stringify({ blendMode: 'add', fit: 'cover' }));
+    r = await Core.scanRoot(lib, { reuse: { tree: cur.tree, dirs: ['show1/_library.json', 'show1'] } });
+    await same(r, 'folder settings');
+    assert.strictEqual(idOf(r, 'clip_0000.mp4', 'show1/ep02').cfg.blendMode, 'add');
+    assert.strictEqual(idOf(r, 'clip_0000.mp4', 'show2/ep02'), idOf(cur, 'clip_0000.mp4', 'show2/ep02'));
+    cur = r;
+    // an event without any change
+    r = await Core.scanRoot(lib, { reuse: { tree: cur.tree, dirs: ['show2/ep01/x.tmp', 'show2/ep01'] } });
+    await same(r, 'nothing changed');
+    for (let i = 0; i < r.assets.length; i++) assert.strictEqual(r.assets[i], cur.assets[i], 'clip ' + i + ' is another object');
+  });
+
+  await check('the watcher: one new file reads one folder, an event without a change leaves the library as it is', async () => {
+    const L = await mk(lib);
+    L.settings.watch = true;
+    await L.scanAll();
+    const rootBefore = L.roots[0], clip = L.assets.find(a => a.relp === 'show1/ep01/clip_0000.mp4');
+    let scans = 0;
+    L.on('scan', () => scans++);
+    touch(path.join(lib, 'show1', 'ep01', 'fresh.mp4'), 'f');
+    await sleep(2600);
+    assert.ok(scans >= 1, 'no scan after a new file');
+    assert.ok(L.assets.some(a => a.file === 'fresh.mp4'));
+    assert.strictEqual(L.lastScan.partial, true);
+    assert.strictEqual(L.lastScan.changed, true);
+    assert.notStrictEqual(L.roots[0], rootBefore);
+    assert.strictEqual(L.assets.find(a => a.relp === 'show1/ep01/clip_0000.mp4'), clip, 'the other clips are the same objects');
+    // a temp file that comes and goes: a scan runs, but nothing is replaced
+    const rootNow = L.roots[0];
+    scans = 0;
+    touch(path.join(lib, 'show1', 'ep01', 'x.txt'), 't');
+    await sleep(2600);
+    assert.ok(scans >= 1);
+    assert.strictEqual(L.lastScan.changed, false);
+    assert.strictEqual(L.roots[0], rootNow);
+    fs.unlinkSync(path.join(lib, 'show1', 'ep01', 'x.txt'));
+    fs.unlinkSync(path.join(lib, 'show1', 'ep01', 'fresh.mp4'));
+    await sleep(2600);
+    stop(L);
+  });
+
+  /* ---------- moved files, saved lists ---------- */
+  await check('a folder renamed in Explorer: thumbnails, tags, favorites, My folders and scene packs go along', async () => {
+    const L = await mk(lib);
+    await L.scanAll();
+    const c = L.cacheFor(lib);
+    const clips = L.assets.filter(a => a.relp.indexOf('show3/ep04/') === 0);
+    assert.strictEqual(clips.length, 6);
+    clips.forEach(a => { touch(path.join(c.dir, 'thumbs', a.ck + '.jpg'), 'T' + a.file); touch(path.join(c.dir, 'strips', a.ck + '.jpg'), 'S'); c.patch(a, { meta: { w: 1920, h: 1080, dur: 3 }, thumb: 'thumbs/' + a.ck + '.jpg', tsz: 320, strip: 'strips/' + a.ck + '.jpg', sn: 10, tv: 1 }); });
+    const a0 = clips[0], a1 = clips[1];
+    L.setInfo([a0], { rating: 4, addTags: ['fight', 'night'] });
+    L.setInfo([a1], { label: 5, io: [1.5, 3.25] });
+    L.toggleFav([a0]);
+    L.addRecent([a1]);
+    L.settings.collections.push({ id: 'c1', name: 'Best', keys: [a0.key, a1.key] });
+    L.settings.packs.push({ id: 'p1', name: 'Pack', keys: [a1.key] });
+    const other = L.assets.find(a => a.relp === 'show2/ep01/clip_0000.mp4');
+    L.place([a0], lib, 'show2');
+    // rename the folder, and one file in another one
+    fs.renameSync(path.join(lib, 'show3', 'ep04'), path.join(lib, 'show3', 'finale'));
+    L.setInfo([other], { addTags: ['renamed'] });
+    fs.renameSync(other.path, path.join(lib, 'show2', 'ep01', 'opening.mp4'));
+    await L.scanAll();
+    assert.strictEqual(L.lastScan.moved, 7);
+    const b0 = L.assets.find(a => a.relp === 'show3/finale/' + a0.file), b1 = L.assets.find(a => a.relp === 'show3/finale/' + a1.file);
+    assert.ok(b0 && b1);
+    const e = c.get(b0);
+    assert.ok(e && e.thumb === 'thumbs/' + b0.ck + '.jpg' && e.strip === 'strips/' + b0.ck + '.jpg', 'the thumbnail entry did not move');
+    assert.strictEqual(fs.readFileSync(c.abs(e.thumb), 'utf8'), 'T' + a0.file);
+    assert.ok(!fs.existsSync(path.join(c.dir, 'thumbs', a0.ck + '.jpg')), 'the old thumbnail is still there');
+    assert.strictEqual(L._needs(b0).thumb, false, 'it would be made again');
+    assert.deepStrictEqual(L.info(b0), { tags: ['fight', 'night'], rating: 4, label: 0, io: null });
+    assert.deepStrictEqual(L.info(b1).io, [1.5, 3.25]);
+    assert.strictEqual(L.info(b1).label, 5);
+    assert.ok(L.isFav(b0) && !L.settings.favorites.includes(a0.key));
+    assert.deepStrictEqual(L.settings.recent, [b1.key]);
+    assert.deepStrictEqual(L.settings.collections[0].keys, [b0.key, b1.key]);
+    assert.deepStrictEqual(L.settings.packs[0].keys, [b1.key]);
+    assert.deepStrictEqual(L.settings.placed[b0.key], { root: lib, rel: 'show2' });
+    assert.strictEqual(b0.vrel, 'show2', 'it is still shown in the folder it was put into');
+    assert.deepStrictEqual(L.info(L.assets.find(a => a.file === 'opening.mp4')).tags, ['renamed'], 'a renamed file lost its tags');
+    await c.settle();
+
+    // saved: small settings, the lists and tags with paths inside the library folder
+    L.flushAll();
+    const sj = JSON.parse(fs.readFileSync(path.join(L.dir, 'library-settings.json'), 'utf8'));
+    ['favorites', 'recent', 'placed', 'collections', 'packs'].forEach(k => assert.strictEqual(sj[k], undefined, k + ' is still in the settings file'));
+    const lj = JSON.parse(fs.readFileSync(path.join(L.dir, 'library-lists.json'), 'utf8'));
+    assert.deepStrictEqual(lj.roots, [lib]);
+    assert.deepStrictEqual(lj.favorites, ['0|show3/finale/' + a0.file.toLowerCase()].map(x => Core.IS_WIN ? x : '0|show3/finale/' + a0.file));
+    const tj = JSON.parse(fs.readFileSync(path.join(L.dir, 'library-tags.json'), 'utf8'));
+    assert.deepStrictEqual(Object.keys(tj.items).sort(), ['0|show2/ep01/opening.mp4', '0|show3/finale/' + a0.file, '0|show3/finale/' + a1.file].sort());
+    // a second look at the lists doesn't write them again
+    const mt = fs.statSync(path.join(L.dir, 'library-lists.json')).mtimeMs;
+    await sleep(30);
+    L.settings.gridCols = 6;
+    L.flushSettings();
+    assert.strictEqual(fs.statSync(path.join(L.dir, 'library-lists.json')).mtimeMs, mt, 'the lists were written for a setting');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(L.dir, 'library-settings.json'), 'utf8')).gridCols, 6);
+
+    // a new panel reads them back
+    const M = await mk(null, { cfgDir: L.dir });
+    assert.deepStrictEqual(M.settings.roots, [lib]);
+    await M.scanAll();
+    const m0 = M.get(b0.key);
+    assert.deepStrictEqual(M.info(m0), { tags: ['fight', 'night'], rating: 4, label: 0, io: null });
+    assert.ok(M.isFav(m0));
+    assert.deepStrictEqual(M.settings.collections[0].keys, [b0.key, b1.key]);
+    assert.deepStrictEqual(M.settings.placed[b0.key], { root: lib, rel: 'show2' });
+    stop(L); stop(M);
+    // back, for the checks that follow
+    fs.renameSync(path.join(lib, 'show3', 'finale'), path.join(lib, 'show3', 'ep04'));
+    fs.renameSync(path.join(lib, 'show2', 'ep01', 'opening.mp4'), other.path);
+  });
+
+  await check('the files of 1.17 are read once and stay as they are', async () => {
+    const cfgDir = path.join(base, 'old-cfg');
+    const k = rel => Core.normKey(path.join(lib, rel));
+    const oldSettings = { roots: [lib], gridCols: 5, favorites: [k('show1/ep01/clip_0000.mp4')], recent: [], collections: [{ id: 'c9', name: 'Old', keys: [k('show1/ep01/clip_0001.mp4')] }], packs: [], placed: { [k('top.png')]: { root: lib, rel: 'show1' } }, filters: [{ id: 'f1' }] };
+    const oldMeta = { v: 1, items: { [k('show1/ep01/clip_0000.mp4')]: { t: ['old'], r: 5 }, 'x:/elsewhere/file.mp4': { r: 2 } } };
+    touch(path.join(cfgDir, 'settings.json'), JSON.stringify(oldSettings, null, 2));
+    touch(path.join(cfgDir, 'library-meta.json'), JSON.stringify(oldMeta, null, 2));
+    const before = [fs.readFileSync(path.join(cfgDir, 'settings.json'), 'utf8'), fs.readFileSync(path.join(cfgDir, 'library-meta.json'), 'utf8')];
+    const L = await mk(null, { cfgDir });
+    assert.strictEqual(L.settings.gridCols, 5);
+    await L.scanAll();
+    const a = L.get(k('show1/ep01/clip_0000.mp4'));
+    assert.deepStrictEqual(L.info(a).tags, ['old']);
+    assert.ok(L.isFav(a));
+    assert.strictEqual(L.get(k('top.png')).vrel, 'show1');
+    L.setInfo([a], { rating: 3 });
+    L.flushAll();
+    assert.strictEqual(fs.readFileSync(path.join(cfgDir, 'settings.json'), 'utf8'), before[0], 'settings.json of the old version was changed');
+    assert.strictEqual(fs.readFileSync(path.join(cfgDir, 'library-meta.json'), 'utf8'), before[1], 'library-meta.json of the old version was changed');
+    const M = await mk(null, { cfgDir });
+    await M.scanAll();
+    assert.strictEqual(M.info(M.get(a.key)).rating, 3, 'the new files were not read');
+    assert.deepStrictEqual(M.settings.collections.map(c => c.id), ['c9']);
+    assert.deepStrictEqual(M.settings.filters, [{ id: 'f1' }]);
+    assert.strictEqual(M._metaStore().items['x:/elsewhere/file.mp4'].r, 2, 'a file outside the library folders lost its rating');
+    stop(L); stop(M);
+  });
+
+  await check('a library folder with a new path takes everything along', async () => {
+    const src = path.join(base, 'Moving', 'Footage'), dst = path.join(base, 'Moved here', 'Footage 2');
+    for (let i = 0; i < 4; i++) touch(path.join(src, 'a', 'b', 'clip' + i + '.mp4'), 'c' + i);
+    touch(path.join(src, 'solo.wav'), 's');
+    const thumbs = path.join(base, 'thumbs-move');
+    const L = await mk([src, lib], { thumbs });
+    await L.scanAll();
+    const a = L.assets.find(x => x.file === 'clip2.mp4'), solo = L.assets.find(x => x.file === 'solo.wav'), keep = L.assets.find(x => x.relp === 'show1/ep01/clip_0000.mp4');
+    const c = L.cacheFor(src);
+    touch(path.join(c.dir, 'thumbs', a.ck + '.jpg'), 'TH');
+    c.patch(a, { meta: { w: 10, h: 10, dur: 1 }, thumb: 'thumbs/' + a.ck + '.jpg', tsz: 320, tv: 1 });
+    touch(path.join(c.dir, 'ai', 'index.json'), JSON.stringify({ v: 1, model: 'm', dim: 2, rows: [[a.ck, a.sig, 0, 1]] }));
+    const oldCache = c.dir;
+    L.setInfo([a], { addTags: ['keep me'], rating: 2 });
+    L.setInfo([keep], { addTags: ['other folder'] });
+    L.toggleFav([a, solo]);
+    L.place([solo], src, 'a/b');
+    L.settings.collections.push({ id: 'c1', name: 'X', keys: [a.key, keep.key], folders: [src + '\n' + 'a'] });
+    L.settings.packs.push({ id: 'p1', name: 'P', keys: [a.key], base: path.join(src, 'a') });
+    L.settings.rootOpts[Core.normKey(src)] = { scan: true, thumbs: 'slow' };
+    L.settings.subView[Core.normKey(src) + '|a'] = true;
+    L.settings.expanded[src + '|a/b'] = true;
+    L.settings.aiScope = [Core.normKey(src) + '|a', '=' + Core.normKey(src) + '|a/b', Core.normKey(lib) + '|show1'];
+    L.settings.lastView = { kind: 'folder', rootPath: src, rel: 'a/b' };
+    L.flushAll();
+    await assert.rejects(L.relocateRoot(src, path.join(base, 'nowhere')), /not found/i);
+    await assert.rejects(L.relocateRoot(src, lib), /already/i);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.renameSync(src, dst);
+    const r = await L.relocateRoot(src, dst);
+    assert.strictEqual(r.cache, true);
+    assert.deepStrictEqual(L.settings.roots, [dst, lib]);
+    const b = L.assets.find(x => x.file === 'clip2.mp4'), solo2 = L.assets.find(x => x.file === 'solo.wav');
+    assert.strictEqual(b.root, dst);
+    assert.deepStrictEqual(L.info(b), { tags: ['keep me'], rating: 2, label: 0, io: null });
+    assert.deepStrictEqual(L.info(L.get(keep.key)).tags, ['other folder']);
+    assert.ok(L.isFav(b) && L.isFav(solo2));
+    assert.strictEqual(L.settings.favorites.length, 2);
+    assert.deepStrictEqual(L.settings.placed[solo2.key], { root: dst, rel: 'a/b' });
+    assert.strictEqual(solo2.vrel, 'a/b');
+    assert.deepStrictEqual(L.settings.collections[0], { id: 'c1', name: 'X', keys: [b.key, keep.key], folders: [dst + '\n' + 'a'] });
+    assert.strictEqual(L.settings.packs[0].base, path.join(dst, 'a'));
+    assert.deepStrictEqual(L.settings.rootOpts[Core.normKey(dst)], { scan: true, thumbs: 'slow' });
+    assert.strictEqual(L.settings.rootOpts[Core.normKey(src)], undefined);
+    assert.strictEqual(L.settings.subView[Core.normKey(dst) + '|a'], true);
+    assert.strictEqual(L.settings.expanded[dst + '|a/b'], true);
+    assert.deepStrictEqual(L.settings.aiScope, [Core.normKey(dst) + '|a', '=' + Core.normKey(dst) + '|a/b', Core.normKey(lib) + '|show1']);
+    assert.deepStrictEqual(L.settings.lastView, { kind: 'folder', rootPath: dst, rel: 'a/b' });
+    // thumbnails and the AI index lie under the folder's new name
+    const c2 = L.cacheFor(dst);
+    assert.notStrictEqual(c2.dir, oldCache);
+    assert.ok(!fs.existsSync(oldCache), 'the old thumbnail folder is still there');
+    assert.strictEqual(c2.get(b).thumb, 'thumbs/' + b.ck + '.jpg');
+    assert.strictEqual(fs.readFileSync(c2.abs(c2.get(b).thumb), 'utf8'), 'TH');
+    assert.ok(fs.existsSync(path.join(c2.dir, 'ai', 'index.json')));
+    // and it is saved that way
+    const M = await mk(null, { cfgDir: L.dir, thumbs });
+    await M.scanAll();
+    assert.deepStrictEqual(M.info(M.get(b.key)).tags, ['keep me']);
+    assert.ok(M.isFav(M.get(solo2.key)));
+    stop(L); stop(M);
+  });
+
+  await check('tags and ratings as a file: out of one library, into another (other path, same folder name)', async () => {
+    const one = path.join(base, 'pc1', 'Clips'), two = path.join(base, 'pc2', 'Clips');
+    for (const d of [one, two]) { touch(path.join(d, 'ep', 'a.mp4'), 'a'); touch(path.join(d, 'ep', 'b.mp4'), 'b'); touch(path.join(d, 'c.mp4'), 'c'); }
+    const A = await mk(one), B = await mk([two, lib]);
+    await A.scanAll(); await B.scanAll();
+    const g = (L, f) => L.assets.find(x => x.file === f && x.root !== lib);
+    A.setInfo([g(A, 'a.mp4')], { rating: 5, addTags: ['one', 'two'], label: 3 });
+    A.setInfo([g(A, 'b.mp4')], { io: [2, 4] });
+    A.toggleFav([g(A, 'c.mp4')]);
+    B.setInfo([g(B, 'a.mp4')], { addTags: ['mine'], rating: 1 });
+    const file = path.join(base, 'tags.json');
+    assert.deepStrictEqual(A.exportInfo(file), { clips: 3, folders: 1 });
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepStrictEqual(Object.keys(j.folders[0].clips).sort(), ['c.mp4', 'ep/a.mp4', 'ep/b.mp4']);
+    // a clip named with a path that leads out of the folder is not taken
+    j.folders[0].clips['../../evil.mp4'] = { rating: 5 };
+    j.folders.push({ name: 'Unknown folder', path: 'Q:/nope', clips: { 'x.mp4': { rating: 1 } } });
+    fs.writeFileSync(file, JSON.stringify(j));
+    const r = B.importInfo(file);
+    assert.deepStrictEqual(r, { clips: 3, found: 3, folders: 1, skipped: ['Unknown folder'] });
+    assert.deepStrictEqual(B.info(g(B, 'a.mp4')), { tags: ['mine', 'one', 'two'], rating: 5, label: 3, io: null });
+    assert.deepStrictEqual(B.info(g(B, 'b.mp4')).io, [2, 4]);
+    assert.ok(B.isFav(g(B, 'c.mp4')));
+    assert.strictEqual(Object.keys(B._metaStore().items).some(k => k.indexOf('evil') >= 0), false);
+    assert.throws(() => B.importInfo(path.join(lib, 'top.png')), /Not a file with tags/);
+    stop(A); stop(B);
+  });
+
+  /* ---------- scene packs ---------- */
+  await check('scene pack: every clip has its picture, clips can stay in the pack, only clips come out', async () => {
+    const src = path.join(base, 'packsrc');
+    for (let i = 0; i < 5; i++) touch(path.join(src, 'scene' + i + '.mp4'), 'clip number ' + i);
+    const L = await mk(src);
+    await L.scanAll();
+    const c = L.cacheFor(src);
+    L.assets.forEach(a => { touch(path.join(c.dir, 'thumbs', a.ck + '.jpg'), 'thumb of ' + a.file); c.patch(a, { meta: { w: 4, h: 4, dur: 2, codec: 'h264', tracks: [] }, thumb: 'thumbs/' + a.ck + '.jpg', tsz: 320, tv: 1 }); });
+    L.setInfo([L.assets[1]], { addTags: ['packed'], rating: 3 });
+    const file = path.join(base, 'My.scenepack');
+    await L.packCreate({ file, name: 'My pack', creator: 'me', tags: [], items: L.packItems(L.assets, null), folders: [] }, () => {});
+    const pk = await L.packOpen(file);
+    assert.strictEqual(pk.info.clips.length, 5);
+    assert.strictEqual(pk.blocked, 0);
+    for (let i = 0; i < 5; i++) { const p = await L.packThumb(pk, i); assert.ok(p && fs.readFileSync(p, 'utf8').indexOf('thumb of scene') === 0, 'no picture for clip ' + i); }
+    assert.strictEqual(await L.packThumb(pk, 99), null);
+    const dest = path.join(base, 'packdest');
+    const r = await L.packImport(pk, { dest, meta: true, skip: new Set([0, 3]) }, () => {});
+    assert.strictEqual(r.count, 3);
+    assert.deepStrictEqual(fs.readdirSync(dest).filter(f => /\.mp4$/.test(f)).sort(), ['scene1.mp4', 'scene2.mp4', 'scene4.mp4']);
+    await L.scanAll();
+    assert.deepStrictEqual(L.info(L.assets.find(a => a.root === dest && a.file === 'scene1.mp4')).tags, ['packed']);
+    L.packPrevClear(pk);
+    stop(L);
+
+    // a pack that names things that are no clips
+    const info = { format: 'library-scenepack', v: 1, name: 'Bad', clips: [
+      { file: 'clips/good.mp4', name: 'good', type: 'video', thumb: 'thumbs/0.jpg', meta: { w: 2, h: 2, evil: '<img onerror=x>', codec: { a: 1 } } },
+      { file: 'clips/run-me.bat', name: 'bat', type: 'video' },
+      { file: 'clips/plugin.jsx', name: 'jsx', type: 'image', thumb: '../../x.jpg' },
+      { file: 'clips/seq_0001.png', files: ['clips/seq_0001.png', 'clips/seq_0002.exe'], name: 'seq', type: 'sequence' }
+    ], folders: ['clips/_library.json', 'clips/evil.cmd'] };
+    const bad = path.join(base, 'Bad.scenepack');
+    makeZip(bad, [['scenepack.json', JSON.stringify(info)], ['clips/good.mp4', 'video'], ['clips/run-me.bat', 'echo'], ['clips/plugin.jsx', 'alert'], ['clips/seq_0001.png', 'p'], ['clips/seq_0002.exe', 'MZ'],
+      ['clips/_library.json', '{"blendMode":"add"}'], ['clips/evil.cmd', 'x'], ['thumbs/0.jpg', 'J']]);
+    const N = await mk(null);
+    const pb = await N.packOpen(bad);
+    assert.strictEqual(pb.blocked, 3);
+    const d2 = path.join(base, 'baddest');
+    const r2 = await N.packImport(pb, { dest: d2, meta: true }, () => {});
+    assert.strictEqual(r2.count, 1);
+    assert.deepStrictEqual(fs.readdirSync(d2).sort(), ['_library.json', 'good.mp4']);
+    const e = N.cacheFor(d2).items[Object.keys(N.cacheFor(d2).items)[0]];
+    assert.deepStrictEqual(e.meta, { codec: undefined, pix: undefined, w: 2, h: 2, alpha: false, tracks: [] });
+    stop(N);
+
+    // a file that unpacks to more than the pack says: not written out
+    const bomb = path.join(base, 'Bomb.scenepack');
+    const big = Buffer.alloc(3 * 1024 * 1024, 65);
+    makeZip(bomb, [['scenepack.json', JSON.stringify({ format: 'library-scenepack', v: 1, name: 'B', clips: [{ file: 'clips/big.mp4', name: 'big', type: 'video' }] })], ['clips/big.mp4', big]], { 'clips/big.mp4': 1000 });
+    const O = await mk(null);
+    const pz = await O.packOpen(bomb);
+    const d3 = path.join(base, 'bombdest');
+    await assert.rejects(O.packImport(pz, { dest: d3 }, () => {}), /Damaged file/);
+    assert.deepStrictEqual(fs.existsSync(d3) ? fs.readdirSync(d3) : [], [], 'something was left on disk');
+    // … and the info of a pack that claims to be small but is not
+    const bomb2 = path.join(base, 'Bomb2.scenepack');
+    makeZip(bomb2, [['scenepack.json', JSON.stringify({ format: 'library-scenepack', v: 1, name: 'B', pad: 'x'.repeat(400000), clips: [] })]], { 'scenepack.json': 50 });
+    await assert.rejects(O.packOpen(bomb2), /can't be read/);
+    stop(O);
+  });
+
+  /* ---------- thumbnails ---------- */
+  await check('cards on screen share ffmpeg runs when there are more of them than free runs', async () => {
+    const L = await mk(lib);
+    await L.scanAll();
+    L.ff = { path: 'none' };                       // jobs are only queued here, nothing runs
+    L._pump = () => {};
+    L.settings.concurrency = 2;
+    const vids = L.assets.filter(a => a.type === 'video').slice(0, 12);
+    L.visible(vids.slice(0, 2));
+    let job = L._next();
+    job.state = 'running'; L.running = 1;
+    assert.strictEqual(L._batchWith(job).length, 1, 'two cards, two runs: one each');
+    L.running = 0; L.jobs.clear(); L.hi = []; L.lo = [];
+    L.visible(vids);
+    job = L._next();
+    job.state = 'running'; L.running = 1;
+    const g = L._batchWith(job);
+    assert.strictEqual(g.length, 6, '12 cards, 2 runs: 6 per run (got ' + g.length + ')');
+    assert.strictEqual(g[0].a, vids[0], 'the first card is in the first run');
+    assert.ok(g.every(j => j.state === 'running'));
+    L.batch = { total: 0, done: 0, t0: 0 };
+    stop(L);
+  });
+
+  const ffmpeg = await Core.findFfmpeg('', []);
+  if (ffmpeg) {
+    await check('pictures: the panel\'s own scaler is used for PNG/JPG, the others share one ffmpeg run', async () => {
+      const cp = require('child_process');
+      const dir = path.join(base, 'pics');
+      fs.mkdirSync(dir, { recursive: true });
+      const mkImg = (name, color) => cp.execFileSync(ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=' + color + ':s=640x360', '-frames:v', '1', path.join(dir, name)]);
+      mkImg('a.tga', 'red'); mkImg('b.tif', 'green'); mkImg('c.tga', 'blue'); mkImg('d.png', 'yellow'); mkImg('e.jpg', 'white');
+      touch(path.join(dir, 'broken.tga'), 'not a picture');
+      const L = await mk(dir, { ff: true, thumbs: path.join(base, 'thumbs-pics') });
+      L.settings.concurrency = 1;
+      const asked = [];
+      L.imageThumb = async (p, size) => { asked.push(path.basename(p) + '@' + size); return { data: Buffer.from('made by the panel'), w: 640, h: 360, alpha: false, png: false }; };
+      const done = new Promise(res => L.once('idle', res));
+      await L.scanAll();
+      await done;
+      const c = L.cacheFor(dir), by = f => L.assets.find(a => a.file === f);
+      assert.deepStrictEqual(asked.sort(), ['d.png@320', 'e.jpg@320']);
+      assert.strictEqual(fs.readFileSync(c.abs(c.get(by('d.png')).thumb), 'utf8'), 'made by the panel');
+      assert.deepStrictEqual(c.get(by('e.jpg')).meta, { codec: 'mjpeg', w: 640, h: 360, alpha: false, tracks: [] });
+      for (const f of ['a.tga', 'b.tif', 'c.tga']) {
+        const e = c.get(by(f));
+        assert.ok(e && e.thumb && fs.statSync(c.abs(e.thumb)).size > 100, 'no thumbnail for ' + f);
+        assert.strictEqual(e.meta.w, 640);
+        assert.strictEqual(e.meta.dur, undefined);
+      }
+      assert.strictEqual(c.get(by('broken.tga')).thumb, null, 'a broken picture is marked, not tried forever');
+      stop(L);
+    });
+  } else console.log('skip pictures (no ffmpeg here)');
+
+  /* ---------- updates ---------- */
+  await check('updates come from the newest release, not from the main branch', async () => {
+    const hits = [];
+    let api = { tag_name: 'v2.0.0' }, apiOk = true, tags = { 'v2.0.0': '2.0.0' }, main = '2.1.0';
+    const srv = http.createServer((q, s) => {
+      hits.push(q.url.replace(/\?.*$/, ''));
+      const send = (code, body) => { s.writeHead(code, { 'Content-Type': 'application/json' }); s.end(body); };
+      const u = q.url.replace(/\?.*$/, '');
+      if (u === '/api/o/r/releases/latest') return apiOk ? send(200, JSON.stringify(api)) : send(403, '{}');
+      const m = /^\/raw\/o\/r\/([^/]+)\/version\.json$/.exec(u);
+      if (m && m[1] === 'main') return send(200, JSON.stringify({ version: main, notes: 'on main', files: [{ path: 'x', sha256: '' }] }));
+      if (m && tags[m[1]]) return send(200, JSON.stringify({ version: tags[m[1]], notes: 'released', files: [{ path: 'x', sha256: '' }] }));
+      send(404, 'not found');
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const L = await mk(null);
+    L.version = '1.0.0';
+    L.settings.updateRepo = 'o/r';
+    L._updHosts = { api: 'http://127.0.0.1:' + port + '/api/', raw: 'http://127.0.0.1:' + port + '/raw/' };
+    let r = await L.checkUpdate();
+    assert.strictEqual(r.version, '2.0.0');
+    assert.strictEqual(r.newer, true);
+    assert.strictEqual(r.base, 'http://127.0.0.1:' + port + '/raw/o/r/v2.0.0/');
+    assert.ok(hits.indexOf('/raw/o/r/main/version.json') < 0, 'main was read although the release is known');
+    // GitHub's API says no (rate limit): the version on main names the release – which is not made yet
+    apiOk = false; hits.length = 0;
+    r = await L.checkUpdate();
+    assert.strictEqual(r.newer, false);
+    assert.strictEqual(r.pending, true);
+    assert.strictEqual(L.update, null);
+    // … and now it is
+    tags['v2.1.0'] = '2.1.0';
+    r = await L.checkUpdate();
+    assert.strictEqual(r.version, '2.1.0');
+    assert.strictEqual(r.base, 'http://127.0.0.1:' + port + '/raw/o/r/v2.1.0/');
+    srv.close();
+    stop(L);
+  });
+
+  await check('boot.js: a panel that does not start can load the newest release again (checked file by file)', async () => {
+    const vm = require('vm'), crypto = require('crypto');
+    const bootSrc = fs.readFileSync(path.join(path.dirname(require.resolve(path.resolve(process.argv[2] || path.join(__dirname, '..', '..', 'tfrog.library', 'js', 'core.js')))), 'boot.js'), 'utf8');
+    const win = { addEventListener() {}, location: { pathname: '/x/index.html', reload() {} } };
+    const ctx = vm.createContext({ window: win, document: { addEventListener() {}, body: null, getElementById: () => null, createElement: () => ({ style: {}, appendChild() {} }) }, location: win.location, setTimeout, Buffer, decodeURIComponent, encodeURIComponent, console });
+    vm.runInContext(bootSrc, ctx);
+    assert.strictEqual(typeof win.TF_BOOT.install, 'function');
+    const files = { 'index.html': '<html>new</html>', 'CSXS/manifest.xml': '<x ExtensionBundleVersion="9.9.9"/>', 'js/app.js': 'console.log("new app")', 'js/with space.js': '1' };
+    const sha = t => crypto.createHash('sha256').update(t).digest('hex');
+    let lie = false, apiOk = true;
+    const srv = http.createServer((q, res) => {
+      const u = decodeURIComponent(q.url.replace(/\?.*$/, ''));
+      const send = (c, b) => { res.writeHead(c); res.end(b); };
+      if (u === '/api/o/r/releases/latest') return apiOk ? send(200, JSON.stringify({ tag_name: 'v9.9.9' })) : send(403, '{}');
+      if (u === '/raw/o/r/main/version.json') return send(200, JSON.stringify({ version: '9.9.9' }));
+      if (u === '/raw/o/r/v9.9.9/version.json') return send(200, JSON.stringify({ version: '9.9.9', files: Object.keys(files).map(f => ({ path: f, sha256: sha(files[f]) })) }));
+      const m = /^\/raw\/o\/r\/v9\.9\.9\/tfrog\.library\/(.+)$/.exec(u);
+      if (m && files[m[1]] !== undefined) return send(200, lie && m[1] === 'js/app.js' ? 'tampered' : files[m[1]]);
+      send(404, 'no');
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const hosts = { api: 'http://127.0.0.1:' + srv.address().port + '/api/', raw: 'http://127.0.0.1:' + srv.address().port + '/raw/' };
+    const dir = path.join(base, 'panel');
+    touch(path.join(dir, 'js', 'app.js'), 'broken('); touch(path.join(dir, 'js', 'keep-me.js'), 'k'); touch(path.join(dir, 'index.html'), 'old');
+    // a file that doesn't match its checksum: nothing is put in place
+    lie = true;
+    await assert.rejects(win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts }), /Checksum mismatch: js\/app\.js/);
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'js', 'app.js'), 'utf8'), 'broken(');
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), 'old');
+    lie = false;
+    const steps = [];
+    const r = await win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts, onStep: (i, n) => steps.push(i + '/' + n) });
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { version: '9.9.9', files: 4 });
+    assert.deepStrictEqual(steps, ['1/4', '2/4', '3/4', '4/4']);
+    for (const f of Object.keys(files)) assert.strictEqual(fs.readFileSync(path.join(dir, ...f.split('/')), 'utf8'), files[f]);
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'js', 'keep-me.js'), 'utf8'), 'k');
+    // GitHub's API says no: the version on main names the release
+    apiOk = false;
+    fs.writeFileSync(path.join(dir, 'index.html'), 'old again');
+    await win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts });
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), files['index.html']);
+    // a developer's checkout is never written over
+    fs.mkdirSync(path.join(dir, '.git'));
+    await assert.rejects(win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts }), /git checkout/);
+    srv.close();
+  });
+
+  await check('pre-comp sound: host.jsx lists the pieces (timing, stretch, levels, mute, solo, nesting), ffmpeg mixes them', async () => {
+    const vm = require('vm');
+    // a small After Effects: comps with layers whose sources are files or other comps
+    class CompItem { constructor(o) { Object.assign(this, o); this.layers = []; } get numLayers() { return this.layers.length; } layer(i) { return this.layers[i - 1]; } }
+    class FootageItem { constructor(o) { Object.assign(this, o); } }
+    const file = p => ({ fsName: p });
+    const lay = (src, o) => Object.assign({ source: src, name: 'L', hasAudio: true, audioEnabled: true, solo: false, guideLayer: false, timeRemapEnabled: false, startTime: 0, inPoint: 0, outPoint: src.duration, stretch: 100,
+      property(g) { const db = this._db || [0, 0], keys = this._keys; return g === 'ADBE Audio Group' ? { property: () => ({ numKeys: keys ? 1 : 0, value: db, valueAtTime: () => keys }) } : null; } }, o);
+    const host = fs.readFileSync(path.join(path.dirname(require.resolve(path.resolve(process.argv[2] || path.join(__dirname, '..', '..', 'tfrog.library', 'js', 'core.js')))), '..', 'jsx', 'host.jsx'), 'utf8');
+    const app = { project: { activeItem: null, selection: [], file: file('/proj/My edit.aep') } };
+    const ctx = vm.createContext({ app, CompItem, FootageItem, File: function (p) { this.fsName = p; }, ViewerType: {} });
+    vm.runInContext(host, ctx);
+    const dir = path.join(base, 'mix'); fs.mkdirSync(dir, { recursive: true });
+    const voice = new FootageItem({ name: 'voice.wav', duration: 4, hasAudio: true, file: file(path.join(dir, 'voice.wav')) });
+    const sfx = new FootageItem({ name: 'sfx.wav', duration: 2, hasAudio: true, file: file(path.join(dir, 'sfx.wav')) });
+    const pic = new FootageItem({ name: 'pic.png', duration: 0, hasAudio: false, file: file(path.join(dir, 'pic.png')) });
+    const inner = new CompItem({ name: 'Inner', duration: 3, id: 2 });
+    inner.layers.push(lay(sfx, { name: 'sfx', startTime: 0.5, inPoint: 0.5, outPoint: 2.5, _db: [-6, -6] }));
+    inner.layers.push(lay(voice, { name: 'muted', audioEnabled: false }));
+    const pre = new CompItem({ name: 'Dialog', duration: 8, id: 3 });
+    pre.layers.push(lay(voice, { name: 'voice', startTime: 1, inPoint: 1.5, outPoint: 4, _db: [-3, -1] }));           // 0.5..3 s of the file, at 1.5 s
+    pre.layers.push(lay(inner, { name: 'inner', startTime: 4, inPoint: 4, outPoint: 10, stretch: 200, _db: [-2, -2] })); // twice as slow, cut at 8 s
+    pre.layers.push(lay(voice, { name: 'remapped', timeRemapEnabled: true }));
+    pre.layers.push(lay(voice, { name: 'backwards', stretch: -100 }));
+    pre.layers.push(lay(pic, { name: 'picture', hasAudio: false }));
+    pre.layers.push({ name: 'camera' });
+    const main = new CompItem({ name: 'Main', duration: 20, id: 1 });
+    const preLayer = lay(pre, { name: 'Dialog', id: 77, index: 1, startTime: 2, inPoint: 2, outPoint: 10, selected: true });
+    main.layers.push(preLayer);
+    main.selectedLayers = [preLayer];
+    app.project.activeItem = main;
+    const r = JSON.parse(vm.runInContext('tfLib_soundSource()', ctx));
+    assert.ok(r.ok && r.item, JSON.stringify(r));
+    const x = r.item;
+    assert.strictEqual(x.kind, 'comp'); assert.strictEqual(x.name, 'Dialog'); assert.strictEqual(x.dur, 8);
+    assert.strictEqual(x.comp, 1); assert.strictEqual(x.lid, 77); assert.strictEqual(x.proj, '/proj/My edit.aep');
+    const near = (a, b) => Math.abs(a - b) < 1e-9;
+    assert.strictEqual(x.pieces.length, 2, JSON.stringify(x.pieces));
+    const v = x.pieces[0], f = x.pieces[1];
+    assert.ok(near(v.at, 1.5) && near(v.from, 0.5) && near(v.len, 2.5) && near(v.rate, 1), JSON.stringify(v));
+    assert.deepStrictEqual(v.db, [-3, -1]);
+    // sfx: inner 0.5..2.5 -> main comp 4 + 2 * 0.5 = 5 s, 2x slower, levels added up, the end cut by the pre-comp's 8 s
+    assert.ok(near(f.at, 5) && near(f.from, 0) && near(f.rate, 0.5), JSON.stringify(f));
+    assert.ok(near(f.len, 1.5), 'cut at the end of the pre-comp: ' + f.len);
+    assert.deepStrictEqual(f.db, [-8, -8]);
+    assert.ok(x.msgs.some(m => /remapped: time remap/.test(m)) && x.msgs.some(m => /backwards: plays backwards/.test(m)), JSON.stringify(x.msgs));
+    // solo: only the soloed layer
+    pre.layers[1].solo = true;
+    const r2 = JSON.parse(vm.runInContext('tfLib_soundSource()', ctx));
+    assert.deepStrictEqual(r2.item.pieces.map(p => p.name), ['sfx']);
+    pre.layers[1].solo = false;
+    // a layer without sound selected
+    main.selectedLayers = [lay(pic, { name: 'pic', hasAudio: false })];
+    assert.strictEqual(JSON.parse(vm.runInContext('tfLib_soundSource()', ctx)).why, 'The selected layer has no sound.');
+    // a file layer
+    main.selectedLayers = [lay(voice, { name: 'v', id: 5, index: 2 })];
+    const r3 = JSON.parse(vm.runInContext('tfLib_soundSource()', ctx));
+    assert.strictEqual(r3.item.kind, 'file'); assert.strictEqual(r3.item.path, path.join(dir, 'voice.wav')); assert.strictEqual(r3.item.lid, 5);
+    // ffmpeg mixes the plan
+    const ff = await Core.findFfmpeg('', []);
+    if (!ff) { console.log('     (mix skipped: no ffmpeg)'); return; }
+    const cp = require('child_process');
+    cp.execFileSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=440:d=4:r=48000', path.join(dir, 'voice.wav')]);
+    cp.execFileSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=1000:d=2:r=48000', path.join(dir, 'sfx.wav')]);
+    const L = await mk(null, { ff: true });
+    const wav = await L.compMix(x, path.join(dir, 'out'));
+    const info = cp.spawnSync(L.ff.path, ['-hide_banner', '-i', wav], { encoding: 'utf8' }).stderr;
+    assert.ok(/Duration: 00:00:08\.00/.test(info) && /48000 Hz, stereo/.test(info), info.split('\n').filter(l => /Duration|Audio/.test(l)).join(' '));
+    const rms = cp.spawnSync(L.ff.path, ['-hide_banner', '-i', wav, '-af', 'pan=mono|c0=c0,asetnsamples=48000,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level', '-f', 'null', '-'], { encoding: 'utf8' }).stderr;
+    const sec = (rms.match(/RMS_level=(-?[\d.]+|-inf)/g) || []).map(t => t.split('=')[1]);
+    // silent before 1.5 s, the voice until 4 s, silent until 5 s, the sfx from 5 s on, silent at the end
+    assert.strictEqual(sec[0], '-inf', 'second 0: ' + sec.join(' '));
+    assert.ok(+sec[2] > -40 && +sec[3] > -40, 'voice: ' + sec.join(' '));
+    assert.strictEqual(sec[4], '-inf', 'second 4: ' + sec.join(' '));
+    assert.ok(+sec[5] > -40 && +sec[6] > -40, 'sfx: ' + sec.join(' '));
+    stop(L);
+  });
+
+  await check('keys as they are saved', async () => {
+    const A = path.resolve(base, 'Lib'), B = path.join(A, 'Inner');
+    const c = Core.keyCodec([A, B]);
+    const k = p => Core.normKey(p);
+    assert.strictEqual(c.enc(k(path.join(A, 'x', 'y.mp4'))), '0|x/y.mp4');
+    assert.strictEqual(c.enc(k(path.join(B, 'z.mp4'))), '1|z.mp4', 'a library folder inside another: the inner one');
+    assert.strictEqual(c.enc(k(path.join(base, 'Library', 'q.mp4'))), '*|' + k(path.join(base, 'Library', 'q.mp4')), 'a name that only starts the same');
+    for (const p of [path.join(A, 'x', 'y|z.mp4'), path.join(B, 'z.mp4'), path.join(base, 'other', 'q.mp4')]) assert.strictEqual(c.dec(c.enc(k(p))), k(p));
+    assert.strictEqual(c.dec('7|x.mp4'), null);
+    assert.strictEqual(c.dec('nonsense'), null);
+    const m = Core.pathMapper(A, path.join(base, 'New'));
+    assert.strictEqual(m.str(A + 'rary'), A + 'rary', 'a longer name is another folder');
+    assert.strictEqual(m.str(path.join(A, 'sub')), path.join(base, 'New', 'sub'));
+    assert.strictEqual(m.str(k(A) + '|a/b'), k(path.join(base, 'New')) + '|a/b');
+  });
+
+  fs.rmSync(base, { recursive: true, force: true });
+  console.log(failed ? failed + ' check(s) FAILED' : 'all checks passed');
+  process.exit(failed ? 1 : 0);
+})().catch(e => { console.error('test crashed:', e); process.exit(2); });

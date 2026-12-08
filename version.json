@@ -1,15 +1,15 @@
 {
-  "version": "1.17.6",
-  "notes": "",
+  "version": "1.18.0",
+  "notes": "In/Out per clip, Sound in space Simple/Advanced with looks and pre-comps, every clip of a scene pack before importing, tags and thumbnails follow moved files, faster big libraries, updates from releases",
   "files": [
     {
       "path": "index.html",
-      "sha256": "5ba72c1d6c6037f0da91382a7e3a42dd611c4d93621f7caa3418ec1140b57a8e",
-      "size": 4273
+      "sha256": "48eb7c413a8cda96c24bf6c41334d0dcb6124e2cb671b9a819ff3811a70ea252",
+      "size": 4308
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "49acb3fd69cd18906d2d3c12e8c88ff04c9aab0d5051477e496f691b82464ed4",
+      "sha256": "839e9ef9f553fcf3e72ee1df639b9ce9055fc5ad3b79e57e5046a4f0a70267b0",
       "size": 1851
     },
     {
@@ -34,8 +34,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "b65195e4eadf49d5ca61adde4451b0faf35c6995d9e5995f26de2c0da414e86c",
-      "size": 51356
+      "sha256": "5035d935f708719ddaae3b25f74d8bb32ec794fd5a97757a89e93dbfd7bf01c1",
+      "size": 57694
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -54,8 +54,13 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "af172b1a1bcc0973aaf784cc69b1b380611c98a1875ef2315f9d7a5e23d5b58c",
-      "size": 256388
+      "sha256": "0361369fd407e908962c52d75374894e45aad0f4441f9fbcacedb7ca396eef9b",
+      "size": 285785
+    },
+    {
+      "path": "js/boot.js",
+      "sha256": "de0ee94092081eca5e900aaae2e7dafea3a5eb066f83291e75bf45d9795bedd0",
+      "size": 10423
     },
     {
       "path": "js/cep.js",
@@ -64,8 +69,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "cfd1dd251af24b1c76730361fbaa9287f13bf623f60465a7aaf778db0cb3a2a4",
-      "size": 252479
+      "sha256": "9ed5bbbc59300b8811cba16d405889c32a75879cdf389d977d76c3776fce4b84",
+      "size": 314765
     },
     {
       "path": "js/exr.js",
@@ -84,13 +89,13 @@
     },
     {
       "path": "js/tools.js",
-      "sha256": "7f0b4180ddfe6dc23da61a2c19879e082e126a747616ea4abb3f5c936ce2f02e",
-      "size": 119358
+      "sha256": "0aa098e27ef1410860f2824362dbb22a1df82a3756c19d5ac70675562e6d247d",
+      "size": 136406
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "6c19f11476fe748b9d436327a7ac2b21bf668eb3de4dd635b635cb56d7eeb6b4",
-      "size": 59610
+      "sha256": "8430ef25dc62eb83f899a4c803e1c6294d18eb5eca58e7045e5fcb4a716add1a",
+      "size": 64206
     }
   ]
 }

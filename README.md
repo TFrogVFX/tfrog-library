@@ -22,7 +22,7 @@ Then start After Effects → **Window › Extensions › Library** → **Choose 
 
 ## Updates – inside After Effects
 
-When the panel opens it checks this repository (at most once an hour). A new version is **downloaded, checked and installed right away, and the panel reloads itself** – no new installation, library folders, favorites and settings stay. Only when the manifest changed (e.g. the panel name) After Effects has to be restarted once; the status bar says so. ⚙ › *Updates*: install automatically / only notify / off, *Check now*.
+When the panel opens it looks for a newer **release** of this repository (at most once an hour). A new version is **downloaded, checked and installed right away, and the panel reloads itself** – no new installation, library folders, favorites and settings stay. Only when the manifest changed (e.g. the panel name) After Effects has to be restarted once; the status bar says so. ⚙ › *Updates*: install automatically / only notify / off, *Check now*.
 
 ## Building your library
 
@@ -62,10 +62,14 @@ Right-click a folder › **Folder settings**. They apply to the folder and all s
 | `label`     | `1`–`16` – an After Effects label: colored dot in the folder bar, and layers from here get that label in AE (older `color` values become the closest label) |
 | `sequences` | `true` = always detect image sequences, `false` = never                |
 | `fps`       | e.g. `24` – the frame rate image sequences from here get in After Effects (see below) |
+| `fill`      | `true` – *Layer length: until the end of the comp*: the layer lasts from where it starts to the comp's end, a shorter clip is repeated until there (light leaks, grain, dust) |
+| `loop`      | e.g. `3` – *Repeat*: how often a clip plays in a row (Interpret Footage › Loop) |
+| `opacity`   | `0`–`100` – the layer's opacity                                        |
+| `alpha`     | `straight`, `premul`, `ignore` – how After Effects reads the alpha channel (Interpret Footage › Alpha), for clips that come in with a dark or bright edge |
 | `exrLayers` | e.g. `"albedo, C"` – EXR preview layers for this folder (see below)    |
 
 ### Image sequences (PNG, TIF, DPX, EXR …)
-Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 8 frames (EXR/DPX renders: from 3 frames), 3 digits from 24 frames (EXR/DPX: 8), unpadded numbers (`render.1.exr … render.240.exr`) from 8 EXR / 24 other frames. Numbered single textures like `Grunge_01.jpg` stay single. Force it per folder with `sequences`.
+Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 8 frames (EXR/DPX renders: from 3 frames), 3 digits from 24 frames (EXR/DPX: 8), unpadded numbers (`render.1.exr … render.240.exr`) from 8 EXR / 24 other frames. Numbered single textures like `Grunge_01.jpg` stay single. Force it per folder with `sequences` – *always detect* also takes numbered files with **gaps** (renders on twos, deleted frames) as one sequence; the hover preview and After Effects then play the frames one after another, without placeholders for the missing numbers.
 
 **Frame rate:** by itself After Effects gives an imported sequence the frame rate from its own preferences (*Preferences › Import › Sequence Footage* – 30 fps unless you changed it). ⚙ › *After Effects* › *Sequence frame rate* sets another one for every sequence the panel imports (e.g. `24`), Folder settings › *Sequence fps* one for a folder and its subfolders. `0` / empty = After Effects' own. Sequences that are in the project already keep theirs.
 
@@ -138,7 +142,11 @@ Folders the panel creates in AE carry a small tag in their comment (`[lib:…]`)
 - **Labels are After Effects' 16 label colors** – with the colors and names set in AE › Preferences › Labels (read when the panel opens and again whenever you click back into it – so changes there show up right away; ⚙ › *After Effects* › *Read from AE* does it by hand). A clip's label – or its folder's (Folder settings › *Color*) – becomes the **layer's label in AE** when you add it, and the footage's in the project panel (switch: ⚙ › *After Effects* › *Colors become layer labels*). Labels of older versions moved to the closest AE label.
 - **Tags** are found by the normal search; `#fire` shows only assets with a tag that starts with “fire”.
 - **My folders**: folders that exist **only in Library** – nothing is created or moved on disk or in AE. They stand with the library folders in the left bar (**+ New folder (only in Library)** and **+ Add library folder** sit right under *Recently used*; what they make is listed below with the other folders). Drag clips onto them, drag **library folders** into them (a whole library like *SFX* too), drag one of them onto another to nest it; right-click › *New subfolder …*. Dropping a library folder on free space in the left bar – or right-click › *Take out of …* – puts it back in its place. A folder shows its clips, its subfolders' and those of the library folders inside. Right-click › *Folder settings* – blend mode, scale and color used when you add clips while the folder is open (inside it, a library folder's own settings come first). A clip can be in many of them.
-- Kept in `%APPDATA%\Library for After Effects\` (`library-meta.json`, `settings.json`) – not in the files. Moving a file inside the panel keeps its rating, label, tags and folders.
+- **In / Out:** right-click a clip › **In / Out …** – look through the clip, set In and Out (drag the two handles, `I` / `O` at the playhead, `←` / `→` step a frame, or type the times). Only that part goes onto the timeline when you add the clip to a comp – double-click, drag, *one after another*. The card shows **✂** with the length of the part; *Whole clip again* clears it. The file itself is not touched (whole episodes, long recordings).
+- Kept in `%APPDATA%\Library for After Effects\` (`library-tags.json`, `library-lists.json`) – not in the files, with the clips' paths *inside* their library folder.
+- **Moving and renaming keeps all of it** – in the panel and in Explorer: a file or folder that is moved or renamed inside a library folder (or goes to another library folder) keeps rating, label, tags, favorite, In/Out, its place in My folders and scene packs – and its thumbnail, hover strip and AI vectors are kept instead of made again. The panel recognises a file by name, size and time (renamed: by size and time, when nothing else looks the same).
+- **A library folder that lies somewhere else now** (moved, renamed, another drive letter): right-click it › **Folder moved or renamed …** (or ⚙ › *Folders* › *Moved …*) and point at where it is – everything above comes along, thumbnails and the AI index too.
+- **As a file:** ⚙ › *Updates* › *Tags, ratings, favorites* › **Save to a file …** writes tags, ratings, labels, In/Out and favorites of all clips into one file (a backup, or for another computer); **Read from a file …** takes them over – tags are added, ratings and labels from the file replace. A folder of the file goes to the library folder with the same path, else the same name.
 
 ### Filter buttons
 
@@ -193,11 +201,13 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 - **Then in After Effects:** **Replace the layer** – the layer gets the new clip with **Time Stretch** 200–800 %: it starts where the layer starts, on the same frame, and runs on as slow motion (*smoother*: same timing; the comp needs the higher frame rate to show it – the panel says so). **Add above the layer** does the same with a new layer (same label). Or import it, or nothing.
 - **Speed (RTX 3090, roughly):** RIFE in 1080p about real time to a few seconds per second of clip, GMFSS clearly slower – minutes per clip. *Motion detail › Lower* for 4K or when the graphics card runs out of memory. Without an NVIDIA card it runs on the CPU (very slow).
 
-**Sound in space** – makes a sound come from somewhere in the scene: what plays it (natural, old radio, phone, TV, walkie-talkie, megaphone, through a wall, underwater …), where it is (plan from above + height, 5–100 m, stereo or binaural for headphones, Doppler & delay for moving sounds) and the space around it (small room, bathroom, car, hall, church, street, open field …).
-- **Animate:** tick *Animate position* – every move sets a keyframe at the playhead (like the stopwatch in AE); `K` or ◆ adds one. **● Record** plays the sound and records how you drag it. The **◷** next to a slider (filters, compression, hiss, width, distance, air, pre-delay, reverb amount, volume) animates that slider the same way – presets set keyframes on animated sliders too. *Smooth* or *Linear* between keyframes.
-- **Keyframes** sit in one row per animated thing under the waveform: click selects, `Ctrl`/`Shift`-click adds, **drag a box** around several, drag selected ones to move them together, `Del` or right-click deletes them, `Ctrl+A` selects all.
-- **Length:** *Same as the clip* (default) – the WAV is exactly as long as the sound it was made from, the reverb fades out at the end; or *With the reverb tail* – it rings out after the end (the WAV is longer). In AE the new layer gets the same in/out points as the original (plus the tail if kept).
-- *Original* compares with the untouched sound. **Export WAV** (16/24 bit) – and with *Then in AE: Add to the comp*, the new sound goes above the original layer at the same time and the original layer is muted.
+**Sound in space** – makes a sound come from somewhere in the scene. *Simple* or *Advanced* at the top (remembered); both work on the same sound, so you can start simple and fine-tune in Advanced.
+- **The sound:** the library selection, the selected layer in After Effects, or a file. **Pre-comps** work too: select the pre-comp layer and click *After Effects* – the panel mixes its sound (every clip in it and in comps inside it, with start, in/out, time stretch, audio levels, mute and solo; time remapping, reversed layers and audio effects are left out and named). *Play*, loop, *Original* to compare.
+- **Simple:** pick a *look* – **Device** (phone call, speakerphone, radio, TV, walkie-talkie, megaphone, announcement, record player), **Place** (next room, behind a door, car, bathroom, stairwell, tunnel, big hall, church, cave, street, far away, underwater) or **Mood** (as it is, thoughts, flashback, dream). Hover one to see what it is. Then *How strong* (0 % the sound as it is … 100 % the full look), *Direction* (in front, left, right, behind), *Distance*, *Volume* – and save.
+- **Advanced:** the plan from above (you in the middle, looking up – drag the speaker, the bar on the right is the height, 5–100 m), *Record a movement* (it plays – drag the speaker and it moves like that), *Far away sounds quieter and duller*, speakers or headphones (3D). **What plays it** – a device or what muffles it (door, wall, water) with *How strong*; **Where does it play** – 16 rooms with *How much room you hear*. Each section has **Details** with every single slider (filters, distortion, compression, hiss, stereo width, room time, damping, size, Doppler) and the WAV format (16/24 bit, length).
+- **Keyframes** (Advanced): the **◷** next to a slider animates it like the stopwatch in AE, `K` sets a position keyframe at the playhead. Keyframes sit in one row per animated thing under the waveform – click selects, `Ctrl`/`Shift`-click adds, drag a box around several, drag to move them, `Del` or right-click deletes, `Ctrl+A` selects all; *Smooth / Linear* and *Delete* sit right under them.
+- **Length:** *Same as the clip* (default) – the WAV is exactly as long as the sound it was made from, the room fades out at the end; or *With the room ringing out* (longer). In AE the new layer gets the same in/out points and time stretch as the original (plus the tail if kept).
+- **Export WAV** – with *Then in AE: Add to the comp*, the new sound goes above the original layer (or pre-comp) and the original's sound is muted. The sound of a pre-comp is saved next to the AE project.
 
 ## Scene packs – share clips
 
@@ -207,7 +217,7 @@ A **scene pack** is one file (`Violet Evergarden S1.scenepack`, a ZIP inside) wi
 - **Fill them over time:** right-click clips (several selected), a folder in the left bar or one of My folders › **Add to scene pack …** › a pack (✓ = already in it) or *New scene pack …*. A clip that's in the pack already – or a copy of it (same name, size and time) – isn't added twice; the panel says so. In a pack: right-click › *Remove from this scene pack* (the file stays).
 - **Export:** right-click a pack › **Export …** (or *⇪ Export …* at the top inside it) – name, made by, tags, where to save. A pack started from a folder keeps that folder's subfolders and folder settings (blend mode, color …) in the file. Clips that aren't in the library right now are left out (*⚠ not found* at the top – click to take them out).
 - **Size:** *Original files* (exact copies – videos hardly get smaller in a ZIP) or *Smaller*: the videos become H.264 while packing (all audio tracks stay) – a smaller file, a bit lower quality.
-- **Import:** drop the `.scenepack` file onto the panel (onto a folder in the left bar: that folder is offered first), or right-click a folder › **Import scene pack …** (also in Tools). The panel shows the pack first – who made it, how many clips, how big, the thumbnails – and unpacks it into a folder you pick (a new subfolder named after the pack by default). Tags, ratings, labels and the picked audio tracks come along, the thumbnails are used straight away (nothing to make), the AI index goes into the folder's index (same AI model only). A folder that isn't in the library yet becomes a library folder. Clips that are already there (same size) are not unpacked again. With *Also put it in my scene packs* (on by default) it also shows up under Tools › Scene packs – switch it off to get the clips only into the library. Imported again: the same pack gets the new clips, no second one.
+- **Import:** drop the `.scenepack` file onto the panel (onto a folder in the left bar: that folder is offered first), or right-click a folder › **Import scene pack …** (also in Tools). The panel shows the pack first – who made it, how big, and **every clip with its picture**: click a clip to leave it out (*All* / *None*, and a search box in big packs) – and unpacks the rest into a folder you pick (a new subfolder named after the pack by default). Only videos, pictures and sounds come out of a pack; anything else in it stays out. Tags, ratings, labels and the picked audio tracks come along, the thumbnails are used straight away (nothing to make), the AI index goes into the folder's index (same AI model only). A folder that isn't in the library yet becomes a library folder. Clips that are already there (same size) are not unpacked again. With *Also put it in my scene packs* (on by default) it also shows up under Tools › Scene packs – switch it off to get the clips only into the library. Imported again: the same pack gets the new clips, no second one.
 - **Sharing** is the file itself – Discord, Google Drive, a USB stick. Every pack carries a short note (`READ ME.txt`): the clips are excerpts of other people's work, shared for editing practice – they belong to their owners, not to sell.
 
 ## Color correct (experimental)
@@ -263,8 +273,9 @@ The panel takes After Effects' own panel color, highlight color and UI font – 
 ## Where things are
 
 - Panel: `%APPDATA%\Adobe\CEP\extensions\Library for After Effects`
-- Settings, favorites, collections, filter buttons: `%APPDATA%\Library for After Effects\settings.json`
-- Ratings, labels, tags: `%APPDATA%\Library for After Effects\library-meta.json`
+- Settings, filter buttons, the state of the panel: `%APPDATA%\Library for After Effects\library-settings.json`
+- Favorites, recently used, My folders, scene packs: `…\library-lists.json` · ratings, labels, tags, In/Out: `…\library-tags.json` (clips are named by their path inside the library folder)
+- `settings.json` and `library-meta.json` in the same folder are from versions before 1.18: read once, never changed again (an older panel finds everything as it left it)
 - Downloaded ffmpeg: `%APPDATA%\Library for After Effects\ffmpeg`
 - Copies / WAVs of picked audio tracks: `%LOCALAPPDATA%\Library for After Effects\Audio track copies`
 - Own AI install: `%LOCALAPPDATA%\Library for After Effects\AI` (`venv/` Python + packages, `hf/` and `amverge/` models, `vfi/` the slow motion models). ⚙ › *Updates* › *AI*: what is installed, *Check for updates*, *Update packages* (PyTorch, amverge, transformers …), *Open folder*, *Remove*, and every model on its own – *Download*, *Update* (when a newer one is online), *Re-download*, ×, or *Copy from AMVerge* when AMVerge 2 already downloaded it.
@@ -273,6 +284,7 @@ The panel takes After Effects' own panel color, highlight color and UI font – 
 ## Troubleshooting
 
 - **Panel missing in Window › Extensions:** run the installer again, restart After Effects completely.
+- **"Library did not start":** a file of the panel is damaged or a script stopped with an error – the panel says which, and *Install the newest version again* loads the newest release (every file checked). `Update-Library.bat` does the same from outside After Effects.
 - **"Node.js is not enabled":** broken install – run the installer again.
 - **"Panel script isn't loaded"** or **"still runs the panel script of an older version":** restart After Effects once. (Before 1.9 the panel could keep running the AE-side script of the version After Effects was started with after an update – that's why *one after another* did nothing.)
 - **Nothing happens when dropping:** After Effects needs an active comp (click into the timeline or comp viewer once).
@@ -289,6 +301,7 @@ All of the panel's folders are named **Library for After Effects** – the panel
 tfrog.library/          the CEP extension (this folder is what gets installed)
   CSXS/manifest.xml     version lives here (ExtensionBundleVersion)
   index.html, css/, fonts/
+  js/boot.js            loaded first and on its own: shows why the panel did not start, can install the newest release again
   js/core.js            Node side: scan, cache, ffmpeg, settings, file ops, updater
   js/app.js             panel UI (also: scene packs)
   js/exr.js, exrtool.js EXR decoder for DWAA/DWAB (three.js EXRLoader, MIT) + small plain copies for ffmpeg
@@ -296,15 +309,17 @@ tfrog.library/          the CEP extension (this folder is what gets installed)
   ai/library_interp.py  slow motion: anime-aware frame interpolation (GMFSS Fortuna / RIFE)
   jsx/host.jsx          ExtendScript: import / insert / replace / presets
 version.json            version + sha256 of every panel file – read by the updater
-tools/release.py        bumps the version and writes version.json
-tools/tests/            checks for core.js, run with Node (no After Effects needed)
+tools/release.py        checks the panel (syntax, tests), bumps the version and writes version.json  (--check: only the checks)
+tools/tests/            checks for core.js and boot.js, run with Node (no After Effects needed)
 install.ps1 / .bat      installers
 ```
 
-Checks for the Node side (saved scan, thumbnail queue and index, watchers, folders that come and go) – they make a small library in the temp folder and take under a minute:
+Checks for the Node side (saved scan, thumbnail queue and index, watchers, folders that come and go, partial scans, moved files, the saved lists and tags, a library folder with a new path, scene pack limits, the update check, the boot screen's reinstall) – they make small libraries in the temp folder and take about a minute:
 
 ```
+python tools/release.py --check        (syntax of every script + all tests)
 node tools/tests/test_core.js
+node tools/tests/test_library.js
 node tools/tests/test_snap_win.js
 ```
 
@@ -317,7 +332,7 @@ git commit -m "v1.2.0"
 git push
 ```
 
-`release.py` also refuses ES3-incompatible code in `jsx/` (ExtendScript breaks on reserved words like `native` or `class`, arrow functions, template strings). Run it **after** the last change – the updater checks every file against its sha256 and refuses mismatches. Installed panels only update to a higher version number.
+`release.py` runs the checks first (needs Node.js; without it only the ExtendScript check runs) and refuses ES3-incompatible code in `jsx/` (ExtendScript breaks on reserved words like `native` or `class`, arrow functions, template strings). GitHub then runs the same checks, builds the ZXP and makes the release `v1.2.0` – **installed panels update from that release**, so a version whose checks fail reaches nobody (see *Actions* in the repository when an update doesn't arrive). Run it **after** the last change – the updater checks every file against its sha256 and refuses mismatches. Installed panels only update to a higher version number.
 
 For live development, link the repo instead of copying it (the in-panel updater is switched off for linked installs – use `git pull`):
 

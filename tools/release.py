@@ -3,18 +3,25 @@
 
     python tools/release.py 1.2.0 "What changed"
 
-Sets the version in tfrog.library/CSXS/manifest.xml and writes version.json
+Checks the panel first (every script is read by Node, host.jsx is checked for things ExtendScript doesn't know,
+the tests in tools/tests run), then sets the version in tfrog.library/CSXS/manifest.xml and writes version.json
 (version, notes, every panel file with its sha256). Then commit and push to main:
 
     git add -A && git commit -m "v1.2.0" && git push
 
-Installed panels see the higher version number and offer the update.
+GitHub runs the same checks, builds the ZXP and makes the release "v1.2.0" - installed panels update from that
+release (not from the main branch), so a push that fails the checks never reaches anyone.
 Run this script AFTER your last change - the panel checks every file against its sha256.
+
+    python tools/release.py --check        only the checks, nothing is changed
+    python tools/release.py 1.2.0 "..." --no-tests   without the tests (the syntax checks stay)
 """
 import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,19 +53,60 @@ def check_jsx(path):
         sys.exit(f"{os.path.relpath(path, ROOT)}: not valid ExtendScript (ES3): {', '.join(bad)}")
 
 
-def main():
-    if len(sys.argv) < 2:
-        print(__doc__)
-        sys.exit(1)
-    ver = sys.argv[1].lstrip("vV")
-    notes = sys.argv[2] if len(sys.argv) > 2 else ""
-    if not re.fullmatch(r"\d+\.\d+\.\d+", ver):
-        sys.exit("Version must look like 1.2.3")
-
+def check_panel(tests=True):
+    """Everything that must hold before a version goes out. Exits with a message on the first problem."""
     for dp, _, fn in os.walk(os.path.join(EXT, "jsx")):
         for name in fn:
             if name.endswith((".jsx", ".js")):
                 check_jsx(os.path.join(dp, name))
+    node = shutil.which("node")
+    if not node:
+        print("NOTE: Node.js not found - the scripts were not syntax-checked and the tests did not run here.")
+        print("      (GitHub runs them before it makes the release. Node.js: https://nodejs.org)")
+        return
+    # a script with a syntax error leaves the panel empty: every .js must at least be readable
+    for dp, _, fn in os.walk(os.path.join(EXT, "js")):
+        for name in sorted(fn):
+            if name.endswith(".js"):
+                p = os.path.join(dp, name)
+                r = subprocess.run([node, "--check", p], capture_output=True, text=True)
+                if r.returncode != 0:
+                    sys.exit(f"{os.path.relpath(p, ROOT)}: syntax error\n{r.stderr.strip()}")
+    # host.jsx is ES3 - Node reads a superset of it, so this only finds plain syntax errors
+    host = os.path.join(EXT, "jsx", "host.jsx")
+    r = subprocess.run([node, "-e", "new Function(require('fs').readFileSync(process.argv[1],'utf8'))", host], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"jsx/host.jsx: syntax error\n{r.stderr.strip()[-600:]}")
+    if not tests:
+        print("Syntax checks passed (tests skipped).")
+        return
+    tdir = os.path.join(ROOT, "tools", "tests")
+    for name in sorted(os.listdir(tdir)) if os.path.isdir(tdir) else []:
+        if not (name.startswith("test_") and name.endswith(".js")):
+            continue
+        print(f"  {name} ...", flush=True)
+        r = subprocess.run([node, os.path.join(tdir, name)], capture_output=True, text=True, cwd=ROOT)
+        if r.returncode != 0:
+            bad = [ln for ln in r.stdout.splitlines() if ln.startswith("FAIL")] or r.stdout.splitlines()[-15:]
+            sys.exit(f"tools/tests/{name} failed:\n" + "\n".join(bad) + ("\n" + r.stderr.strip()[-600:] if r.stderr.strip() else ""))
+    print("Checks passed.")
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    flags = {a for a in sys.argv[1:] if a.startswith("--")}
+    if "--check" in flags:
+        check_panel(tests="--no-tests" not in flags)
+        return
+    if len(args) < 1:
+        print(__doc__)
+        sys.exit(1)
+    ver = args[0].lstrip("vV")
+    notes = args[1] if len(args) > 1 else ""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", ver):
+        sys.exit("Version must look like 1.2.3")
+
+    check_panel(tests="--no-tests" not in flags)
 
     with open(MANIFEST, "rb") as f:
         raw = f.read()

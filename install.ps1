@@ -1,6 +1,6 @@
 # Library for After Effects - web installer / updater (Windows)
 #   irm https://raw.githubusercontent.com/TFrogVFX/tfrog-library/main/install.ps1 | iex
-# Loads the newest panel from GitHub, checks every file (sha256) and installs it for the current user.
+# Loads the newest release of the panel from GitHub, checks every file (sha256) and installs it for the current user.
 
 $ErrorActionPreference = 'Stop'
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
@@ -13,13 +13,25 @@ Write-Host ''
 Write-Host '  Library for After Effects - install / update from GitHub' -ForegroundColor Green
 Write-Host ''
 
-# pin to the newest commit (raw 'main' can be cached for a few minutes)
-$base = "https://raw.githubusercontent.com/$repo/main/"
+# The newest release (tag "v1.2.3"): its files belong together and passed the checks. Without GitHub's API
+# (rate limit) the version on the main branch names the release; only if that one does not exist yet, main itself.
+$raw = "https://raw.githubusercontent.com/$repo/"
+$tag = ''
 try {
-    $sha = [string](Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/commits/main" -Headers @{ 'User-Agent' = 'tfrog-library'; 'Accept' = 'application/vnd.github.sha' })
-    $sha = $sha.Trim()
-    if ($sha -match '^[0-9a-f]{40}$') { $base = "https://raw.githubusercontent.com/$repo/$sha/" }
+    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'tfrog-library'; 'Accept' = 'application/vnd.github+json' }
+    if ([string]$rel.tag_name -match '^v\d+\.\d+\.\d+$') { $tag = [string]$rel.tag_name }
 } catch {}
+if (-not $tag) {
+    try {
+        $main = Invoke-RestMethod -Uri ($raw + 'main/version.json') -Headers $ua
+        if ([string]$main.version -match '^\d+\.\d+\.\d+$') {
+            $cand = 'v' + [string]$main.version
+            Invoke-RestMethod -Uri ($raw + $cand + '/version.json') -Headers $ua | Out-Null
+            $tag = $cand
+        }
+    } catch {}
+}
+$base = if ($tag) { $raw + $tag + '/' } else { $raw + 'main/' }
 
 $info = Invoke-RestMethod -Uri ($base + 'version.json') -Headers $ua
 if (-not $info.version -or -not $info.files) { throw 'version.json on GitHub is invalid.' }

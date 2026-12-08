@@ -1,4 +1,6 @@
-// The saved-scan code with Windows path rules (it can't be run against a real Windows folder here):
+// Code that handles paths, with Windows path rules (it can't be run against a real Windows folder here):
+// the saved scan, the saved lists and tags, a library folder with a new path.
+// The saved scan:
 // builds scan results the way scanRoot builds them (path.join on Windows paths), saves and restores them.
 // usage: node tools/tests/test_snap_win.js   (from the repo folder; another core.js can be given as argument)
 const fs = require('fs'), assert = require('assert');
@@ -53,4 +55,66 @@ for (const root of ['F:/Lib', 'F:\\Lib', 'F:\\Lib\\', 'F:\\', '\\\\nas\\share\\l
     console.log('ok   ' + root);
   } catch (e) { failed++; console.log('FAIL ' + root + ': ' + e.message); }
 }
+
+// ---- the saved lists and tags, and a library folder with a new path, with Windows path rules ----
+const a2 = src.indexOf('  /* ---------- What the panel knows about clips, as it is saved ----------'), b2 = src.indexOf('  /* ---------- Library ---------- */');
+assert.ok(a2 > 0 && b2 > a2, 'saved-keys block not found');
+const K = new Function('path', 'normKey', src.slice(a2, b2) + '\nreturn { keyCodec, listsOut, listsIn, pathMapper };')(path, normKey);
+const tryIt = (name, fn) => { try { fn(); console.log('ok   ' + name); } catch (e) { failed++; console.log('FAIL ' + name + ': ' + e.message); } };
+tryIt('keys of clips: inside a library folder, a folder inside another, a drive, a share', () => {
+  const roots = ['F:\\Footage', 'F:\\Footage\\Inner', '\\\\nas\\share\\lib', 'D:\\'];
+  const c = K.keyCodec(roots);
+  const cases = [
+    ['F:\\Footage\\Show\\Ep 01\\Clip.MP4', '0|show/ep 01/clip.mp4'],
+    ['F:\\Footage\\Inner\\x.mp4', '1|x.mp4'],
+    ['\\\\nas\\share\\lib\\a\\b.mov', '2|a/b.mov'],
+    ['D:\\top.mp4', '3|top.mp4'],
+    ['D:\\deep\\er\\clip.mov', '3|deep/er/clip.mov'],
+    ['F:\\Footage2\\y.mp4', '*|f:/footage2/y.mp4'],
+    ['E:\\other\\z.mp4', '*|e:/other/z.mp4']
+  ];
+  for (const [p, want] of cases) {
+    assert.strictEqual(c.enc(normKey(p)), want, p);
+    assert.strictEqual(c.dec(want), normKey(p), 'back: ' + want);
+  }
+  assert.strictEqual(c.dec('9|x.mp4'), null);
+});
+tryIt('the lists survive saving and reading', () => {
+  const roots = ['F:\\Footage', 'D:\\'];
+  const k = p => normKey(p);
+  const st = {
+    favorites: [k('F:\\Footage\\a\\1.mp4'), k('C:\\elsewhere\\2.mp4')], recent: [k('D:\\r.mov')],
+    placed: { [k('F:\\Footage\\a\\1.mp4')]: { root: 'D:\\', rel: 'x/y' }, [k('D:\\r.mov')]: { root: 'F:\\Footage', rel: '' } },
+    collections: [{ id: 'c1', name: 'A', keys: [k('F:\\Footage\\a\\1.mp4')], folders: ['F:\\Footage\na'], cfg: { blendMode: 'add' } }, { id: 'c2', name: 'B', parent: 'c1' }],
+    packs: [{ id: 'p1', name: 'P', keys: [k('D:\\r.mov'), k('F:\\Footage\\a\\1.mp4')], base: 'F:\\Footage\\a' }]
+  };
+  const out = JSON.parse(JSON.stringify(K.listsOut(st, K.keyCodec(roots))));
+  assert.deepStrictEqual(out.favorites, ['0|a/1.mp4', '*|c:/elsewhere/2.mp4']);
+  assert.deepStrictEqual(out.placed, { '0|a/1.mp4': { root: 1, rel: 'x/y' }, '1|r.mov': { root: 0, rel: '' } });
+  assert.deepStrictEqual(K.listsIn(out), st);
+  assert.strictEqual(K.listsIn({ v: 1 }), null);
+  // a clip whose library folder is no longer in the file's list is dropped, the rest stays
+  out.favorites.push('5|gone.mp4');
+  assert.deepStrictEqual(K.listsIn(out).favorites, st.favorites);
+});
+tryIt('a library folder with a new path: every way the old one is written down', () => {
+  const m = K.pathMapper('F:\\Footage', 'G:\\Media\\Footage');
+  const cases = [
+    ['F:\\Footage', 'G:\\Media\\Footage'], ['F:\\Footage\\Show\\a.mp4', 'G:\\Media\\Footage\\Show\\a.mp4'],
+    ['f:/footage/show/a.mp4', 'g:/media/footage/show/a.mp4'], ['f:/footage|a/b', 'g:/media/footage|a/b'], ['=f:/footage|a', '=g:/media/footage|a'],
+    ['F:\\Footage\na/b', 'G:\\Media\\Footage\na/b'], ['F:\\Footage|a', 'G:\\Media\\Footage|a'],
+    ['F:\\Footage2\\x.mp4', 'F:\\Footage2\\x.mp4'], ['f:/footage2|a', 'f:/footage2|a'], ['E:\\F:\\Footage', 'E:\\F:\\Footage'], ['screen', 'screen']
+  ];
+  for (const [from, want] of cases) assert.strictEqual(m.str(from), want, JSON.stringify(from));
+  const deep = m.deep({ roots: ['F:\\Footage', 'D:\\'], rootOpts: { 'f:/footage': { scan: true }, 'd:': {} }, lastView: { kind: 'folder', rootPath: 'F:\\Footage', rel: 'a' }, n: 3, on: true, nil: null });
+  assert.deepStrictEqual(deep, { roots: ['G:\\Media\\Footage', 'D:\\'], rootOpts: { 'g:/media/footage': { scan: true }, 'd:': {} }, lastView: { kind: 'folder', rootPath: 'G:\\Media\\Footage', rel: 'a' }, n: 3, on: true, nil: null });
+  // a whole drive that got another letter, a folder saved with a backslash at its end
+  const d = K.pathMapper('D:\\', 'E:\\');
+  assert.strictEqual(d.str('D:\\clips\\a.mp4'), 'E:\\clips\\a.mp4');
+  assert.strictEqual(d.str('d:/clips/a.mp4'), 'e:/clips/a.mp4');
+  assert.strictEqual(d.str('d:|clips'), 'e:|clips');
+  const t = K.pathMapper('F:\\Lib\\', 'G:\\Lib');
+  assert.strictEqual(t.str('F:\\Lib\\sub\\a.mp4'), 'G:\\Lib\\sub\\a.mp4');
+  assert.strictEqual(t.str('f:/lib/sub/a.mp4'), 'g:/lib/sub/a.mp4');
+});
 process.exit(failed ? 1 : 0);

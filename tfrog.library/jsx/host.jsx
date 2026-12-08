@@ -168,7 +168,9 @@ function _tfImport(a, opts, map) {
         io.importAs = ImportAsType.PROJECT;
     } else {
         try { if (io.canImportAs(ImportAsType.FOOTAGE)) io.importAs = ImportAsType.FOOTAGE; } catch (e1) {}
-        if (a.type === 'sequence') { io.sequence = true; io.forceAlphabetical = false; }
+        // numbers missing in between (renders on twos, "always detect"): the frames follow each other in the order
+        // of their names – no placeholders for the missing ones
+        if (a.type === 'sequence') { io.sequence = true; io.forceAlphabetical = !!a.gaps; }
     }
     item = app.project.importFile(io);
     try { item.parentFolder = _tfTargetFolder(opts, a.folder, a.segs); } catch (e2) {}
@@ -176,11 +178,31 @@ function _tfImport(a, opts, map) {
     // an image sequence comes in with the frame rate from AE's preferences (Import > Sequence Footage, 30 by default):
     // with a frame rate set in the panel (folder settings, or Settings > After Effects) it gets that one
     if (a.type === 'sequence' && a.fps > 0) { try { item.mainSource.conformFrameRate = a.fps; } catch (e4) {} }
+    _tfInterpret(item, a);
     if (item instanceof FootageItem) {
         if (!map[key]) map[key] = [];
         map[key].push(item);
     }
     return { item: item, reused: false };
+}
+
+// folder settings that are part of how After Effects reads the file (Interpret Footage): alpha and loops.
+// Only for footage that was imported just now – what is in the project already stays as it was set there.
+function _tfInterpret(item, a) {
+    var ms, n;
+    if (!(item instanceof FootageItem)) return;
+    try { ms = item.mainSource; } catch (e) { return; }
+    if (a.alpha) {
+        try {
+            if (ms.hasAlpha) {
+                if (a.alpha === 'straight') ms.alphaMode = AlphaMode.STRAIGHT;
+                else if (a.alpha === 'premul') ms.alphaMode = AlphaMode.PREMULTIPLIED;
+                else if (a.alpha === 'ignore') ms.alphaMode = AlphaMode.IGNORE;
+            }
+        } catch (e1) {}
+    }
+    n = parseInt(a.loop, 10);
+    if (n > 1) { try { if (!ms.isStill) ms.loop = Math.min(9999, n); } catch (e2) {} }
 }
 
 function _tfBlend(name) {
@@ -210,17 +232,53 @@ function _tfFit(layer, comp, item, mode) {
 }
 
 function _tfStyle(layer, comp, item, a) {
-    var bm;
+    var bm, op;
     if (a.blend && a.blend !== 'normal') {
         bm = _tfBlend(a.blend);
         if (bm !== null) { try { layer.blendingMode = bm; } catch (e) {} }
     }
     if (a.fit && a.fit !== 'none') _tfFit(layer, comp, item, a.fit);
+    op = parseFloat(a.opacity);
+    if (op >= 0 && op < 100) { try { layer.property("ADBE Transform Group").property("ADBE Opacity").setValue(op); } catch (e2) {} }
+}
+
+// In/Out set in the panel: only that part of the clip is on the timeline, starting at t
+function _tfTrim(L, item, a, t) {
+    var a0 = parseFloat(a.tin), b0 = parseFloat(a.tout), still = false;
+    if (!(b0 > a0) || !(a0 >= 0)) return false;
+    try { still = (item instanceof FootageItem) && item.mainSource.isStill; } catch (e) {}
+    if (still) return false;
+    try {
+        if (item.duration > 0) b0 = Math.min(b0, item.duration);
+        if (!(b0 > a0)) return false;
+        L.startTime = t - a0;
+        L.inPoint = t;
+        L.outPoint = t + (b0 - a0);
+        return true;
+    } catch (e2) { return false; }
+}
+
+// folder setting "until the end of the comp": the layer lasts from where it starts to the comp's end – footage
+// that is shorter is looped (Interpret Footage > Loop), so it plays again and again until there
+function _tfFill(L, comp, item) {
+    var need, still = false, ms, n;
+    try {
+        need = comp.duration - L.inPoint;
+        if (!(need > 0)) return;
+        try { ms = item.mainSource; still = ms.isStill; } catch (e) { ms = null; }
+        if (ms && !still && item.duration > 0 && (L.outPoint - L.inPoint) < need - comp.frameDuration / 2) {
+            n = Math.ceil((need + (L.inPoint - L.startTime)) / (item.duration / Math.max(1, ms.loop)));
+            if (n > ms.loop) ms.loop = Math.min(9999, n);
+        }
+        L.outPoint = comp.duration;
+    } catch (e2) {}
 }
 
 function _tfAddLayer(comp, item, a, opts, target, at) {
-    var L = comp.layers.add(item), t, still = false, fd, n;
-    if (at !== undefined && at !== null) {
+    var L = comp.layers.add(item), t, still = false, fd, n, seqMode = (at !== undefined && at !== null);
+    if (_tfTrim(L, item, a, seqMode ? at : (opts.atPlayhead ? comp.time : 0))) {
+        // only the part between In and Out, where the layer would have started
+    } else if (seqMode) {
         // "one after another": this layer starts where the previous one ends
         try { L.startTime = at - (L.inPoint - L.startTime); } catch (e4) {}
         // a still image has no length of its own – After Effects makes it as long as the comp, so the next one would
@@ -240,6 +298,7 @@ function _tfAddLayer(comp, item, a, opts, target, at) {
             else L.startTime = t;
         } catch (e2) {}
     }
+    if (a.fill && !seqMode && !(parseFloat(a.tout) > parseFloat(a.tin))) _tfFill(L, comp, item);
     if (target) { try { L.moveBefore(target); } catch (e3) {} }
     _tfStyle(L, comp, item, a);
     return L;
@@ -343,7 +402,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.17.6";
+var TFLIB_HOST_VERSION = "1.18.0";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -591,6 +650,106 @@ function tfLib_toolSources() {
     } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
     return _tfJSON({ ok: true, items: out });
 }
+/* ---------- Sound in space: the sound of a pre-comp ----------
+   After Effects can't hand out the mixed sound of a comp without rendering it. The panel mixes it itself: this
+   lists every piece of sound that plays in the comp (also in comps inside it) – which file, where it starts in the
+   comp, which part of the file, how fast, how loud – and ffmpeg puts them together.
+   Taken into account: in/out, start time, time stretch, audio levels (their value where the piece starts), mute,
+   solo, nested comps. Left out (and said so): time remapping, reversed layers, effects on the sound. */
+function _tfAudioDb(L, t, info) {
+    var p = null, v;
+    try { p = L.property("ADBE Audio Group").property("ADBE Audio Levels"); } catch (e) { p = null; }
+    if (!p) return [0, 0];
+    try {
+        if (p.numKeys > 0) { info.keys = true; v = p.valueAtTime(t, false); }
+        else v = p.value;
+        return [v[0], v[1]];
+    } catch (e2) { return [0, 0]; }
+}
+// A + B * t: where time t of this comp lies in the comp the sound is made for · w0..w1: the part of this comp that
+// is heard · g: levels (dB) of the layers it lies in
+function _tfMixWalk(comp, A, B, w0, w1, g, depth, out, info) {
+    var i, L, n, solo = false, src, k, v0, v1, s0, s1, db;
+    if (depth > 10) { info.msgs.push(comp.name + ": comps nested too deep – left out"); return; }
+    n = comp.numLayers;
+    for (i = 1; i <= n; i++) { try { if (comp.layer(i).solo) { solo = true; break; } } catch (e0) {} }
+    for (i = 1; i <= n; i++) {
+        L = comp.layer(i);
+        try {
+            if (L.hasAudio !== true || !L.audioEnabled) continue;
+            if (solo && !L.solo) continue;
+            try { if (L.guideLayer) continue; } catch (e1) {}
+            src = L.source;
+            if (!src) continue;
+            if (L.timeRemapEnabled) { info.msgs.push(L.name + ": time remap – left out"); continue; }
+            k = L.stretch;
+            if (!(k > 0)) { info.msgs.push(L.name + ": plays backwards – left out"); continue; }
+            v0 = Math.max(L.inPoint, w0, 0);
+            v1 = Math.min(L.outPoint, w1, comp.duration);
+            if (!(v1 > v0 + 0.0005)) continue;
+            db = _tfAudioDb(L, v0, info);
+            s0 = (v0 - L.startTime) * 100 / k;
+            s1 = (v1 - L.startTime) * 100 / k;
+            if (src instanceof CompItem) {
+                _tfMixWalk(src, A + B * L.startTime, B * k / 100, s0, s1, [g[0] + db[0], g[1] + db[1]], depth + 1, out, info);
+                continue;
+            }
+            if (!(src instanceof FootageItem)) continue;
+            try { if (!src.file || !src.hasAudio) continue; } catch (e2) { continue; }
+            if (out.length >= 400) { info.more = true; return; }
+            out.push({ path: String(src.file.fsName), at: A + B * v0, from: Math.max(0, s0), len: s1 - s0, rate: 100 / (k * B), db: [g[0] + db[0], g[1] + db[1]], name: L.name });
+        } catch (e) { info.msgs.push(L.name + ": " + e.toString()); }
+    }
+}
+function _tfCompMix(c, o) {
+    var pieces = [], info = { msgs: [], keys: false, more: false };
+    _tfMixWalk(c, 0, 1, 0, c.duration, [0, 0], 0, pieces, info);
+    if (info.keys) info.msgs.push("audio levels with keyframes: their value where each piece starts is used");
+    if (info.more) info.msgs.push("more than 400 pieces of sound – the rest is left out");
+    o.kind = 'comp';
+    o.name = c.name;
+    o.item = c.id;
+    o.dur = c.duration;
+    o.pieces = pieces;
+    o.msgs = info.msgs;
+    try { o.proj = app.project.file ? String(app.project.file.fsName) : ''; } catch (e) { o.proj = ''; }
+    return o;
+}
+/* What Sound in space works on: the first selected layer with sound in the active comp – a file, or a pre-comp (then
+   its sound is listed piece by piece, see above). Nothing selected there: footage or a comp selected in the Project panel. */
+function tfLib_soundSource() {
+    var comp = _tfActiveComp(), sel, i, L, src, o, noSnd = 0;
+    try {
+        sel = comp ? comp.selectedLayers : [];
+        for (i = 0; i < sel.length; i++) {
+            L = sel[i];
+            src = null;
+            try { src = L.source; } catch (e1) {}
+            if (!src) continue;
+            if (L.hasAudio !== true) { noSnd++; continue; }
+            o = { comp: comp.id, layer: L.index, layerName: L.name };
+            try { o.lid = L.id; o.lin = L.inPoint; o.lout = L.outPoint; o.lst = L.startTime; o.lsx = L.stretch; o.remap = !!L.timeRemapEnabled; } catch (e2) {}
+            if (src instanceof CompItem) return _tfJSON({ ok: true, item: _tfCompMix(src, o) });
+            if (src instanceof FootageItem) {
+                try { if (!src.file) continue; } catch (e3) { continue; }
+                o.kind = 'file';
+                return _tfJSON({ ok: true, item: _tfSrcInfo(src, o) });
+            }
+        }
+        if (sel.length) return _tfJSON({ ok: true, item: null, why: noSnd ? 'The selected layer has no sound.' : 'Select a layer with sound (a clip or a pre-comp).' });
+        sel = app.project.selection;
+        for (i = 0; i < sel.length; i++) {
+            src = sel[i];
+            if (src instanceof CompItem) return _tfJSON({ ok: true, item: _tfCompMix(src, {}) });
+            if (src instanceof FootageItem) {
+                try { if (!src.file || !src.hasAudio) continue; } catch (e4) { continue; }
+                return _tfJSON({ ok: true, item: _tfSrcInfo(src, { kind: 'file' }) });
+            }
+        }
+    } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
+    return _tfJSON({ ok: true, item: null, why: 'Select a layer with sound in the comp – a clip or a pre-comp – (or footage / a comp in the Project panel) first.' });
+}
+
 function _tfItemById(id) {
     var items = app.project.items, i;
     try { return app.project.itemByID(id); } catch (e) {}
@@ -727,6 +886,8 @@ function tfLib_toolResult(json) {
                     ratio = 1;
                     try { if (L.source.width && it.width) ratio = it.width / L.source.width; } catch (e3) {}
                     if (p.kind === 'sound') {
+                        // as fast as the original (the WAV is the file's – or the pre-comp's – sound at normal speed)
+                        try { if (L.stretch > 0 && L.stretch !== 100) nl.stretch = L.stretch; } catch (e10) {}
                         try { nl.startTime = L.startTime; } catch (e4) {}
                         // only the part of the original that is used - plus the reverb tail if it was kept
                         try { if (L.inPoint > nl.inPoint) nl.inPoint = L.inPoint; } catch (e8) {}
