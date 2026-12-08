@@ -95,7 +95,9 @@ function makeZip(file, entries, lie) {
   /* ---------- partial scans ---------- */
   const lib = path.join(base, 'My Library');
   const build = () => {
-    for (let s = 1; s <= 3; s++) for (let e = 1; e <= 4; e++) for (let i = 0; i < 6; i++) touch(path.join(lib, 'show' + s, 'ep' + pad(e, 2), 'clip_' + pad(i) + '.mp4'), 'v' + s + e + i);
+    // every clip its own size: files made within the same millisecond would otherwise look the same (same name,
+    // size and time – the panel then rightly doesn't guess which one moved where)
+    for (let s = 1; s <= 3; s++) for (let e = 1; e <= 4; e++) for (let i = 0; i < 6; i++) touch(path.join(lib, 'show' + s, 'ep' + pad(e, 2), 'clip_' + pad(i) + '.mp4'), 'v'.repeat(10 + s * 100 + e * 10 + i));
     touch(path.join(lib, 'show1', '_library.json'), JSON.stringify({ blendMode: 'screen' }));
     for (let i = 1; i <= 5; i++) touch(path.join(lib, 'renders', 'shotA', 'shotA_' + pad(i) + '.exr'), 'x');
     for (let i = 1; i <= 5; i++) touch(path.join(lib, 'renders', 'shotB', 'shotB_' + pad(i) + '.exr'), 'y');
@@ -666,6 +668,16 @@ function makeZip(file, entries, lie) {
     assert.strictEqual(sec[4], '-inf', 'second 4: ' + sec.join(' '));
     assert.ok(+sec[5] > -40 && +sec[6] > -40, 'sfx: ' + sec.join(' '));
     stop(L);
+  });
+
+  await check('moved files: what looks the same twice is not guessed', async () => {
+    const A = (file, sig, k) => ({ type: 'video', ext: 'mp4', file, sig, size: 4, key: k });
+    // two clip_0000.mp4 of the same size and time are gone, two are new: nothing is paired
+    let p = Core.matchMoved([A('clip_0000.mp4', '4-1-1', 'a'), A('clip_0000.mp4', '4-1-1', 'b')], [A('clip_0000.mp4', '4-1-1', 'c'), A('opening.mp4', '4-1-1', 'd')]);
+    assert.deepStrictEqual(p, []);
+    // one by name, one renamed
+    p = Core.matchMoved([A('clip_0000.mp4', '4-1-1', 'a'), A('clip_0001.mp4', '5-1-1', 'b')], [A('clip_0000.mp4', '4-1-1', 'c'), A('opening.mp4', '5-1-1', 'd')]);
+    assert.deepStrictEqual(p.map(x => x.from.key + '>' + x.to.key), ['a>c', 'b>d']);
   });
 
   await check('keys as they are saved', async () => {

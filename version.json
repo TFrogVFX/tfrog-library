@@ -1,6 +1,6 @@
 {
   "version": "1.18.0",
-  "notes": "In/Out per clip, Sound in space Simple/Advanced with looks and pre-comps, every clip of a scene pack before importing, tags and thumbnails follow moved files, faster big libraries, updates from releases",
+  "notes": "In/Out per clip · Sound in space: Simple/Advanced, looks, pre-comps · every clip of a scene pack before importing · tags and thumbnails follow moved files · faster with big libraries · updates from releases",
   "files": [
     {
       "path": "index.html",
