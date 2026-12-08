@@ -66,6 +66,7 @@
     // the label colors and names as set in AE › Preferences › Labels
     setTimeout(() => readAeLabels(true), 800);
     S.view = L.settings.lastView || { kind: 'all' };
+    if (S.view.kind === 'pack' && !packGet(S.view.id)) S.view = { kind: 'packs' };
     bindUI();
     applyPrefs();
     applyTheme();
@@ -75,7 +76,7 @@
     window.addEventListener('focus', () => { refreshAeNames(); refreshInProject(); if (Date.now() - lblAt > 1500) readAeLabels(true); });
     document.documentElement.addEventListener('mouseenter', () => { refreshAeNames(); refreshInProject(); });
     L.on('info', onInfo);
-    L.on('thumb', a => { refreshCard(a.key); onThumbForHover(a); });
+    L.on('thumb', a => { refreshCard(a.key); onThumbForHover(a); if (S.view.kind === 'packs') packsLater(); });
     L.on('meta', a => refreshCard(a.key));
     L.on('preview', a => onPreviewReady(a));
     L.on('progress', throttle(status, 250));
@@ -335,12 +336,18 @@
       if (e.target.closest('[data-act="clearAi"]')) { clearAi(); return; }
       if (e.target.closest('[data-act="aiDup"]')) { if (S.ai) { S.ai.all = !S.ai.all; S.ai.open.clear(); renderGrid(); } return; }
       if (e.target.closest('[data-act="aiBack"]')) { backToAi(); return; }
+      const pa = e.target.closest('[data-pact]');
+      if (pa) { packAct(pa.dataset.pact); return; }
       const sc = e.target.closest('[data-act="aiScope"]');
       if (sc) { if ($('#pop').classList.contains('on')) closePop(); else openAiScope(sc); return; }
       const sp = e.target.closest('span[data-rel]');
       if (sp) setView({ kind: 'folder', rootPath: sp.dataset.root, rel: sp.dataset.rel });
     });
+    $('#empty').addEventListener('click', e => { const b = e.target.closest('[data-pact]'); if (b) packAct(b.dataset.pact); });
     $('#empty').addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) runAct(b.dataset.act); });
+    const pk = $('#packs');
+    pk.addEventListener('click', e => { const c = e.target.closest('.pkc'); S.pkSel = c ? c.dataset.pk : null; pk.querySelectorAll('.pkc').forEach(x => x.classList.toggle('sel', x.dataset.pk === S.pkSel)); });
+    pk.addEventListener('dblclick', e => { const c = e.target.closest('.pkc'); if (c) openPack(c.dataset.pk); });
     grid.addEventListener('pointerdown', onPointerDown);
     grid.addEventListener('mousemove', onGridMove);
     document.addEventListener('pointermove', onPointerMove);
@@ -744,6 +751,8 @@
     }
     if (v.kind === 'fav') base = L.settings.favorites.map(k => L.get(k)).filter(Boolean);
     else if (v.kind === 'coll') base = vfKeys(v.id).map(k => L.get(k)).filter(Boolean);
+    else if (v.kind === 'packs') return [];
+    else if (v.kind === 'pack') base = packGet(v.id) ? packClips(packGet(v.id)) : [];
     else if (v.kind === 'recent') base = L.settings.recent.map(k => L.get(k)).filter(Boolean);
     else if (v.kind === 'folder') {
       const rec = subOn(v) || !!S.q;
@@ -781,6 +790,7 @@
     renderEmpty();
     wrap.scrollTop = st;
     renderRange(true);
+    renderPacks();
     status();
   }
   function layoutGrid() {
@@ -972,6 +982,17 @@
     if (v.kind === 'all') { el.innerHTML = '<b>All assets</b>'; return; }
     if (v.kind === 'fav') { el.innerHTML = '<b>Favorites</b>'; return; }
     if (v.kind === 'recent') { el.innerHTML = '<b>Recently used</b>'; return; }
+    if (v.kind === 'packs') {
+      el.innerHTML = '<b>▣ Scene packs</b> <span class="hint">– ' + plural(packs().length, 'pack') + ', only in Library</span> <span data-pact="new">+ New …</span> <span data-pact="import">Import …</span>';
+      return;
+    }
+    if (v.kind === 'pack') {
+      const p = packGet(v.id), n = p ? packClips(p).length : 0, miss = p ? p.keys.length - n : 0;
+      el.innerHTML = '<span data-pact="list">▣ Scene packs</span> › <b>' + esc(p ? p.name : '–') + '</b>' + (p ? ' <span class="hint">· ' + plural(n, 'clip') + (p.by ? ' · by ' + esc(p.by) : '') + '</span>' : '') +
+        (miss ? ' <span data-pact="clean"' + TIP(plural(miss, 'clip') + ' of this pack are not in the library right now (moved, renamed, deleted – or its library folder is not loaded). Click to take them out of the pack.') + '>⚠ ' + miss + ' not found</span>' : '') +
+        (p ? ' <span data-pact="export"' + TIP('Make a .scenepack file of it to share') + '>⇪ Export …</span>' : '');
+      return;
+    }
     if (v.kind === 'coll') { const ch = vfChain(v.id); el.innerHTML = '<b>▦ ' + (ch.length ? ch.map(c => esc(c.name)).join(' › ') : 'Folder') + '</b> <span class="hint">– only in Library</span>'; return; }
     let h = '';
     const segs = vChain(v.rootPath, v.rel).map(x => ({ root: x.root, rel: x.rel, name: folderLabel(x.root, x.rel, diskName(x.root, x.rel)) }));
@@ -995,6 +1016,8 @@
       else if (S.view.kind === 'fav') h = 'No favorites yet.<br>Right-click an asset → <b>Add to favorites</b> (or press F).';
       else if (S.view.kind === 'recent') h = 'Nothing used yet.';
       else if (S.filt.size) h = 'Nothing matches the filter buttons that are on.';
+      else if (S.view.kind === 'packs') h = packs().length ? '' : 'No scene packs yet.<br>Make one, then right-click clips anywhere in the library › <b>Add to scene pack</b>.<br><button class="btn pri" data-pact="new">New scene pack …</button> <button class="btn" data-pact="import">Import scene pack …</button>';
+      else if (S.view.kind === 'pack') h = 'This scene pack is empty.<br>Right-click clips anywhere in the library › <b>Add to scene pack</b>.';
       else if (S.view.kind === 'coll') h = 'This folder is empty.<br>Drag clips onto it on the left,<br>or right-click clips → <b>Add to My folders</b>.';
       else if (S.view.kind === 'folder') h = 'This folder is empty.<br>Drop files from Explorer here<br><button class="btn" data-act="addFiles">Add files …</button> <button class="btn" data-act="openFolder">Open folder</button>';
       else h = 'No assets found.';
@@ -1011,7 +1034,7 @@
     let l;
     if (L.scanning) l = 'Scanning …';
     else {
-      l = plural(S.list.length, 'asset');
+      l = S.view.kind === 'packs' && !S.ai ? plural(packs().length, 'scene pack') : plural(S.list.length, 'asset');
       if (S.sel.size) l += ' · ' + S.sel.size + ' selected';
     }
     $('#stLeft').textContent = l;
@@ -1619,7 +1642,7 @@
         { label: 'New subfolder …', act: () => newVfAsk(c.id) },
         { label: 'Rename …', act: () => renameColl(c) },
         { label: 'Folder settings …', hint: 'blend / scale / color', act: () => vfSettings(c) },
-        { label: 'Create scene pack …', hint: 'to share', act: () => createPack(vfKeys(c.id).map(k => L.get(k)).filter(Boolean), { name: c.name }) },
+        { label: 'Add to scene pack …', act: () => packMenu(e, vfKeys(c.id).map(k => L.get(k)).filter(Boolean), { name: c.name }) },
         { label: 'Move to the top', act: () => vfMove(c.id, null), dis: !c.parent },
         { sep: true },
         { label: 'Delete folder', hint: 'files stay', act: () => deleteColl(c) }
@@ -1640,7 +1663,7 @@
       { label: 'Open in Explorer', act: () => L.openFolder(dir) },
       { label: 'New subfolder …', act: () => newFolder(dir) },
       { label: 'Add files …', act: () => addFiles(dir) },
-      { label: 'Create scene pack …', hint: 'to share', act: () => createPack(folderAssetsOnDisk(root, rel), { base: dir, name: folderLabel(root, rel, diskName(root, rel)), folders: L.packFolderCfgs(dir) }) },
+      { label: 'Add to scene pack …', act: () => packMenu(e, folderAssetsOnDisk(root, rel), { base: dir, name: folderLabel(root, rel, diskName(root, rel)) }) },
       { label: 'Import scene pack …', hint: 'into this folder', act: () => pickPackFile(dir) },
       { sep: true },
       { label: 'Folder settings …', hint: 'blend / fit', act: () => folderSettings(root, rel) },
@@ -1667,8 +1690,9 @@
 
   /* ================= Grid context menu ================= */
   function onGridContext(e) {
-    const c = cardOf(e);
     e.preventDefault();
+    if (S.view.kind === 'packs' && !S.ai) { packsContext(e); return; }
+    const c = cardOf(e);
     if (!c) {
       const dir = currentDir();
       showMenu(e, [
@@ -1727,7 +1751,8 @@
     items.push({ label: '', row: LABELS.slice(8).map(ldot) });
     items.push({ label: 'Tags …', hint: 'T', act: () => tagsDialog(list) });
     items.push({ label: 'Add to My folders …', hint: 'only in Library', act: () => collMenu(e, list) });
-    items.push({ label: 'Create scene pack …', hint: 'to share', act: () => createPack(list, { name: packNameFor(list) }) });
+    items.push({ label: 'Add to scene pack …', hint: packs().length ? String(packs().length) : '', act: () => packMenu(e, list) });
+    if (S.view.kind === 'pack' && !S.ai) items.push({ label: 'Remove from this scene pack', hint: 'file stays', act: () => removeFromPack(S.view.id, list) });
     if (S.view.kind === 'coll' && !S.ai) items.push({ label: 'Remove from this folder', hint: 'file stays', act: () => removeFromColl(S.view.id, list) });
     const placed = list.filter(x => x.vroot);
     if (placed.length) items.push({ label: 'Back to its own folder', hint: 'where it is on disk', act: () => unplaceAssets(placed) });
@@ -1751,8 +1776,10 @@
     ].concat(list ? [] : [
       { sep: true },
       { label: 'Color correct selected layers', hint: 'beta', act: () => colorCorrect(false) },
-      { sep: true },
-      { label: 'Import scene pack …', act: () => pickPackFile(null) }
+      { head: 'Scene packs' },
+      { label: 'My scene packs', hint: String(packs().length), sub: true, act: () => setView({ kind: 'packs' }) },
+      { label: 'New scene pack …', sub: true, act: () => newPackAsk() },
+      { label: 'Import scene pack …', sub: true, act: () => pickPackFile(null) }
     ]);
   }
 
@@ -1763,6 +1790,7 @@
     const v = S.view;
     if (v.kind === 'folder') return folderLabel(v.rootPath, v.rel, diskName(v.rootPath, v.rel));
     if (v.kind === 'coll') { const c = vfGet(v.id); if (c) return c.name; }
+    if (v.kind === 'pack') { const p = packGet(v.id); if (p) return p.name; }
     const a = list[0];
     return a ? (Core.path.basename(a.dir) || a.name) : 'Scene pack';
   }
@@ -1792,8 +1820,8 @@
     const res = await openModal('Create scene pack',
       '<div class="fr"><label>Name</label><input id="pkName" type="text" value="' + esc(name0) + '"></div>' +
       '<div class="fr"><label>Made by</label><input id="pkBy" type="text" value="' + esc(s.packCreator || '') + '" placeholder="your name"></div>' +
-      '<div class="fr"><label>Tags</label><input id="pkTags" type="text" placeholder="e.g. violet evergarden, rain, letters"></div>' +
-      '<p class="hint">' + plural(inf.n, 'clip') + ' · ' + bytesTxt(inf.bytes) + (inf.ai ? ' · ' + inf.ai + ' in the AI index' : '') + ' – with their tags, ratings, labels, audio track names and thumbnails.</p>' +
+      '<div class="fr"><label>Tags</label><input id="pkTags" type="text" value="' + esc((o.tags || []).join(', ')) + '" placeholder="e.g. violet evergarden, rain, letters"></div>' +
+      '<p class="hint">' + plural(inf.n, 'clip') + ' · ' + bytesTxt(inf.bytes) + (inf.ai ? ' · ' + inf.ai + ' in the AI index' : '') + ' – with their tags, ratings, labels, audio track names and thumbnails.' + (o.missing ? ' <b>' + o.missing + ' not found</b> – not in the library right now, they stay out.' : '') + '</p>' +
       '<h3>Size</h3>' +
       radio('orig', 'Original files', '– exact copies (' + bytesTxt(inf.bytes) + '). Videos hardly get smaller in a ZIP.', true) +
       radio('small', 'Smaller', vids ? '– the ' + plural(vids, 'video') + ' become H.264 while packing: smaller file, a bit lower quality, takes a while.' : '– nothing to make smaller here', false) +
@@ -1841,6 +1869,7 @@
         }
       });
       pm.close();
+      if (o.done) o.done(res, file);
       const go = await openModal('Scene pack ready',
         '<p><b>' + esc(res.name) + '</b> – ' + plural(r.count, 'clip') + ' · ' + bytesTxt(r.bytes) + (r.ai ? ' · AI index for ' + r.ai : '') + '</p><p class="hint mono">' + esc(file) + '</p>' +
         '<p class="hint">Whoever gets it drops the file on their Library panel (or right-click a folder › Import scene pack).</p>',
@@ -1878,13 +1907,14 @@
       '<div class="fr"><label>Into</label><select id="pkDir">' + dirs.map(dopt).join('') + '<option value="pick">Choose a folder …</option></select></div>' +
       '<div class="fr"><label>New folder</label><input id="pkSub" type="text" value="' + esc(String(info.name || 'Scene pack').replace(/[\\/:*?"<>|]/g, '_').trim()) + '" placeholder="(none – straight into it)"></div>' +
       '<p class="hint" id="pkWhere"></p>' +
+      '<label class="schk"' + TIP('The clips go into your library either way. With this it also shows up under Tools › Scene packs – to add more clips or share it again.') + '><input type="checkbox" id="pkMine" checked><span>Also put it in my scene packs <span class="hint">(Tools › Scene packs)</span></span></label>' +
       '<label class="schk"><input type="checkbox" id="pkMeta" checked><span>Tags, ratings, labels and the picked audio tracks</span></label>' +
       (nAi ? '<label class="schk"' + TIP(aiOk ? 'AI search finds these clips right away – no indexing.' : 'The pack was indexed with another AI model (' + info.ai.model + ') – AI search indexes the clips again.') + '><input type="checkbox" id="pkAi"' + (aiOk ? ' checked' : ' disabled') + '><span>AI search index <span class="hint">' + (aiOk ? '(' + nAi + ' clips)' : '– another AI model, indexed again') + '</span></span></label>' : '') +
       '<p class="hint pk-note">' + esc(info.note || Core.PACK_NOTE) + '</p>',
       [{ label: 'Cancel', value: null }, {
         label: 'Import', pri: true, value: md => {
           const v = $('#pkDir', md).value, dir = dirs[+v];
-          return dir ? { dir, sub: $('#pkSub', md).value.replace(/[\\/:*?"<>|]/g, '_').trim(), meta: $('#pkMeta', md).checked, ai: !!($('#pkAi', md) && $('#pkAi', md).checked) } : null;
+          return dir ? { dir, sub: $('#pkSub', md).value.replace(/[\\/:*?"<>|]/g, '_').trim(), meta: $('#pkMeta', md).checked, mine: $('#pkMine', md).checked, ai: !!($('#pkAi', md) && $('#pkAi', md).checked) } : null;
         }
       }], md => {
         md.querySelector('.dlg').classList.add('wide');
@@ -1922,16 +1952,182 @@
       });
       pm.close();
       await L.scanAll();
+      const mine = res.mine ? packFromImport(info, r.files || [], dest) : null;
       if (r.root) {
         const rel = Core.path.relative(r.root, dest).replace(/\\/g, '/');
         if (rel === '' || L.roots.some(x => x.path === r.root)) setView({ kind: 'folder', rootPath: r.root, rel: rel === '.' ? '' : rel });
       }
-      toast(plural(r.count, 'clip') + ' imported' + (r.skipped ? ' (' + r.skipped + ' file' + (r.skipped > 1 ? 's were' : ' was') + ' there already)' : '') + (r.added ? ' – new library folder' : ''));
+      toast(plural(r.count, 'clip') + ' imported' + (r.skipped ? ' (' + r.skipped + ' file' + (r.skipped > 1 ? 's were' : ' was') + ' there already)' : '') + (r.added ? ' – new library folder' : '') + (mine ? ' · also in Tools › Scene packs' : ''));
     } catch (e) {
       pm.close();
       if (e.stopped) { toast('Import stopped – what was unpacked stays in ' + dest + '.'); L.scanAll(); }
       else toast('Scene pack: ' + e.message, true);
     }
+  }
+
+  /* ---- My scene packs (Tools › Scene packs): lists of clips, only in Library – independent of the library folders.
+     Add clips any time (it says when one is in it already), open one with a double-click, export it as a .scenepack to share. ---- */
+  const packs = () => L.settings.packs || (L.settings.packs = []);
+  const packGet = id => packs().find(p => p.id === id) || null;
+  const packClips = p => p.keys.map(k => L.get(k)).filter(Boolean);
+  const PACKABLE = /^(video|image|sequence|audio)$/;
+  // the same clip: the same file – or a copy of it somewhere else (same name, size and time; a copy keeps the time)
+  const sameClip = a => (a.file + '|' + (a.type === 'sequence' && a.seq ? a.seq.count + 'f|' : '') + a.size + '|' + Math.floor(a.mtime / 1000)).toLowerCase();
+  function newPackObj(name, o) {
+    const p = Object.assign({ id: 'p' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), name: String(name).trim() || 'Scene pack', keys: [], created: Date.now() }, o || {});
+    packs().push(p);
+    L.saveSettings();
+    return p;
+  }
+  async function newPackAsk(list, o) {
+    o = o || {};
+    const nm = await askText('New scene pack', 'Name', o.name || (list && list.length ? packNameFor(list) : ''));
+    if (!nm || !nm.trim()) return null;
+    const p = newPackObj(nm, o.base ? { base: o.base } : null);
+    if (list && list.length) addToPack(p.id, list);
+    else openPack(p.id);
+    return p;
+  }
+  function addToPack(id, list) {
+    const p = packGet(id);
+    if (!p) return;
+    const ks = new Set(p.keys), same = new Set(packClips(p).map(sameClip));
+    const dup = [];
+    let n = 0, other = 0;
+    for (const a of list) {
+      if (!PACKABLE.test(a.type)) { other++; continue; }
+      if (ks.has(a.key) || same.has(sameClip(a))) { dup.push(a); continue; }
+      p.keys.push(a.key); ks.add(a.key); same.add(sameClip(a)); n++;
+    }
+    if (n) { L.saveSettings(); if (S.view.kind === 'pack' && S.view.id === id) renderGrid(true); if (S.view.kind === 'packs') renderPacks(); }
+    const to = '“' + p.name + '”';
+    let t;
+    if (n) t = (n === 1 && list.length === 1 ? '“' + list[0].name + '”' : plural(n, 'clip')) + ' added to ' + to + (dup.length ? ' – ' + dup.length + ' ' + (dup.length > 1 ? 'were' : 'was') + ' in it already' : '');
+    else if (dup.length === 1) t = '“' + dup[0].name + '” is in ' + to + ' already';
+    else if (dup.length) t = 'All ' + dup.length + ' are in ' + to + ' already';
+    else t = 'Only videos, pictures, image sequences and sounds go into a scene pack.';
+    if (other && (n || dup.length)) t += ' (' + plural(other, 'preset/project') + ' can\'t go in)';
+    toast(t, !n);
+  }
+  function removeFromPack(id, list) {
+    const p = packGet(id);
+    if (!p) return;
+    const ks = new Set(list.map(a => a.key));
+    p.keys = p.keys.filter(k => !ks.has(k));
+    L.saveSettings();
+    S.sel.clear();
+    renderGrid(true);
+    toast(plural(list.length, 'clip') + ' taken out of “' + p.name + '” – the files stay');
+  }
+  // right-click › Add to scene pack: the packs (✓ = in it already) + a new one
+  function packMenu(e, list, o) {
+    o = o || {};
+    list = list.filter(a => PACKABLE.test(a.type));
+    if (!list.length) { toast('Only videos, pictures, image sequences and sounds go into a scene pack.', true); return; }
+    const items = [{ head: 'Add ' + (list.length > 1 ? list.length + ' clips ' : '') + 'to a scene pack' }];
+    packs().forEach(p => {
+      const ks = new Set(p.keys), inN = list.filter(a => ks.has(a.key)).length;
+      items.push({ label: (inN === list.length ? '✓ ' : '    ') + p.name, sub: true, hint: inN && inN < list.length ? inN + ' of ' + list.length + ' in it' : plural(p.keys.length, 'clip'), act: () => addToPack(p.id, list) });
+    });
+    if (packs().length) items.push({ sep: true });
+    items.push({ label: 'New scene pack …', act: () => newPackAsk(list, o) });
+    showMenu(e, items);
+  }
+  function openPack(id) { S.pkSel = id; setView({ kind: 'pack', id }); }
+  function exportPack(p) {
+    const list = packClips(p);
+    if (!list.length) { toast('“' + p.name + '” has no clips' + (p.keys.length ? ' that are in the library right now' : '') + '.', true); return; }
+    const base = p.base && L.fileExists(p.base) ? p.base : null;   // made from a folder: its subfolders + folder settings go along
+    createPack(list, {
+      name: p.name, base, folders: base ? L.packFolderCfgs(base) : [], tags: p.tags, missing: p.keys.length - list.length,
+      done: (res, file) => { p.tags = res.tags; p.file = file; p.exported = Date.now(); L.saveSettings(); }
+    });
+  }
+  async function renamePack(p) {
+    const nm = await askText('Rename scene pack', 'Name', p.name);
+    if (!nm || !nm.trim()) return;
+    p.name = nm.trim();
+    L.saveSettings();
+    renderCrumb();
+    renderPacks();
+  }
+  async function deletePack(p) {
+    const ok = await openModal('Delete scene pack', 'Delete the scene pack <b>' + esc(p.name) + '</b>?<br><span class="hint">Only the list in the Library – the clips and exported .scenepack files stay.</span>',
+      [{ label: 'Cancel', value: false }, { label: 'Delete', pri: true, value: true }]);
+    if (!ok) return;
+    L.settings.packs = packs().filter(x => x !== p);
+    L.saveSettings();
+    if (S.view.kind === 'pack' && S.view.id === p.id) setView({ kind: 'packs' }); else renderGrid(true);
+  }
+  function packAct(act) {
+    const p = S.view.kind === 'pack' ? packGet(S.view.id) : null;
+    if (act === 'list') setView({ kind: 'packs' });
+    else if (act === 'new') newPackAsk();
+    else if (act === 'import') pickPackFile(null);
+    else if (act === 'export' && p) exportPack(p);
+    else if (act === 'clean' && p) {
+      const n0 = p.keys.length;
+      p.keys = p.keys.filter(k => L.get(k));
+      L.saveSettings();
+      renderGrid(true);
+      toast(plural(n0 - p.keys.length, 'clip') + ' that were not found taken out of “' + p.name + '”');
+    }
+  }
+  function packsContext(e) {
+    const c = e.target.closest && e.target.closest('.pkc');
+    const p = c && packGet(c.dataset.pk);
+    if (!p) {
+      showMenu(e, [{ label: 'New scene pack …', act: () => newPackAsk() }, { label: 'Import scene pack …', act: () => pickPackFile(null) }]);
+      return;
+    }
+    S.pkSel = p.id;
+    $('#packs').querySelectorAll('.pkc').forEach(x => x.classList.toggle('sel', x.dataset.pk === p.id));
+    showMenu(e, [
+      { label: 'Open', hint: 'double-click', act: () => openPack(p.id) },
+      { label: 'Export …', hint: 'to share', act: () => exportPack(p) },
+      ...(p.file && L.fileExists(p.file) ? [{ label: 'Show last export in Explorer', act: () => L.reveal(p.file) }] : []),
+      { sep: true },
+      { label: 'Rename …', act: () => renamePack(p) },
+      { label: 'Delete …', hint: 'clips stay', act: () => deletePack(p) }
+    ]);
+  }
+  // the packs as cards: up to 4 clips as the cover
+  function renderPacks() {
+    const el = $('#packs');
+    const on = S.view.kind === 'packs' && !S.ai;
+    el.classList.toggle('on', on);
+    if (!on) { if (el.firstChild) el.textContent = ''; return; }
+    const q = norm(S.q || '').trim();
+    const list = packs().filter(p => !q || norm(p.name + ' ' + (p.by || '') + ' ' + (p.tags || []).join(' ')).indexOf(q) >= 0);
+    el.innerHTML = list.map(p => {
+      const cl = packClips(p), miss = p.keys.length - cl.length;
+      const cov = cl.slice(0, 4).map(a => {
+        const t = L.thumbFor(a);
+        if (!t && L.thumbState(a) === 'pending') L.prioritize(a);
+        return t ? '<img src="' + esc(Core.fileUrl(t.path) + '?v=' + t.v) + '" alt="" draggable="false">' : '<i>' + esc(phLabel(a)) + '</i>';
+      }).join('');
+      const tip = [p.name, plural(cl.length, 'clip') + (miss ? ' · ' + miss + ' not found' : ''), p.by ? 'by ' + p.by : '', p.exported ? 'Exported ' + new Date(p.exported).toLocaleDateString() : '', 'Double-click: open · right-click: export, rename, delete'].filter(Boolean).join('\n');
+      return '<div class="card pkc' + (S.pkSel === p.id ? ' sel' : '') + '" data-pk="' + esc(p.id) + '"' + TIP(tip) + '><div class="th"><div class="pk-cov n' + Math.min(4, cl.length) + '">' + cov + '</div>' +
+        '<span class="b b-type">PACK</span><span class="b b-dur">' + cl.length + (miss ? ' ⚠' : '') + '</span></div><div class="nm">' + esc(p.name) + '</div></div>';
+    }).join('');
+    if (q && !list.length) el.innerHTML = '<p class="hint">No scene pack called “' + esc(S.q) + '”.</p>';
+  }
+  const packsLater = debounce(() => { if (S.view.kind === 'packs') renderPacks(); }, 400);
+  // an imported pack, also as one of my scene packs (imported again: the same one gets the new clips)
+  function packFromImport(info, files, dest) {
+    const keys = [];
+    files.forEach(f => { const a = L.get(Core.normKey(f)); if (a && keys.indexOf(a.key) < 0) keys.push(a.key); });
+    if (!keys.length) return null;
+    const name = String(info.name || 'Scene pack').trim();
+    const lc = name.toLowerCase(), sameName = x => { const n = x.name.toLowerCase(); return n === lc || (n.indexOf(lc + ' (') === 0 && /^ \(\d+\)$/.test(n.slice(lc.length))); };
+    let p = packs().find(x => sameName(x) && x.keys.some(k => keys.indexOf(k) >= 0));
+    if (p) { keys.forEach(k => { if (p.keys.indexOf(k) < 0) p.keys.push(k); }); L.saveSettings(); }
+    else {
+      let nm = name, i = 2;
+      while (packs().some(x => x.name.toLowerCase() === nm.toLowerCase())) nm = name + ' (' + i++ + ')';
+      p = newPackObj(nm, { keys, base: dest, by: info.creator || '', tags: (info.tags || []).slice(), from: 'import' });
+    }
+    return p;
   }
 
   /* ---- Color correct (experimental): Levels (Individual Controls) on the selected layers, R/G/B input
@@ -4038,5 +4234,5 @@
   }
 
   // for tests
-  window.__tfrog = { S, get L() { return L; }, render, insert, segsFor, refreshAeNames, aeTree, refreshInProject, editFilter, tagsDialog };
+  window.__tfrog = { S, get L() { return L; }, render, insert, segsFor, refreshAeNames, aeTree, refreshInProject, editFilter, tagsDialog, importPackFile };
 })();

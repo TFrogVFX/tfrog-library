@@ -1688,7 +1688,7 @@
         try { writeJsonSync(path.join(this.dir, 'settings.json'), s); } catch (e) { /* saved later */ }
       }
       this.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), s && typeof s === 'object' ? s : {});
-      ['favorites', 'recent', 'roots', 'collections', 'filters'].forEach(k => { if (!Array.isArray(this.settings[k])) this.settings[k] = []; });
+      ['favorites', 'recent', 'roots', 'collections', 'filters', 'packs'].forEach(k => { if (!Array.isArray(this.settings[k])) this.settings[k] = []; });
       if (!this.settings.expanded || typeof this.settings.expanded !== 'object') this.settings.expanded = {};
       ['rootOpts', 'subView'].forEach(k => { if (!this.settings[k] || typeof this.settings[k] !== 'object') this.settings[k] = {}; });
       if (!Array.isArray(this.settings.aiScope)) this.settings.aiScope = [];
@@ -2758,7 +2758,7 @@
       for (const r of this.roots) if (r.tree) (function walk(n) { nodes.set(r.path + '\n' + n.rel, n); n.children.forEach(walk); })(r.tree);
       for (const a of this.assets) {
         if (a.diskCfg) { a.cfg = a.diskCfg; delete a.diskCfg; }
-        delete a.vroot; delete a.vrel;
+        delete a.vroot; delete a.vrel; delete a._h;
         const p = pl[a.key], nd = p && nodes.get(p.root + '\n' + p.rel);
         if (!nd || (p.root === a.root && p.rel === (a.folder || ''))) continue;   // its folder is gone (for now): shown where it is
         a.vroot = p.root; a.vrel = p.rel;

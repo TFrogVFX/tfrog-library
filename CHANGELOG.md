@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.17.0
+- **My scene packs:** *Tools › Scene packs* shows your scene packs as cards in the grid's columns (up to four clips as the cover). Double-click one to go in and see what's in it. They're lists only in the Library, separate from the library folders – nothing is copied or moved.
+- **Fill them over time:** right-click clips, a folder or one of My folders › *Add to scene pack …* › a pack (✓ = already in it) or *New scene pack …*. A clip that's in it already (or a copy of it) isn't added twice – the panel tells you. Inside a pack: right-click › *Remove from this scene pack*.
+- **Export when you want to share it:** right-click a pack › *Export …* (or *⇪ Export …* at the top inside it) makes the `.scenepack` file. Tags and the last file are remembered for the next export.
+- **Import:** *Also put it in my scene packs* (on by default) – the clips go into the library and the pack shows up under Tools › Scene packs; switch it off for the library only. Importing the same pack again adds to it instead of making a second one.
+
 ## 1.16.4
 - **Dragging clips onto a folder changes only the Library:** drop clips on a folder in the left bar and they show up there (with that folder's settings, and they go into its folder in After Effects) – **on disk nothing moves any more**. The tooltip says where the file really is (*On disk: …*). Drop them back on their own folder – or right-click › *Back to its own folder* – to undo it. While you drag over a folder the preview says *only in Library – not on disk*.
 - **Grid:** the cards are no longer measured while the panel is hidden (e.g. right after an update), which could leave the grid empty.
