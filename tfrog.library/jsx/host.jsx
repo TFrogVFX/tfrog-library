@@ -1,5 +1,5 @@
 /*  Library (tfrog) — host.jsx (ExtendScript / ES3)
-    Import, insert into the active comp, replace, presets, clean-up after drag & drop. */
+    Import, insert into the active comp, replace, presets, sorting the project, results of the tools. */
 
 /* ---------- JSON (ExtendScript has none) ---------- */
 function _tfQ(s) {
@@ -173,6 +173,9 @@ function _tfImport(a, opts, map) {
     item = app.project.importFile(io);
     try { item.parentFolder = _tfTargetFolder(opts, a.folder, a.segs); } catch (e2) {}
     if (a.itemName) { try { item.name = a.itemName; } catch (e3) {} }
+    // an image sequence comes in with the frame rate from AE's preferences (Import > Sequence Footage, 30 by default):
+    // with a frame rate set in the panel (folder settings, or Settings > After Effects) it gets that one
+    if (a.type === 'sequence' && a.fps > 0) { try { item.mainSource.conformFrameRate = a.fps; } catch (e4) {} }
     if (item instanceof FootageItem) {
         if (!map[key]) map[key] = [];
         map[key].push(item);
@@ -216,10 +219,19 @@ function _tfStyle(layer, comp, item, a) {
 }
 
 function _tfAddLayer(comp, item, a, opts, target, at) {
-    var L = comp.layers.add(item), t, still = false;
+    var L = comp.layers.add(item), t, still = false, fd, n;
     if (at !== undefined && at !== null) {
         // "one after another": this layer starts where the previous one ends
         try { L.startTime = at - (L.inPoint - L.startTime); } catch (e4) {}
+        // a still image has no length of its own – After Effects makes it as long as the comp, so the next one would
+        // start at the end of the comp. It gets the length from the settings (whole frames of the comp).
+        try {
+            if (opts.still > 0 && (item instanceof FootageItem) && item.mainSource.isStill) {
+                fd = comp.frameDuration;
+                n = Math.max(1, Math.round(opts.still / fd));
+                L.outPoint = L.inPoint + n * fd;
+            }
+        } catch (e5) {}
     } else if (opts.atPlayhead) {
         t = comp.time;
         try { still = (item instanceof FootageItem) && item.mainSource.isStill; } catch (e) {}
@@ -336,14 +348,6 @@ function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
 
-function tfLib_maxId() {
-    try {
-        var m = 0, items = app.project.items, i, id;
-        for (i = 1; i <= items.length; i++) { id = items[i].id; if (id > m) m = id; }
-        return _tfJSON({ ok: true, maxId: m });
-    } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
-}
-
 /* mode: insert | import | replace */
 function tfLib_insert(json) {
     _tfTags = null;
@@ -429,135 +433,6 @@ function tfLib_insert(json) {
     return _tfJSON(r);
 }
 
-/* After a native drag & drop: move new items into the library project folder,
-   merge duplicates, apply blend/fit to the freshly dropped layers. */
-function tfLib_postDrop(json) {
-    _tfTags = null;
-    var r = { ok: true, merged: 0, moved: 0, styled: 0 };
-    var p, opts, since, map, comp, i, j, n, u, l, s, a, list, olds, news, canon, it, used, cc, L, sel, L2;
-    try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
-    opts = p.opts || {};
-    since = p.sinceId;
-    if (since === undefined || since === null) return _tfJSON({ ok: false, error: "sinceId missing" });
-
-    app.beginUndoGroup("Library: Drop");
-    try {
-        map = _tfFootageMap();
-        comp = _tfActiveComp();
-        for (i = 0; i < p.assets.length; i++) {
-            a = p.assets[i];
-            list = map[_tfNorm(a.path)];
-            if (!list) continue;
-            olds = []; news = [];
-            for (j = 0; j < list.length; j++) { if (list[j].id > since) news.push(list[j]); else if (_tfSameKind(list[j], a)) olds.push(list[j]); }
-            if (!news.length) continue;
-            canon = olds.length ? olds[0] : null;
-            for (n = 0; n < news.length; n++) {
-                it = news[n];
-                if (canon) {
-                    used = it.usedIn;
-                    for (u = 0; u < used.length; u++) {
-                        cc = used[u];
-                        for (l = 1; l <= cc.numLayers; l++) {
-                            L = cc.layer(l);
-                            try { if (L.source && L.source.id === it.id) L.replaceSource(canon, false); } catch (e1) {}
-                        }
-                    }
-                    try { it.remove(); r.merged++; } catch (e2) {}
-                } else {
-                    canon = it;
-                    try { it.parentFolder = _tfTargetFolder(opts, a.folder, a.segs); r.moved++; } catch (e3) {}
-                    // a dropped sequence arrives as its first frame (still) -> turn it into the sequence
-                    if (a.type === 'sequence') {
-                        try { if (it.mainSource.isStill) { it.replaceWithSequence(new File(a.path), false); r.sequenced = (r.sequenced || 0) + 1; } } catch (e5) {}
-                    }
-                }
-            }
-            if (comp && canon && ((a.blend && a.blend !== 'normal') || (a.fit && a.fit !== 'none'))) {
-                sel = comp.selectedLayers;
-                for (s = 0; s < sel.length; s++) {
-                    L2 = sel[s];
-                    try {
-                        if (L2.source && L2.source.id === canon.id && L2.blendingMode === BlendingMode.NORMAL) {
-                            _tfStyle(L2, comp, canon, a);
-                            r.styled++;
-                        }
-                    } catch (e4) {}
-                }
-            }
-        }
-    } catch (e) {
-        r.ok = false;
-        r.error = e.toString();
-    }
-    app.endUndoGroup();
-    return _tfJSON(r);
-}
-
-/* Drag released outside the panel. If After Effects imported the files itself (native drop),
-   only clean up; otherwise insert them like a double-click. */
-function tfLib_dropped(json) {
-    var p, map, i, j, list, aeImported = false, r;
-    try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
-    if (p.sinceId !== null && p.sinceId !== undefined) {
-        try {
-            map = _tfFootageMap();
-            for (i = 0; i < p.assets.length && !aeImported; i++) {
-                list = map[_tfNorm(p.assets[i].path)];
-                if (!list) continue;
-                for (j = 0; j < list.length; j++) { if (list[j].id > p.sinceId) { aeImported = true; break; } }
-            }
-        } catch (e1) {}
-    }
-    if (aeImported) {
-        r = p.cleanup ? _tfParse(tfLib_postDrop(json)) : { ok: true };
-        r.nativeDrop = true;
-        r.tracks = _tfDropTracks(p);
-        return _tfJSON(r);
-    }
-    return tfLib_insert(json);
-}
-
-/* After a native drop: the picked audio tracks under the freshly dropped (selected) layers */
-function _tfDropTracks(p) {
-    var n = 0, comp, sel, i, s, a, L, f, map, fold;
-    comp = _tfActiveComp();
-    if (!comp) return 0;
-    app.beginUndoGroup("Library: Audio track");
-    try {
-        map = _tfFootageMap();
-        sel = comp.selectedLayers;
-        for (i = 0; i < p.assets.length; i++) {
-            a = p.assets[i];
-            // the dropped layers get the clip's / folder's label
-            if (a.label) {
-                for (s = 0; s < sel.length; s++) {
-                    f = null;
-                    try { f = sel[s].source && sel[s].source.file; } catch (eL) {}
-                    if (f && _tfNorm(f.fsName) === _tfNorm(a.path)) _tfLabel(sel[s], sel[s].source, a.label);
-                }
-            }
-            if (!a.track || !(a.track.wav || a.track.clip)) continue;
-            fold = null;
-            try { fold = _tfTargetFolder(p.opts || {}, a.folder, a.segs); } catch (e0) {}
-            for (s = 0; s < sel.length; s++) {
-                L = sel[s];
-                f = null;
-                try { f = L.source && L.source.file; } catch (e1) {}
-                if (!f || _tfNorm(f.fsName) !== _tfNorm(a.path)) continue;
-                try { if (!L.audioEnabled) continue; } catch (e2) {}
-                try {
-                    if (a.track.clip) L.replaceSource(_tfWavItem(a.track.clip, map, fold, a.track.itemName), false);
-                    else _tfTrackUnder(comp, L, _tfWavItem(a.track.wav, map, fold, a.name + " \u00B7 " + a.track.label), a.track.label);
-                    n++;
-                } catch (e3) {}
-            }
-        }
-    } catch (e) {}
-    app.endUndoGroup();
-    return n;
-}
-
 /* Footage in the project that comes from files (for "Sort imported items now") */
 function tfLib_footage() {
     var out = [], items = app.project.items, i, it, f;
@@ -575,15 +450,21 @@ function tfLib_footage() {
 }
 
 /* The project in one pass: its footage files and the panel's (tagged) folders. { sig } from the last answer:
-   when the project hasn't changed since (Project.revision goes up with every change), only { same: true } comes back */
+   when the project hasn't changed since (Project.revision goes up with every change), only { same: true } comes back.
+   { lazy, n, f }: the revision goes up with everything done in After Effects, so while you work every look would be
+   a full pass. A lazy look (the mouse moves over the panel) only asks whether items came or went: same number of
+   items (n) in the same project file (f) as at the last full pass -> { same: true } without going through them.
+   The panel asks without "lazy" when it gets the focus, after it added something and every 20 seconds at most. */
 function tfLib_project(json) {
-    var p = {}, rev = null, f = '', sig = null, out, items, i, it, fl, t, st;
+    var p = {}, rev = null, f = '', sig = null, n = null, out, items, i, it, fl, t, st;
     try { p = _tfParse(json) || {}; } catch (e0) { p = {}; }
     try { rev = app.project.revision; } catch (e1) { rev = null; }
     try { f = app.project.file ? String(app.project.file.fsName) : ''; } catch (e2) { f = ''; }
-    try { if (rev !== null && rev !== undefined) sig = String(rev) + '|' + app.project.numItems + '|' + f; } catch (e3) { sig = null; }
-    if (sig !== null && p.sig === sig) return _tfJSON({ ok: true, same: true, sig: sig });
-    out = { ok: true, sig: sig, footage: [], tagged: [] };
+    try { n = app.project.numItems; } catch (e6) { n = null; }
+    if (rev !== null && rev !== undefined && n !== null) sig = String(rev) + '|' + n + '|' + f;
+    if (sig !== null && p.sig === sig) return _tfJSON({ ok: true, same: true, sig: sig, n: n, f: f });
+    if (p.lazy && n !== null && p.n === n && p.f === f) return _tfJSON({ ok: true, same: true, lazy: true });
+    out = { ok: true, sig: sig, n: n, f: f, footage: [], tagged: [] };
     try {
         items = app.project.items;
         for (i = 1; i <= items.length; i++) {
@@ -604,7 +485,7 @@ function tfLib_project(json) {
 /* Move project items into folders: [{ id, segs: [...] }]; empty folders left behind are removed */
 function tfLib_organize(json) {
     _tfTags = null;
-    var p, r = { ok: true, moved: 0, removed: 0 }, byId = {}, items, i, it, m, olds = [], f, k;
+    var p, r = { ok: true, moved: 0, removed: 0 }, byId = {}, items, i, it, m, olds = [], f, k, list;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
     app.beginUndoGroup("Library: Sort imported items");
     try {
@@ -618,10 +499,16 @@ function tfLib_organize(json) {
                 if (f && f.name !== p.rename[i].name) { try { f.name = String(p.rename[i].name); r.renamed = (r.renamed || 0) + 1; } catch (e3) {} }
             }
         }
+        // collect first, move then: moving an item (or making a folder) changes the order of the project's item
+        // list, so walking it by number while moving could skip items
         items = app.project.items;
+        list = [];
         for (i = 1; i <= items.length; i++) {
             it = items[i];
-            if (!byId.hasOwnProperty(String(it.id))) continue;
+            if (byId.hasOwnProperty(String(it.id))) list.push(it);
+        }
+        for (i = 0; i < list.length; i++) {
+            it = list[i];
             f = _tfTargetFolder({}, '', byId[String(it.id)], p.apply === true);
             if (it.parentFolder !== f) {
                 if (it.parentFolder !== app.project.rootFolder) olds.push(it.parentFolder);

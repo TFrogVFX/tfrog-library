@@ -1875,6 +1875,8 @@
     },
     open, close, onDrop, onKey,
     isOpen: () => T.open,
+    // a tool is working (also with the tools window closed) – the panel must not reload itself now
+    busy: () => !!T.run || Object.keys(T.items).some(k => T.items[k].some(x => x.testing)),
     sourcesFromAssets: list => list.map(fromAsset).filter(Boolean),
     // for tests
     _T: T, _SND: SND, _posAt: posAt, _geo: geo, _render: () => sndRender(), _scenePlan: scenePlan, _scDir: scDir

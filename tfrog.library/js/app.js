@@ -14,7 +14,7 @@
   const S = {
     view: { kind: 'all' }, q: '', type: 'all',
     sel: new Set(), anchor: null, list: [], cards: new Map(),
-    hover: null, pd: null, ghost: null, dragSince: null, swallowClick: false,
+    hover: null, pd: null, ghost: null, swallowClick: false,
     fsel: new Set(), // folders selected in the left bar (Ctrl/Shift-click)
     fanchor: null,
     ai: null,        // AI search result: { q, order: [keys], score: Map }
@@ -74,7 +74,7 @@
     CEP.onThemeChange(() => applyTheme());
     L.on('scan-start', () => { $('#btnRefresh').classList.add('spin'); status(); });
     L.on('scan', () => { $('#btnRefresh').classList.remove('spin'); labelsChanged(); onScan(); refreshAeNames(true); refreshInProject(true); });
-    window.addEventListener('focus', () => { refreshAeNames(); refreshInProject(); if (Date.now() - lblAt > 1500) readAeLabels(true); });
+    window.addEventListener('focus', () => { pollProject(false, true); if (Date.now() - lblAt > 1500) readAeLabels(true); L.retryUnreachable(); });
     document.documentElement.addEventListener('mouseenter', () => { refreshAeNames(); refreshInProject(); });
     L.on('info', onInfo);
     L.on('thumb', a => { refreshCard(a.key); onThumbForHover(a); if (S.view.kind === 'packs') packsLater(); });
@@ -100,9 +100,15 @@
       toast('Library updated to v' + L.settings.justUpdated + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : ''));
       delete L.settings.justUpdated; delete L.settings.justUpdatedNotes; L.saveSettings();
     }
-    if (L.settings.roots.length) await L.scanAll();
-    if (!L.ff && !L.settings.ffmpegAsked) { L.settings.ffmpegAsked = true; L.saveSettings(); ffmpegDialog(); }
-    else autoCheckUpdate();
+    // the update check doesn't wait for the scan: a scan that hangs (network drive) must not keep a fix away
+    const askFf = !L.ff && !L.settings.ffmpegAsked;
+    if (!askFf) autoCheckUpdate();
+    if (L.settings.roots.length) {
+      // the library as the last scan left it is on screen at once; the scan then corrects what changed meanwhile
+      try { await L.loadSnapshots(); } catch (e) { console.warn('[library] last scan:', e.message); }
+      await L.scanAll();
+    }
+    if (askFf) { L.settings.ffmpegAsked = true; L.saveSettings(); ffmpegDialog(); }
   }
 
   // the panel's ExtendScript part. Loaded at the top level on purpose: $.evalFile inside a function puts the
@@ -136,9 +142,16 @@
       });
     });
   }
+  // length of a still image when clips go in one after another (seconds; 0 = as long as After Effects makes it)
+  function stillSecs() { const v = parseFloat(L.settings.stillSeconds); return v >= 0 ? Math.min(600, v) : 2; }
+  // a frame rate After Effects takes for footage (1–99), else 0 = not set
+  function seqFpsSet(v) { v = parseFloat(v); return v >= 1 ? Math.min(99, Math.round(v * 1000) / 1000) : 0; }
+  // the frame rate an image sequence gets in After Effects: its folder's setting, else the one in the settings,
+  // else 0 = After Effects' own (Preferences › Import › Sequence Footage)
+  function seqFps(a) { return a.type === 'sequence' ? (seqFpsSet((a.cfg || {}).fps) || seqFpsSet(L.settings.seqFps)) : 0; }
   function hostOpts(seq) {
     const s = L.settings;
-    return { projectFolder: '', mirror: false, aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead, sequence: !!seq };
+    return { projectFolder: '', mirror: false, aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead, sequence: !!seq, still: stillSecs() };
   }
   function hostAsset(a, blend) {
     // added while one of My folders is open: its settings (blend, scale, color) come first; in a library folder
@@ -151,7 +164,7 @@
     const lb = L.settings.aeLabels !== false ? (L.info(a).label || Core.labelId(pick('label'))) : 0;
     return {
       path: a.path, type: a.type, name: a.name, folder: aRel(a), segs: segsFor(a),
-      blend: blend || pick('blendMode') || '', fit: pick('fit') || L.settings.fit || 'none', label: lb || 0
+      blend: blend || pick('blendMode') || '', fit: pick('fit') || L.settings.fit || 'none', label: lb || 0, fps: seqFps(a)
     };
   }
 
@@ -230,7 +243,6 @@
     if (S.view.kind === 'recent') renderGrid(true);
     renderTreeCounts();
     setTimeout(() => refreshInProject(true), 400);
-    if (r.nativeDrop) return; // After Effects imported the drop itself
     const parts = [];
     if (r.added) parts.push(r.added + ' added');
     if (r.fused) parts.push(plural(r.fused, 'clip') + ' with another audio track');
@@ -868,7 +880,7 @@
   function renderRange(force, fix) {
     const wrap = $('#gridwrap'), grid = $('#grid'), inn = $('#gridIn');
     const n = S.list.length;
-    if (!n) { inn.textContent = ''; S.cards.clear(); G.first = G.last = -1; return; }
+    if (!n) { inn.textContent = ''; S.cards.clear(); G.first = G.last = -1; L.visible([]); return; }
     const y0 = wrap.scrollTop - grid.offsetTop, y1 = y0 + wrap.clientHeight;
     const rows = Math.ceil(n / G.cols);
     const first = Math.max(0, Math.floor(y0 / G.rowH) - 2);
@@ -889,10 +901,11 @@
     inn.style.transform = 'translateY(' + (first * G.rowH) + 'px)';
     inn.appendChild(frag);
     S.cards = keep;
-    for (const [c, a] of fresh) {
-      paintCard(c, a);
-      if (L.thumbState(a) === 'pending') L.prioritize(a);
-    }
+    for (const [c, a] of fresh) paintCard(c, a);
+    // the cards on screen that still wait for a thumbnail are made first – what scrolled away goes back in the queue
+    const waiting = [];
+    for (let i = first * G.cols, to = Math.min(n, (last + 1) * G.cols); i < to; i++) { if (L.thumbState(S.list[i]) === 'pending') waiting.push(S.list[i]); }
+    L.visible(waiting);
     if (P.a && fresh.some(x => x[1].key === P.a.key)) paintPlayer();
     // the real card height may differ a bit from the estimate (font): measure once, then lay out again
     // (not while the panel is hidden – everything measures 0 there – and at most twice in a row)
@@ -1195,7 +1208,7 @@
     if (!c.title) c.title = tooltip(a);
     if (a.type === 'audio') { if (L.settings.audioHover) playAudio(c, a); return; }
     if (a.type !== 'video' && a.type !== 'sequence') return;
-    if (L.settings.hoverMode === 'clip' && L.clipPlayable(a)) { attachClip(c, a); return; }
+    if (L.settings.hoverMode === 'clip' && L.clipPlayable(a)) { hoverLater(c, () => attachClip(c, a)); return; }
     if (L.settings.hoverMode !== 'video') {
       const st = L.stripFor(a);
       if (st) { attachStrip(c, st); return; }
@@ -1203,8 +1216,17 @@
       if (L.ff && (!e || e.strip === undefined)) { L.prioritize(a); return; } // strip comes with the thumbnail
     }
     const p = L.previewFor(a);
-    if (p) attachVideo(c, p);
+    if (p) hoverLater(c, () => attachVideo(c, p));
     else if (L.canPreview(a)) { c.classList.add('loading'); L.requestPreview(a); }
+  }
+  // a video is only opened once the mouse rests on the card for a moment: moving across the grid must not open
+  // (and start to decode) one file per card it passes
+  function hoverLater(c, fn) {
+    clearTimeout(c._hT);
+    c._hT = setTimeout(() => {
+      c._hT = 0;
+      if (S.hover === c.dataset.k && c.isConnected && !c._media && !(S.pd && S.pd.active)) fn();
+    }, 90);
   }
   // hover mode "clip": the file itself plays in the card (no extra files); the mouse position jumps in the clip
   function attachClip(c, a) {
@@ -1276,6 +1298,8 @@
   }
   function hoverOut(c) {
     if (S.hover === c.dataset.k) S.hover = null;
+    clearTimeout(c._hT);
+    c._hT = 0;
     c.classList.remove('loading');
     detachMedia(c);
   }
@@ -1524,7 +1548,8 @@
     if (!list.length) { S.pd = null; return; }
     d.active = true;
     d.list = list;
-    try { $('#grid').setPointerCapture(d.id); } catch (e) { /* ignore */ } // the grid stays while the virtual grid swaps cards
+    d.cap = $('#grid');
+    try { d.cap.setPointerCapture(d.id); } catch (e) { /* ignore */ } // the grid stays while the virtual grid swaps cards
     detachMedia(d.card);
     closeMenu();
     document.body.classList.add('dragging');
@@ -1536,8 +1561,9 @@
       (list.length > 1 ? '<em>one after another</em>' : '') + '<i class="gin">only in Library – not on disk</i>';
     document.body.appendChild(g);
     S.ghost = g;
-    S.dragSince = CEP.available ? jsx('tfLib_maxId') : null;
   }
+  // the grid took the mouse for the drag (beginDrag) – it gives it back, not the card
+  function releaseDrag(d) { try { if (d.cap) d.cap.releasePointerCapture(d.id); } catch (e) { /* ignore */ } }
   function endDragVisuals() {
     document.body.classList.remove('dragging', 'drag-out');
     if (S.ghost) { S.ghost.remove(); S.ghost = null; }
@@ -1554,15 +1580,13 @@
     const d = S.pd;
     S.pd = null;
     if (!d || !d.active) return;
-    try { d.card.releasePointerCapture(d.id); } catch (x) { /* ignore */ }
+    releaseDrag(d);
     const tn = hiEl;
     endDragVisuals();
     // the click that follows the mouse-up must not change the selection
     S.swallowClick = true;
     setTimeout(() => { S.swallowClick = false; }, 60);
     const x = e && typeof e.clientX === 'number' ? e.clientX : d.lx, y = e && typeof e.clientY === 'number' ? e.clientY : d.ly;
-    const pending = S.dragSince;
-    S.dragSince = null;
     if (isInside(x, y)) {
       if (tn && tn.dataset.coll) addToColl(tn.dataset.coll, d.list);
       else if (tn) placeAssets(d.list, tn.dataset.root, tn.dataset.rel || '');
@@ -1571,16 +1595,13 @@
     if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
     const list = d.list;
     const seq = e && typeof e.ctrlKey === 'boolean' ? !!(e.ctrlKey || e.metaKey) && list.length > 1 : !!d.seq;
-    (pending || Promise.resolve(null)).then(async r => {
-      const tracks = await prepTracks(list);
-      const payload = { sinceId: seq ? null : (r && r.ok && typeof r.maxId === 'number' ? r.maxId : null), cleanup: !!L.settings.dropCleanup, opts: hostOpts(seq), assets: list.map(a => withTrack(hostAsset(a), tracks, a)) };
-      runHost('tfLib_dropped', payload, list);
-    });
+    // let go outside the panel: into the active comp, like a double-click
+    insert(list, 'insert', undefined, seq);
   }
   function cancelDrag() {
     const d = S.pd;
     S.pd = null;
-    if (d && d.active) { try { d.card.releasePointerCapture(d.id); } catch (e) { /* ignore */ } endDragVisuals(); S.dragSince = null; }
+    if (d && d.active) { releaseDrag(d); endDragVisuals(); }
   }
 
   /* ---- Files from Explorer / moving assets ---- */
@@ -2658,6 +2679,7 @@
     const inhF = 'inherited' + (pc.fit ? ' (' + lbl(Core.FIT_MODES, pc.fit) + ')' : ' (default)');
     const seqV = own.sequences === true ? 'on' : own.sequences === false ? 'off' : '';
     const inhL = pc.label ? 'inherited (' + labelName(pc.label) + ')' : 'none';
+    const inhFps = seqFpsSet(pc.fps) ? 'inherited (' + seqFpsSet(pc.fps) + ')' : seqFpsSet(L.settings.seqFps) ? 'from the settings (' + seqFpsSet(L.settings.seqFps) + ')' : 'as in After Effects';
     // EXR render layers in this folder (and its subfolders) – how many files have which
     const fAssets = L.assets.filter(a => a.root === root && (!rel || a.folder === rel || (a.folder || '').indexOf(rel + '/') === 0));
     const xc = fAssets.some(a => L.isExr(a)) ? await L.exrLayerCounts(fAssets) : null;
@@ -2671,6 +2693,7 @@
       '<div class="fr"><label>Scale</label><select id="fFit">' + opt(Core.FIT_MODES, own.fit || '', inhF) + '</select></div>' +
       '<div class="fr"><label>Color</label>' + labelSelect('fLbl', own.label || 0, inhL) + '</div>' +
       '<div class="fr"><label>Image sequences</label><select id="fSeq">' + opt([['on', 'always detect'], ['off', 'never (single images)']], seqV, 'automatic') + '</select></div>' +
+      '<div class="fr"' + TIP('The frame rate image sequences from this folder get in After Effects (1–99). Empty: inherited, else Settings › After Effects, else After Effects\' own (Preferences › Import – 30 by default).') + '><label>Sequence fps</label><input type="number" id="fFps" min="0" max="99" step="0.001" placeholder="' + esc(inhFps) + '" value="' + (seqFpsSet(own.fps) || '') + '"></div>' +
       xRow +
       '<p class="hint">Applies to this folder and all subfolders, on double-click and after drag &amp; drop. The color is an After Effects label: layers from here get it in AE. Saved as <span class="mono">' + Core.CONFIG_FILE + '</span> in the folder.</p>';
     const res = await openModal('Folder settings · <em>' + esc(node.name) + '</em>', body,
@@ -2681,6 +2704,7 @@
             blendMode: $('#fBlend', md).value, fit: $('#fFit', md).value,
             label: Core.labelId($('#fLbl', md).value), color: '',
             sequences: s === 'on' ? true : s === 'off' ? false : '',
+            fps: seqFpsSet($('#fFps', md).value) || '',
             exrLayers: xl ? Core.splitNames(xl.value).join(', ') : (own.exrLayers || '')
           });
         }
@@ -2834,6 +2858,10 @@
         sgroup('Adding layers',
           schk('sAbove', s.aboveSelection, 'Add above the selected layer', 'New layers go directly above the selected layer instead of on top of the comp.') +
           schk('sPlay', s.atPlayhead, 'Start at the playhead', 'New layers start at the current time instead of at 0.') +
+          srow('Still images', '<input id="sStill" type="number" min="0" max="600" step="0.1" style="width:60px" value="' + stillSecs() + '"> s',
+            'One after another (Ctrl): a still image gets this length, so the next clip follows right after it. 0 = the length After Effects gives it (as long as the comp).') +
+          srow('Sequence frame rate', '<input id="sSeqFps" type="number" min="0" max="99" step="0.001" style="width:72px" value="' + (seqFpsSet(s.seqFps) || 0) + '"> fps',
+            'Image sequences (PNG, EXR …) come into After Effects with this frame rate. 0 = the one set in After Effects (Preferences › Import › Sequence Footage – 30 by default). Folder settings (right-click a folder) can set it per folder.') +
           srow('Scale', '<select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select>', 'Scales new layers to the comp. Folder settings (right-click a folder) can override this per folder.') +
           schk('sAeLbl', s.aeLabels !== false, 'Colors become layer labels in After Effects', 'The color of a clip (right-click › Label) or of its folder (Folder settings) is the same label in After Effects: the layer – and the footage in the project panel – get it when you add the clip. Clip color first, then folder.') +
           '<div class="srow"><label>Label colors</label><div class="sctl"><span id="sLblPal" class="lblpal">' + labelPalHtml() + '</span><button class="btn sm" id="sLblRead"' + TIP('The panel uses After Effects\' 16 label colors and names (AE › Preferences › Labels). Changed them in AE? Read them again here – they are also read every time the panel opens.') + '>Read from AE</button></div></div>' +
@@ -2842,8 +2870,7 @@
             ' <input id="sTrkText" type="text" spellcheck="false" placeholder="e.g. no music, dialogue" value="' + esc((s.audioTrack && s.audioTrack.text) || '') + '">',
             'After Effects plays only the first audio track of a video. For clips with several tracks (e.g. from RawPrep: the AI version, the original, other languages) the panel can use another one. Track number: e.g. 2 = always the second track. Name: the first track whose name or language contains one of the words (comma-separated, e.g. “no music, japanese”). Right-click a clip › Audio track picks one for that clip.') +
           srow('… comes in as', '<select id="sTrkHow">' + opt([['clip', 'One clip – a copy with that track first'], ['wav', 'The clip + a WAV of the track under it']], s.audioTrackHow || 'clip') + '</select>',
-            'One clip: the panel copies the clip once with the picked track as its first track (picture and sound copied, not re-encoded – takes a few seconds and the clip\'s size on disk). In After Effects it is one normal layer. MOV and MP4; other files get the WAV. The clip + a WAV: the track as a WAV right under the clip, the clip\'s own sound muted – saves disk space with long episodes. Both are kept in one folder – ⚙ › Thumbnails › Audio track copies (open it, move it, or delete them to free space).') +
-          schk('sDrop', s.dropCleanup, 'Tidy up after drag & drop', 'After dropping into a comp: move the footage into the project structure above, merge duplicates and apply the folder\'s blend mode / scale.'))],
+            'One clip: the panel copies the clip once with the picked track as its first track (picture and sound copied, not re-encoded – takes a few seconds and the clip\'s size on disk). In After Effects it is one normal layer. MOV and MP4; other files get the WAV. The clip + a WAV: the track as a WAV right under the clip, the clip\'s own sound muted – saves disk space with long episodes. Both are kept in one folder – ⚙ › Thumbnails › Audio track copies (open it, move it, or delete them to free space).'))],
       ['updates', 'Updates',
         sgroup('Updates',
           '<p class="hint">Installed: <b>v' + esc(L.version) + '</b> · updates come from GitHub (see About)</p>' +
@@ -2885,7 +2912,8 @@
       bindChk('#sBatch', 'batchThumbs');
       bindChk('#sAbove', 'aboveSelection');
       bindChk('#sPlay', 'atPlayhead');
-      bindChk('#sDrop', 'dropCleanup');
+      $('#sStill', md).addEventListener('change', e => { const v = parseFloat(e.target.value); s.stillSeconds = v >= 0 ? Math.min(600, v) : 2; e.target.value = s.stillSeconds; L.saveSettings(); });
+      $('#sSeqFps', md).addEventListener('change', e => { s.seqFps = seqFpsSet(e.target.value); e.target.value = s.seqFps; L.saveSettings(); });
       bindSel('#sHover', 'hoverMode', () => L.queueAll());
       $('#sZoom', md).addEventListener('change', e => {
         const m = monitorInfo(), map = s.uiZoom || (s.uiZoom = {});
@@ -3252,17 +3280,21 @@
   /* The AE project, looked at in ONE pass: its footage (the "AE" badge, the Unused filter) and the names of the
      panel's folders in it. Nothing is gone through while the project hasn't changed (its revision number) –
      moving the mouse over the panel no longer walks through every item of a big project. */
-  const PJ = { sig: null, t: 0, busy: null, again: false };
-  function pollProject(force) {
+  const PJ = { sig: null, t: 0, busy: null, again: false, full: 0, n: null, f: null };
+  // force: go through the project in any case (after a scan, after adding something)
+  // full: not a lazy look (the panel got the focus) – see tfLib_project
+  function pollProject(force, full) {
     if (!CEP.available) return Promise.resolve();
     if (PJ.busy) { if (force && !PJ.forced) PJ.again = true; return PJ.busy; }
     if (!force && Date.now() - PJ.t < 1500) return Promise.resolve();
     PJ.forced = !!force;
+    // the mouse moving over the panel: only "did items come or go?" – a full look every 20 s at most
+    const lazy = !force && !full && PJ.n !== null && Date.now() - PJ.full < 20000;
     PJ.busy = (async () => {
       try {
-        let r = await jsx('tfLib_project', { sig: force ? null : PJ.sig });
+        let r = await jsx('tfLib_project', { sig: force ? null : PJ.sig, lazy: lazy, n: PJ.n, f: PJ.f });
         PJ.t = Date.now();
-        if (r && r.ok && r.same) return;
+        if (r && r.ok && r.same) { if (!r.lazy) PJ.full = Date.now(); return; }
         if (!r || !r.ok) {
           // an older panel script in AE (restart pending): the two separate passes
           const [tg, ft] = [await jsx('tfLib_tagged'), await jsx('tfLib_footage')];
@@ -3270,6 +3302,9 @@
           if (!r.ok) return;
         }
         PJ.sig = r.sig || null;
+        PJ.n = typeof r.n === 'number' ? r.n : null;
+        PJ.f = typeof r.f === 'string' ? r.f : null;
+        PJ.full = Date.now();
         applyAeNames(r.tagged || []);
         applyInProject(r.footage || []);
       } finally {
@@ -3762,6 +3797,8 @@
     return Promise.resolve(r[0] || null);
   }
   function reloadPanel() {
+    // the AI worker (a Python process with the model in the graphics card's memory) would outlive the page
+    try { if (L.ai) L.aiStop(); } catch (e) { /* ignore */ }
     try { L.flushAll(); } catch (e) { /* ignore */ }
     location.reload();
   }
@@ -3929,8 +3966,10 @@
       L.settings.justUpdated = r.version;
       L.settings.justUpdatedNotes = upd.notes || '';
       L.flushSettings();
-      // reload when nothing is going on (no dialog, no drag)
-      const go = () => { if (modalOpen() || S.pd || menuOpen()) { setTimeout(go, 2000); return; } reloadPanel(); };
+      // reload when nothing is going on (no dialog, no drag, the tools window closed, no tool, scene pack or AI
+      // install at work – a reload would stop them half-way)
+      const working = () => (window.TFTools && (window.TFTools.isOpen() || window.TFTools.busy())) || L.packBusy() || L.aiInstallRunning() || !!L._modelJob;
+      const go = () => { if (modalOpen() || S.pd || menuOpen() || working()) { setTimeout(go, 2000); return; } reloadPanel(); };
       setTimeout(go, 800);
     } catch (e) {
       toast('Automatic update failed: ' + e.message, true);
@@ -4187,7 +4226,7 @@
     h += '<button class="add" data-f="+"' + TIP('Make your own filter button: length, resolution, sound, alpha, rating, label, tag …') + '>+</button>';
     el.innerHTML = h;
   }
-  function durOf(a, m) { return a.type === 'sequence' ? a.seq.count / ((m && m.fps) || 24) : (m && m.dur) || 0; }
+  function durOf(a, m) { return a.type === 'sequence' ? a.seq.count / (seqFps(a) || (m && m.fps) || 24) : (m && m.dur) || 0; }
   function passFilter(f, a) {
     if (f.type && (f.type === 'other' ? !(a.type === 'project' || a.type === 'preset') : a.type !== f.type)) return false;
     const m = L.meta(a) || {};

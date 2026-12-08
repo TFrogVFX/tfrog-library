@@ -103,7 +103,8 @@
     aeLabels: true,          // colors (labels) of clips / folders become the layer's label color in AE
     exrLayers: 'C, Combined, beauty', // EXR: preferred render layers for the panel's preview (first match wins)
     fit: 'none',
-    dropCleanup: true,
+    stillSeconds: 2,         // "one after another": length of a still image in the comp (0 = as long as After Effects makes it)
+    seqFps: 0,               // frame rate image sequences get in After Effects (0 = AE's own: Preferences › Import); per folder: "fps" in _library.json
     audioHover: false,
     sidebarOpen: true,
     sidebarWidth: 190,
@@ -1160,10 +1161,36 @@
       });
     }
     invalidate(a) { const e = this.items[a.ck]; if (e) { this._unlinkFiles(e); delete this.items[a.ck]; this.save(); } }
-    save() { if (!this._t) this._t = setTimeout(() => this.flush(), 4000); }
+    /* The index is one file – megabytes with tens of thousands of clips. While thumbnails are being made it is
+       saved in the background (the panel doesn't wait for the disk) and at most every 15 seconds; flush() writes
+       it at once (closing the panel, moving the thumbnail folder). */
+    save() { if (!this._t) this._t = setTimeout(() => this.flushLater(), 15000); }
+    flushLater() {
+      clearTimeout(this._t);
+      this._t = null;
+      if (this.dead) return Promise.resolve();
+      if (this._w) { this._wAgain = true; return this._w; }
+      const gen = this._gen = (this._gen || 0) + 1, tmp = this.file + '.bg.tmp';
+      let txt;
+      try { txt = JSON.stringify({ v: CACHE_VER, items: this.items }); } catch (e) { return Promise.resolve(); }
+      this._w = (async () => {
+        try {
+          await fsp.writeFile(tmp, txt, 'utf8');
+          // written in full meanwhile (flush) or the folder is gone: this copy is the older one
+          if (this.dead || this._gen !== gen) await fsp.unlink(tmp).catch(() => {});
+          else await fsp.rename(tmp, this.file);
+        } catch (e) { await fsp.unlink(tmp).catch(() => {}); }
+        this._w = null;
+        if (this._wAgain) { this._wAgain = false; if (!this.dead) this.save(); }
+      })();
+      return this._w;
+    }
+    // a background save that is on its way (wait for it before the thumbnail folder is moved)
+    settle() { return this._w || Promise.resolve(); }
     flush() {
       clearTimeout(this._t);
       this._t = null;
+      this._gen = (this._gen || 0) + 1;   // a background save still on its way is older than this one
       if (this.dead) return;
       try { writeJsonSync(this.file, { v: CACHE_VER, items: this.items }); } catch (e) { /* ignore */ }
     }
@@ -1176,6 +1203,75 @@
       this.items = {};
       this.flush();
     }
+  }
+
+  /* ---------- The last scan, kept on disk ----------
+     What a scan found is saved next to the folder's thumbnails ("scan.json"). When the panel opens, the library is
+     shown from it at once – the real scan then runs behind it and corrects what changed meanwhile. A clip's own
+     path, its folder and the settings it inherits are not saved: they are worked out again from the tree. */
+  const SNAP_FILE = 'scan.json';
+  const SNAP_VER = 1;
+  const SNAP_SKIP = new Set(['root', 'cfg', 'diskCfg', 'vroot', 'vrel', '_h', 'path', 'folder']);
+  function snapOf(r) {
+    const node = n => ({
+      name: n.name, own: n.own || null, error: n.error || undefined,
+      assets: n.assets.map(a => {
+        const o = {};
+        for (const k of Object.keys(a)) { if (!SNAP_SKIP.has(k)) o[k] = a[k]; }
+        if (a.dir === n.path) delete o.dir;      // only the frames of a sequence folder lie somewhere else
+        if (a.cfgOwn) o.cfg = a.cfg;             // a sequence folder with settings of its own
+        return o;
+      }),
+      children: n.children.map(node)
+    });
+    return { v: SNAP_VER, root: r.path, partial: r.partial || [], tree: node(r.tree) };
+  }
+  // -> { tree, assets, partial } like scanRoot, or null when the file is not a scan of this folder (any more)
+  function snapRestore(rootPath, j) {
+    if (!j || j.v !== SNAP_VER || !j.tree || typeof j.root !== 'string' || normKey(j.root) !== normKey(rootPath)) return null;
+    const all = [];
+    const str = v => typeof v === 'string';
+    // names of files and folders as a scan gives them: one level, nothing that leads out of the library folder
+    const plain = v => str(v) && v !== '' && v !== '.' && v !== '..' && !/[\\/]/.test(v);
+    // v is a file (or folder) directly in the folder whose path – with the separator after it – is base
+    const under = (v, base) => str(v) && v.slice(0, base.length) === base && plain(v.slice(base.length));
+    const maybe = (v, b1, b2) => v === undefined || v === null || under(v, b1) || under(v, b2);
+    const bad = () => { throw new Error('bad scan file'); };
+    const node = (s, rel, p, parentCfg) => {
+      if (!s || !str(s.name) || !Array.isArray(s.assets) || !Array.isArray(s.children)) bad();
+      const n = { name: s.name, rel, path: p, children: [], assets: [], cfg: Object.assign({}, parentCfg || {}, s.own || {}), own: s.own || null, total: 0 };
+      if (s.error) n.error = String(s.error);
+      const pre = path.join(p, 'x').slice(0, -1);
+      for (const x of s.assets) {
+        if (!x || !str(x.key) || !str(x.ck) || !str(x.sig) || !plain(x.file) || !str(x.name) || !str(x.type) || !str(x.ext)) bad();
+        // paths in the file may only point at what lies in this folder (or in the clip's own sequence folder)
+        if (x.dir !== undefined && !under(x.dir, pre)) bad();
+        const dpre = x.dir !== undefined ? path.join(x.dir, 'x').slice(0, -1) : pre;
+        if (x.type === 'sequence' && !(x.seq && typeof x.seq === 'object' && under(x.seq.mid, dpre) && under(x.seq.pattern, dpre))) bad();
+        if (x.side && !(typeof x.side === 'object' && maybe(x.side.thumb, pre, dpre) && maybe(x.side.video, pre, dpre))) bad();
+        const a = Object.assign({}, x);
+        a.root = rootPath;
+        if (!str(a.dir)) a.dir = p;
+        a.path = path.join(a.dir, a.file);
+        a.folder = rel;
+        if (!a.cfgOwn || !a.cfg || typeof a.cfg !== 'object') a.cfg = n.cfg;
+        if (a.side === undefined) a.side = null;
+        if (a.seq === undefined) a.seq = null;
+        n.assets.push(a);
+        all.push(a);
+      }
+      let t = n.assets.length;
+      for (const c of s.children) {
+        if (!c || !plain(c.name)) bad();
+        const ch = node(c, rel ? rel + '/' + c.name : c.name, path.join(p, c.name), n.cfg);
+        n.children.push(ch);
+        t += ch.total;
+      }
+      n.total = t;
+      return n;
+    };
+    try { return { tree: node(j.tree, '', rootPath, null), assets: all, partial: Array.isArray(j.partial) ? j.partial.filter(str) : [] }; }
+    catch (e) { return null; }
   }
 
   /* ---------- File operations ---------- */
@@ -1958,7 +2054,13 @@
     // thumbnail folder changed: existing thumbnails move along (nothing is made twice), then scan again
     async setCacheLocation(mode, p, onProgress) {
       const oldBase = this.cacheBase();
-      this.caches.forEach(c => c.flush());
+      const open = Array.from(this.caches.values());
+      open.forEach(c => c.flush());
+      // a background save still writing into a folder would keep Windows from moving that folder
+      await Promise.all(open.map(c => c.settle()));
+      await this._snapSettle();
+      // jobs still running keep their old index object: it must not be written over the moved one later
+      open.forEach(c => { clearTimeout(c._t); c._t = null; c.dead = true; });
       this.caches.clear();
       this.jobs.clear(); this.hi = []; this.lo = [];
       this.batch = { total: 0, done: 0, t0: Date.now() };
@@ -2505,13 +2607,42 @@
         if (!this.running && !this.jobs.size) this.batch = { total: 0, done: 0, t0: Date.now() };
         this.batch.total++;
       }
-      j = { id, kind, a, state: 'queued', hi: !!hi };
+      j = { id, kind, a, state: 'queued', hi: !!hi, inLo: !hi };
       this.jobs.set(id, j);
       (hi ? this.hi : this.lo).push(j);
     }
-    // visible cards first, then folders set to "fast", then (one at a time) folders set to "slow"
+    /* The cards the grid shows right now (those still waiting for a thumbnail), top left first. They come before
+       everything else, and what was only asked for because it scrolled past goes back to where it was – so after
+       scrolling through a big folder the thumbnails where you stopped come first, not last. */
+    visible(list) {
+      const want = new Set();
+      for (const a of list) want.add('thumb|' + a.key);
+      let ch = false;
+      for (let i = this.hi.length - 1; i >= 0; i--) {
+        const j = this.hi[i];
+        if (j.state !== 'queued') { this.hi.splice(i, 1); continue; }
+        if (!j.vis || want.has(j.id)) continue;
+        this.hi.splice(i, 1);
+        j.hi = false; j.vis = false; ch = true;
+        if (j.inLo) continue;                       // waits in the background queue again
+        j.state = 'cancelled';
+        if (this.jobs.get(j.id) === j) this.jobs.delete(j.id);
+        if (j.kind === 'thumb') this.batch.total = Math.max(this.batch.done, this.batch.total - 1);
+      }
+      // the newest request is done first (see _next): the last card goes in first, the first card last
+      for (let i = list.length - 1; i >= 0; i--) {
+        const a = list[i], id = 'thumb|' + a.key, was = this.jobs.get(id);
+        if ((was && was.hi) || !this._needsThumb(a)) continue;
+        this._enqueue('thumb', a, true);
+        const j = this.jobs.get(id);
+        if (j && j.hi && j.state === 'queued') { j.vis = true; ch = true; }
+      }
+      if (ch) { this._progress(); this._pump(); }
+    }
+    // asked for by hand or visible cards first (the newest request first), then folders set to "fast", then (one at
+    // a time) folders set to "slow"
     _next() {
-      while (this.hi.length) { const j = this.hi.shift(); if (j.state === 'queued') return j; }
+      while (this.hi.length) { const j = this.hi.pop(); if (j.state === 'queued') return j; }
       if (this.paused) return null;
       let slowRunning = 0;
       for (const j of this.jobs.values()) if (j.state === 'running' && j.slow) { slowRunning++; break; }
@@ -2785,7 +2916,12 @@
           r.assets = res.assets;
           r.partial = res.partial || [];
           const c = this.cacheFor(rp);
+          // A library folder that can be read but is completely empty all of a sudden (a drive that is mounted
+          // before its content is there, a share that lost its files): its thumbnails, AI vectors and the places
+          // of its clips stay. They only go when the folder is removed from the library.
+          if (!r.assets.length && !r.tree.children.length && !r.partial.length && Object.keys(c.items).length) { r.partial = ['']; r.emptied = true; }
           c.sync(r.assets, r.partial);
+          if (!r.emptied) this._snapLater(rp, r);
         } catch (e) { r.error = e.message; }
         scanned.set(rp, r);
       }));
@@ -2800,6 +2936,7 @@
       // queued jobs of files that are gone
       for (const [id, j] of this.jobs) if (j.state === 'queued' && !this.map.has(j.a.key)) { j.state = 'cancelled'; this.jobs.delete(id); }
       this.scanning = false;
+      if (!want) this._wFail = null;   // a full scan: folders whose watcher kept failing are watched again
       this.setupWatchers();
       this.queueAll();
       this.emit('scan', this);
@@ -2808,12 +2945,99 @@
         this._againAll = false; this._againSet = null;
         return this.scanAll(all ? null : Array.from(set));
       }
+      this._retryLater();
       this._probeTracksLater();
+    }
+
+    /* --- The last scan of a library folder, saved next to its thumbnails (scan.json) --- */
+    // written a few seconds after a scan, in the background; a newer scan of the folder replaces the waiting one
+    _snapLater(rp, r) {
+      const m = this._snapT || (this._snapT = new Map());
+      clearTimeout(m.get(rp));
+      m.set(rp, setTimeout(() => {
+        m.delete(rp);
+        const c = this.caches.get(rp);
+        if (!c || c.dead || this.roots.indexOf(r) < 0) return;   // removed, or read again meanwhile
+        let txt;
+        try { txt = JSON.stringify(snapOf(r)); } catch (e) { return; }
+        const f = path.join(c.dir, SNAP_FILE), tmp = f + '.tmp';
+        const w = fsp.writeFile(tmp, txt, 'utf8').then(() => fsp.rename(tmp, f)).catch(() => fsp.unlink(tmp).catch(() => {}));
+        const set = this._snapW || (this._snapW = new Set());
+        set.add(w);
+        w.then(() => set.delete(w));
+      }, 5000));
+    }
+    // nothing of it may be on its way while the thumbnail folders are moved
+    async _snapSettle() {
+      if (this._snapT) { this._snapT.forEach(t => clearTimeout(t)); this._snapT.clear(); }
+      await Promise.all(Array.from(this._snapW || []));
+    }
+    /* When the panel opens: show the library as the last scan left it – at once, before a single folder is read.
+       The scan that follows (scanAll) replaces it. -> true when there was something to show */
+    async loadSnapshots() {
+      if (this.roots.length || this.scanning) return false;
+      const base = this.cacheBase();
+      const got = await Promise.all(this.settings.roots.map(async rp => {
+        try {
+          const res = snapRestore(rp, JSON.parse(await fsp.readFile(path.join(this.cacheDirFor(rp, base), SNAP_FILE), 'utf8')));
+          if (!res) return null;
+          return { path: rp, name: path.basename(String(rp).replace(/[\\/]+$/, '')) || rp, tree: res.tree, assets: res.assets, error: null, partial: res.partial, snap: true };
+        } catch (e) { return null; }
+      }));
+      if (this.roots.length || this.scanning) return false;      // a scan started meanwhile: it is the newer one
+      const roots = got.filter(Boolean);
+      if (!roots.length) return false;
+      for (const r of roots) {
+        r.tree.name = r.name;
+        try { this.cacheFor(r.path); } catch (e) { /* no thumbnails until the scan */ }
+      }
+      this.roots = roots;
+      this.assets = [];
+      roots.forEach(r => { for (const a of r.assets) this.assets.push(a); });
+      this._applyPlaced();
+      this.map = new Map(this.assets.map(a => [a.key, a]));
+      this.emit('scan', this);
+      return true;
+    }
+
+    /* Library folders that can't be reached (a network drive that isn't there yet, an external disk): looked at
+       again by themselves – after 30 s, then less and less often (5 min at most) – and read as soon as they are
+       back. Only one cheap look per folder, nothing is scanned while they are gone. */
+    _retryLater(now) {
+      if (this._rT && !now) return;                // already waiting (scans in between don't start the wait anew)
+      clearTimeout(this._rT);
+      this._rT = null;
+      if (!this.roots.some(r => r.error)) { this._rN = 0; return; }
+      const wait = now ? 0 : Math.min(300000, 30000 * Math.pow(2, Math.min(4, this._rN || 0)));
+      this._rT = setTimeout(async () => {
+        this._rT = null;
+        if (this._rBusy) return;
+        const bad = this.roots.filter(r => r.error).map(r => r.path);
+        if (!bad.length) { this._rN = 0; return; }
+        this._rBusy = true;
+        const back = [];
+        try {
+          for (const rp of bad) {
+            try { if ((await fsp.stat(rp)).isDirectory()) back.push(rp); } catch (e) { /* still gone */ }
+          }
+        } finally { this._rBusy = false; }
+        this._rN = (this._rN || 0) + 1;
+        const still = back.filter(rp => this.settings.roots.indexOf(rp) >= 0);
+        if (still.length) { this._rN = 0; this.scanAll(still); } else this._retryLater();
+      }, wait);
+    }
+    // the panel got the focus: look for folders that were not reachable right away (at most every 20 s)
+    retryUnreachable() {
+      if (this.scanning || this._rBusy || !this.roots.some(r => r.error)) return;
+      if (Date.now() - (this._rAt || 0) < 20000) return;
+      this._rAt = Date.now();
+      this._retryLater(true);
     }
 
     // one watcher per library folder; a change there reads that folder again (not the whole library)
     setupWatchers() {
-      const live = this.settings.watch ? this.roots.filter(r => !r.error).map(r => r.path) : [];
+      const off = this._wFail || new Map();
+      const live = this.settings.watch ? this.roots.filter(r => !r.error && !(off.get(r.path) >= 3)).map(r => r.path) : [];
       const key = live.join('\n');
       if (key === this._watchKey && this.watchers.length === live.length) return;
       this._watchKey = key;
@@ -2835,7 +3059,22 @@
               this.scanAll(list);
             }, 1200);
           });
-          w.on('error', () => { /* ignore */ });
+          // A watcher that fails (the drive was gone for a moment) is dead – Node closes it. Read the folder
+          // again shortly after and watch it anew; a folder whose watcher keeps failing is left alone until the
+          // next full scan (F5).
+          w.on('error', () => {
+            const m = this._wFail || (this._wFail = new Map());
+            m.set(rp, (m.get(rp) || 0) + 1);
+            try { w.close(); } catch (e) { /* ignore */ }
+            this._watchKey = null;
+            (this._wBad = this._wBad || new Set()).add(rp);
+            clearTimeout(this._wE);
+            this._wE = setTimeout(() => {
+              const list = Array.from(this._wBad || []).filter(p => this.settings.roots.indexOf(p) >= 0);
+              this._wBad = null;
+              if (list.length) this.scanAll(list);
+            }, 3000);
+          });
           this.watchers.push(w);
         } catch (e) { /* recursive watch not available */ }
       }

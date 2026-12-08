@@ -1,5 +1,18 @@
 # Changelog
 
+## Next version (not released – still to be tested in After Effects)
+- **The library is there when the panel opens:** what the last scan found is saved next to the thumbnails, so folders and clips are on screen at once – the library folders are read behind it and what changed is corrected a moment later.
+- **Thumbnails where you are come first:** after scrolling through a big folder the cards on screen get their thumbnails first (before: everything you scrolled past came first). Cards that only scrolled past go back in the queue.
+- **Smoother while thumbnails are made:** the thumbnail index is saved in the background and every 15 seconds (before: every 4 seconds, and the panel waited for the disk each time).
+- **Drives that come and go:** a library folder whose drive was gone for a moment is watched again (before: changes in it were no longer noticed until the panel was reloaded). Folders that can't be reached are looked for again by themselves and when you click into the panel. A library folder that is suddenly completely empty keeps its thumbnails, AI index and the places of its clips.
+- **Image sequences – frame rate:** ⚙ › *After Effects* › *Sequence frame rate* and Folder settings › *Sequence fps* set the frame rate sequences get in After Effects (before: always the one from AE's preferences, 30 fps by default). `0` / empty = as before.
+- **One after another with still images:** a still image gets 2 seconds (⚙ › *After Effects* › *Still images*) – before it was as long as the comp, so the next clip started at the end of the comp.
+- **Updates don't wait for the scan:** the update check runs when the panel opens, not after the library was read – a scan that hangs can no longer keep an update away. The panel doesn't reload itself for an update while a tool, a scene pack or an AI install is at work, and it stops the AI worker before reloading.
+- **After Effects stays smoother:** dropping clips goes through the project once instead of three times; moving the mouse over the panel only looks whether items came or went (a full look at the project at most every 20 seconds, when you click into the panel and after adding something).
+- **Hover – play the clip itself:** the file is opened once the mouse rests on a card for a moment, not for every card the mouse passes.
+- **Fixes:** *Sort imported items now* collects the items before it moves them (moving while going through the project list can skip items); after a drag the mouse capture is given back by the grid that took it.
+- **Removed:** ⚙ › *Tidy up after drag & drop* – it belonged to the native drag helper that is gone since 1.2.2 and did nothing any more.
+
 ## 1.17.6
 - **No more freezing with many EXR sequences:** DWAA/DWAB EXRs are decoded in up to 4 Web Workers in the background – never on the panel's own thread (1.17.4 fell back to that when After Effects had no worker thread, which froze the panel with many sequences). EXR headers and multi-part copies are read without blocking too (network drives), size and alpha come from the header instead of an extra decode, and repeated frames of short sequences are decoded once.
 - **`Update-Library.bat`** (release download): closes After Effects (asks to save first) and installs the newest panel from GitHub – for a panel that hangs and can't update itself.

@@ -61,10 +61,13 @@ Right-click a folder › **Folder settings**. They apply to the folder and all s
 | `fit`       | `none`, `contain`, `cover`, `width`, `height`                          |
 | `label`     | `1`–`16` – an After Effects label: colored dot in the folder bar, and layers from here get that label in AE (older `color` values become the closest label) |
 | `sequences` | `true` = always detect image sequences, `false` = never                |
+| `fps`       | e.g. `24` – the frame rate image sequences from here get in After Effects (see below) |
 | `exrLayers` | e.g. `"albedo, C"` – EXR preview layers for this folder (see below)    |
 
 ### Image sequences (PNG, TIF, DPX, EXR …)
 Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 8 frames (EXR/DPX renders: from 3 frames), 3 digits from 24 frames (EXR/DPX: 8), unpadded numbers (`render.1.exr … render.240.exr`) from 8 EXR / 24 other frames. Numbered single textures like `Grunge_01.jpg` stay single. Force it per folder with `sequences`.
+
+**Frame rate:** by itself After Effects gives an imported sequence the frame rate from its own preferences (*Preferences › Import › Sequence Footage* – 30 fps unless you changed it). ⚙ › *After Effects* › *Sequence frame rate* sets another one for every sequence the panel imports (e.g. `24`), Folder settings › *Sequence fps* one for a folder and its subfolders. `0` / empty = After Effects' own. Sequences that are in the project already keep theirs.
 
 **EXR** (also from Houdini/Karma, Nuke, Blender …) is shown converted from linear to sRGB. For a sequence only 11 frames are read (thumbnail + hover strip), so even long 4K EXR sequences are quick. 
 
@@ -88,7 +91,7 @@ Scene cutters like AMVerge save a picture next to every clip (`Show_0001.mp4` + 
 |------------------------------------------|-----------------------------------------------------------------------------------------|
 | **Double-click** / **Enter**             | Adds the asset to the active comp – at the playhead, above the selected layer, with the folder's blend/fit |
 | **Drag** a card out of the panel and let go over After Effects | Added to the active comp at the playhead (same as double-click) |
-| Several assets + hold **`Ctrl`** (double-click, Enter or drag) | One after another on the timeline instead of stacked – each starts where the previous ends, in the order you clicked them (the small numbers top right on the cards) |
+| Several assets + hold **`Ctrl`** (double-click, Enter or drag) | One after another on the timeline instead of stacked – each starts where the previous ends, in the order you clicked them (the small numbers top right on the cards). A still image gets 2 seconds (⚙ › *After Effects* › *Still images*) |
 | Right-click                              | Add with Screen/Add/Multiply/…, replace selected layers, import only, favorite, show in Explorer |
 | Hover                                    | Scrub through 10 frames of the clip with the mouse (or play a preview video – ⚙ › *General*) |
 | `Ctrl+F` or `/`                          | Search (names and folders)                                                              |
@@ -247,6 +250,10 @@ The status bar shows the progress (`Thumbnails 2.679 / 7.000 · 5 min`) with **�
 
 Folders with thousands of clips stay fast: only the visible cards exist in the panel (virtual grid), thumbnails are small JPGs (⚙ › *Size*: 192 / 320 / 480 px), and hovering shows a strip of 10 frames instead of a video. Long clips are not read completely – ffmpeg jumps to 10 points.
 
+**The library is there when the panel opens:** what the last scan found is saved next to the thumbnails (`scan.json`), so the panel shows your folders and clips at once and reads the library folders behind it – what changed meanwhile is corrected a moment later. Thumbnails that are still missing are made for the cards on screen first; cards you only scrolled past go back in the queue.
+
+**Drives that come and go:** a library folder that can't be reached (network drive, external disk) is looked for again by itself – after 30 seconds, then less often, and whenever you click into the panel – and read as soon as it is back. A folder that is suddenly completely empty (the drive is mounted before its content is there) keeps its thumbnails, AI index and the places of its clips.
+
 **Removing a library folder** (right-click › *Remove from library*) deletes its thumbnails, strips, preview videos and AI index – never your files.
 
 ## Look
@@ -269,7 +276,7 @@ The panel takes After Effects' own panel color, highlight color and UI font – 
 - **"Node.js is not enabled":** broken install – run the installer again.
 - **"Panel script isn't loaded"** or **"still runs the panel script of an older version":** restart After Effects once. (Before 1.9 the panel could keep running the AE-side script of the version After Effects was started with after an update – that's why *one after another* did nothing.)
 - **Nothing happens when dropping:** After Effects needs an active comp (click into the timeline or comp viewer once).
-- **Debugging:** with the panel open, open `http://localhost:8099` in Chrome.
+- **Debugging** (git checkout only – the `.debug` file isn't part of installed panels): with the panel open, open `http://localhost:8099` in Chrome.
 - **Uninstall:** `uninstall.bat` (or remove it in the ZXP Installer).
 
 ## Folders and names
@@ -290,7 +297,15 @@ tfrog.library/          the CEP extension (this folder is what gets installed)
   jsx/host.jsx          ExtendScript: import / insert / replace / presets
 version.json            version + sha256 of every panel file – read by the updater
 tools/release.py        bumps the version and writes version.json
+tools/tests/            checks for core.js, run with Node (no After Effects needed)
 install.ps1 / .bat      installers
+```
+
+Checks for the Node side (saved scan, thumbnail queue and index, watchers, folders that come and go) – they make a small library in the temp folder and take under a minute:
+
+```
+node tools/tests/test_core.js
+node tools/tests/test_snap_win.js
 ```
 
 Releasing a new version:
