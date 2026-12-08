@@ -69,7 +69,8 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 **EXR preview layer** – multi-layer EXRs (Karma, Blender, Redshift …) show the render layer you prefer, **only in the panel** (thumbnail, hover strip, AI search); After Effects gets the EXR as it is.
 - ⚙ › *Thumbnails* › *EXR preview layer*: a list like `C, Albedo, Combined` – the first name a file has wins. `Combined` also finds `ViewLayer.Combined`; `RGBA` is the plain R/G/B. None found: the plain RGBA, else the first layer.
 - **Per folder** (Folder settings › *EXR preview layer*): its own list for the folder and its subfolders. The dialog shows **every layer name in the folder and how many files have it** – click one to put it first.
-- **Per file**: right-click › *Preview layer* lists the file's layers; *Automatic* goes back to the lists.
+- **Per file**: right-click › *Preview layer* lists the file's layers (with many layers: *Preview layer: … ›* opens the list); *Automatic* goes back to the lists.
+- **Multi-part EXRs** (Blender writes its render passes as parts): the parts are the layers, named like the part (`ViewLayer.Combined`). For the preview only that part's data is copied into a temporary file for ffmpeg – nothing is decoded twice, your file isn't touched.
 - Cards of multi-layer EXRs show the layer they show (e.g. **albedo**). Changing a list makes only the previews that change again.
 
 ### Scene thumbnails of cutters (AMVerge …)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.17.2
+- **Multi-part EXRs (Blender):** files whose render passes are stored as parts showed no thumbnail and no render layers. Now every part is a layer (`ViewLayer.Combined`, `ViewLayer.Emission` …) – thumbnail, hover strip, preview and AI index show the picked one, and picking a layer in the folder settings or per file works. EXRs whose thumbnail failed before are tried once more by themselves.
+- **Long menus scroll:** a right-click menu taller than the panel scrolls. With more than 6 render layers, *Preview layer: … ›* opens the layer list on its own.
+
 ## 1.17.1
 - **Same size on every monitor:** on a 4K monitor the panel's text was smaller than on a Full HD one. Now the panel is scaled up there by itself so everything is as big as on the Full HD monitor (it checks which monitor it's on, also after moving it over). Fine-tune it per monitor: ⚙ › *General* › *Panel size* – remembered for that monitor; *Automatic* is the default.
 

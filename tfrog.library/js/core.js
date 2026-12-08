@@ -429,11 +429,12 @@
 
   /* --- EXR render layers. The header lists the channels (C.R, C.G, diffuse.R …); a layer is a group of channels
      with colors – "" is the plain R/G/B. Only the panel's preview uses another layer; After Effects gets the file as is. --- */
-  function exrLayersOfFile(file) {
+  // the header(s): multi-part EXRs (Blender 4+/5 writes its render layers as parts) have one header per part
+  function exrInfo(file) {
     let fd;
     try { fd = fs.openSync(file, 'r'); } catch (e) { return null; }
     try {
-      const MAX = 4 << 20;
+      const MAX = 16 << 20;
       let buf = Buffer.alloc(65536);
       let n = fs.readSync(fd, buf, 0, buf.length, 0);
       const need = len => {
@@ -448,7 +449,8 @@
         return len <= n;
       };
       if (n < 8 || buf.readUInt32LE(0) !== 20000630) return null;
-      if (buf.readUInt32LE(4) & 0x1000) return null;          // multi-part EXR: ffmpeg can't read those
+      const ver = buf.readUInt32LE(4), multi = !!(ver & 0x1000);
+      if (ver & 0x800 && !multi) return null;                  // deep data: no picture to show
       let p = 8;
       const cstr = () => {
         let e = p;
@@ -457,32 +459,114 @@
         p = e + 1;
         return v;
       };
-      for (let guard = 0; guard < 500; guard++) {
-        const name = cstr();
-        if (name === null) return null;
-        if (name === '') return [];                             // end of the header, no channel list
-        const type = cstr();
-        if (type === null || !need(p + 4)) return null;
-        const size = buf.readInt32LE(p);
-        p += 4;
-        if (size < 0 || !need(p + size)) return null;
-        if (name === 'channels' && type === 'chlist') {
-          const chans = [];
-          let q = p;
-          const end = p + size;
-          while (q < end && buf[q] !== 0) {
-            let e = q;
-            while (e < end && buf[e] !== 0) e++;
-            chans.push(buf.toString('latin1', q, e));
-            q = e + 1 + 16;                                     // pixel type, pLinear, reserved, x/y sampling
-          }
-          return exrGroup(chans);
+      const parts = [];
+      for (let pi = 0; pi < 2000; pi++) {
+        const part = { attrs: [], chans: null, name: '', type: '', chunks: 0 };
+        for (let guard = 0; guard < 1000; guard++) {
+          const s0 = p;
+          const name = cstr();
+          if (name === null) return null;
+          if (name === '') break;                               // end of this header
+          const type = cstr();
+          if (type === null || !need(p + 4)) return null;
+          const size = buf.readInt32LE(p);
+          p += 4;
+          if (size < 0 || !need(p + size)) return null;
+          part.attrs.push({ name, s0, e: p + size });
+          if (name === 'channels' && type === 'chlist') {
+            const chans = [];
+            let q = p;
+            const end = p + size;
+            while (q < end && buf[q] !== 0) {
+              let e = q;
+              while (e < end && buf[e] !== 0) e++;
+              chans.push(buf.toString('latin1', q, e));
+              q = e + 1 + 16;                                   // pixel type, pLinear, reserved, x/y sampling
+            }
+            part.chans = chans;
+          } else if (name === 'name' && type === 'string') part.name = buf.toString('latin1', p, p + size);
+          else if (name === 'type' && type === 'string') part.type = buf.toString('latin1', p, p + size);
+          else if (name === 'chunkCount' && size === 4) part.chunks = buf.readInt32LE(p);
+          p += size;
         }
-        p += size;
+        if (!part.attrs.length) break;                          // the empty header that ends the list (multi-part)
+        parts.push(part);
+        if (!multi) break;
+        if (!need(p + 1)) return null;
+        if (buf[p] === 0) { p++; break; }
       }
-      return null;
+      if (!parts.length) return null;
+      // layer names: a group of channels with colors ("" = plain R/G/B); in a multi-part file a part's plain R/G/B is
+      // called like the part (Blender: "ViewLayer.Combined"). The same name twice: the part's name in front
+      const layers = [], seen = new Set();
+      parts.forEach((pt, i) => {
+        if (/deep/i.test(pt.type) || !pt.chans) return;
+        for (const g of exrGroup(pt.chans)) {
+          let nm = multi && g === '' ? (pt.name || 'part ' + (i + 1)) : g;
+          if (seen.has(nm)) nm = (pt.name || 'part ' + (i + 1)) + (g ? ' · ' + g : '');
+          if (seen.has(nm)) continue;
+          seen.add(nm);
+          layers.push({ name: nm, part: i, ff: g });
+        }
+      });
+      return { multi, long: !!(ver & 0x400), parts, layers, tableAt: p, head: multi ? buf.slice(0, p) : null };
     } catch (e) { return null; } finally { try { fs.closeSync(fd); } catch (e) { /* ignore */ } }
   }
+  function exrLayersOfFile(file) {
+    const x = exrInfo(file);
+    return x ? x.layers.map(l => l.name) : null;
+  }
+  /* ffmpeg reads only single-part EXRs: the part with the wanted layer is copied into a single-part file in the
+     temp folder – just its header and its (still compressed) data, nothing is decoded. Returns what to give ffmpeg. */
+  const EXR_TMP = path.join(os.tmpdir(), 'aelib-exr');
+  function exrForFF(file, layer, made) {
+    const x = exrInfo(file);
+    if (!x || !x.multi) return { path: file, layer };
+    const want = layer === null || layer === undefined ? null : x.layers.find(l => l.name === layer);
+    const L = want || x.layers.find(l => /combined|beauty|^c$|rgba/i.test(l.name)) || x.layers[0];
+    if (!L) return { path: file, layer: null };
+    const pt = x.parts[L.part], tiled = /tile/i.test(pt.type);
+    if (!(pt.chunks > 0)) return { path: file, layer: null };
+    let fd;
+    try {
+      fd = fs.openSync(file, 'r');
+      // offset tables of all parts follow the headers
+      let tab = x.tableAt;
+      for (let i = 0; i < L.part; i++) tab += x.parts[i].chunks * 8;
+      const tb = Buffer.alloc(pt.chunks * 8);
+      fs.readSync(fd, tb, 0, tb.length, tab);
+      const hdrParts = [];
+      const v = Buffer.alloc(8);
+      v.writeUInt32LE(20000630, 0);
+      v.writeUInt32LE(2 | (tiled ? 0x200 : 0) | (x.long ? 0x400 : 0), 4);
+      hdrParts.push(v);
+      for (const at of pt.attrs) if (!/^(name|type|chunkCount|version)$/.test(at.name)) hdrParts.push(x.head.slice(at.s0, at.e));
+      hdrParts.push(Buffer.from([0]));
+      const hdr = Buffer.concat(hdrParts);
+      const chunks = [], offs = Buffer.alloc(pt.chunks * 8);
+      let pos = hdr.length + offs.length;
+      const pre = tiled ? 16 : 4;                               // after the part number: tile x,y,lx,ly or y – then the size
+      const h = Buffer.alloc(4 + pre + 4);
+      for (let i = 0; i < pt.chunks; i++) {
+        const at = Number(tb.readBigUInt64LE(i * 8));
+        if (fs.readSync(fd, h, 0, h.length, at) < h.length) throw new Error('short');
+        const size = h.readInt32LE(4 + pre);
+        if (size < 0 || size > (512 << 20)) throw new Error('bad chunk');
+        const c = Buffer.alloc(pre + 4 + size);
+        h.copy(c, 0, 4, 4 + pre + 4);
+        fs.readSync(fd, c, pre + 4, size, at + h.length);
+        offs.writeBigUInt64LE(BigInt(pos), i * 8);
+        pos += c.length;
+        chunks.push(c);
+      }
+      fs.mkdirSync(EXR_TMP, { recursive: true });
+      const out = path.join(EXR_TMP, process.pid + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) + '.exr');
+      fs.writeFileSync(out, Buffer.concat([hdr, offs].concat(chunks)));
+      if (made) made.push(out);
+      return { path: out, layer: L.ff || null };
+    } catch (e) { return { path: file, layer: null }; } finally { try { if (fd !== undefined) fs.closeSync(fd); } catch (e) { /* ignore */ } }
+  }
+  const unlinkAll = list => { for (const f of list || []) try { fs.unlinkSync(f); } catch (e) { /* ignore */ } };
   function exrGroup(chans) {
     const m = new Map();
     for (const c of chans) {
@@ -533,7 +617,9 @@
 
   async function probe(ff, a, prio) {
     const src = a.type === 'sequence' ? a.seq.mid : a.path;
-    const r = await run(ff, ['-hide_banner', '-nostdin'].concat(trc(a.type === 'sequence' ? a.seq.ext : a.ext), ['-i', src]), 30000, prio);
+    const ext = a.type === 'sequence' ? a.seq.ext : a.ext, made = [];
+    let r;
+    try { r = await run(ff, ['-hide_banner', '-nostdin'].concat(ext === 'exr' ? exrIn(ext, src, null, made) : ['-i', src]), 30000, prio); } finally { unlinkAll(made); }
     const m = parseProbe(r.err);
     if (a.type === 'sequence') { m.frames = a.seq.count; m.dur = a.seq.count / 24; }
     if (a.type === 'image') delete m.dur;
@@ -558,7 +644,17 @@
     return out;
   }
 
+  // an EXR input for ffmpeg: a multi-part file goes in as a single-part copy of the part with the layer
+  const exrIn = (ext, f, layer, made) => {
+    if (ext !== 'exr') return ['-i', f];
+    const r = exrForFF(f, layer, made);
+    return trc(ext).concat(r.layer ? ['-layer', r.layer] : [], ['-i', r.path]);
+  };
   async function genThumb(ff, a, meta, dir, ck, size, stripW, o) {
+    const made = [];
+    try { return await genThumbIn(ff, a, meta, dir, ck, size, stripW, o, made); } finally { unlinkAll(made); }
+  }
+  async function genThumbIn(ff, a, meta, dir, ck, size, stripW, o, made) {
     o = o || {};
     const wantT = o.thumb !== false, wantS = o.strip !== false && (a.type === 'video' || a.type === 'sequence');
     await fsp.mkdir(path.join(dir, 'thumbs'), { recursive: true });
@@ -594,10 +690,9 @@
         // only the frames we need – a 4K EXR sequence isn't decoded completely
         const fr = seqFrames(a, STRIP_N);
         nS = fr.length;
-        const lay = ext === 'exr' && o.layer ? ['-layer', o.layer] : [];
-        fr.forEach(f => { inp = inp.concat(trc(ext), lay, ['-i', f]); });
+        fr.forEach(f => { inp = inp.concat(exrIn(ext, f, o.layer, made)); });
         fc = stack(fr.length, 0);
-        if (wantT) { inp = inp.concat(trc(ext), lay, ['-i', a.seq.mid]); fc += '[' + fr.length + ':v]' + vfT + '[t]'; }
+        if (wantT) { inp = inp.concat(exrIn(ext, a.seq.mid, o.layer, made)); fc += '[' + fr.length + ':v]' + vfT + '[t]'; }
       } else if (dur > 60) {
         // long clips: jump to 10 points instead of reading the whole file
         for (let i = 0; i < STRIP_N; i++) inp = inp.concat(hw, ['-noaccurate_seek', '-ss', (dur * (i + 0.5) / STRIP_N).toFixed(3), '-i', a.path]);
@@ -639,8 +734,8 @@
         const src = a.type === 'sequence' ? a.seq.mid : a.path;
         inp = [];
         // EXR: the picked render layer first (Settings › Thumbnails › EXR preview layer)
-        if (ext === 'exr' && o.layer) inp.push(trc(ext).concat(['-layer', o.layer, '-i', src]));
-        inp.push(trc(ext).concat(['-i', src]));
+        if (ext === 'exr' && o.layer) inp.push(exrIn(ext, src, o.layer, made));
+        inp.push(ext === 'exr' ? exrIn(ext, src, null, made) : ['-i', src]);
         // multi-layer EXRs (Karma/Mantra/Redshift AOVs): try the usual beauty layer names
         if (ext === 'exr') ['C', 'rgba', 'beauty', 'Beauty'].forEach(l => inp.push(trc(ext).concat(['-layer', l, '-i', src])));
       }
@@ -702,6 +797,10 @@
 
 
   async function genPreview(ff, vp9, a, meta, dir, ck, prio, layer) {
+    const made = [];
+    try { return await genPreviewIn(ff, vp9, a, meta, dir, ck, prio, layer, made); } finally { unlinkAll(made); try { if (made.dir) fs.rmdirSync(made.dir); } catch (e) { /* ignore */ } }
+  }
+  async function genPreviewIn(ff, vp9, a, meta, dir, ck, prio, layer, made) {
     await fsp.mkdir(path.join(dir, 'previews'), { recursive: true });
     const rel = 'previews/' + ck + (vp9 ? '.webm' : '.mp4');
     const out = path.join(dir, rel);
@@ -710,7 +809,24 @@
     if (a.type === 'sequence') {
       ext = a.seq.ext;
       dur = a.seq.count / 24;
-      inp = ['-f', 'image2', '-framerate', '24', '-start_number', String(a.seq.start)].concat(trc(ext), ext === 'exr' && layer ? ['-layer', layer] : [], ['-i', a.seq.pattern]);
+      const mp = ext === 'exr' && exrInfo(a.seq.mid);
+      if (mp && mp.multi) {
+        // multi-part EXRs: every frame as a single-part copy of the part with the layer (only that part's data)
+        const d = made.dir = path.join(EXR_TMP, 'seq-' + process.pid + '-' + Date.now().toString(36));
+        fs.mkdirSync(d, { recursive: true });
+        const s = a.seq, name = k => path.join(a.dir, s.prefix + (s.pad ? String(k).padStart(s.pad, '0') : String(k)) + '.' + s.ext);
+        let n = 0, ffl = null;
+        for (let k = s.start; k <= s.end; k++) {
+          if (!exists(name(k))) continue;
+          const r = exrForFF(name(k), layer, made);
+          if (r.path === name(k)) continue;
+          const to = path.join(d, 'f_' + String(n++).padStart(6, '0') + '.exr');
+          fs.renameSync(r.path, to);
+          made.push(to);
+          ffl = r.layer;
+        }
+        inp = ['-f', 'image2', '-framerate', '24', '-start_number', '0'].concat(trc(ext), ffl ? ['-layer', ffl] : [], ['-i', path.join(d, 'f_%06d.exr')]);
+      } else inp = ['-f', 'image2', '-framerate', '24', '-start_number', String(a.seq.start)].concat(trc(ext), ext === 'exr' && layer ? ['-layer', layer] : [], ['-i', a.seq.pattern]);
     } else {
       dur = meta.dur || 0;
       inp = (dur > 120 ? ['-t', '120'] : []).concat(['-i', a.path]);
@@ -1915,7 +2031,8 @@
       if (!this.ff) return false;
       if (!this.thumbable(a)) return false;
       const e = this.entry(a);
-      if (e && e.thumb === null) return false;                               // failed before - don't retry every scan
+      // failed before - don't retry every scan (EXRs once more: multi-part EXRs work since 1.17.2)
+      if (e && e.thumb === null && !(this.isExr(a) && e.xr !== 2)) return false;
       const n = this._needs(a);
       return n.meta || n.thumb || n.strip;
     }
@@ -2098,7 +2215,8 @@
       let n = 0;
       for (const a of list || this.assets) {
         if (!this.isExr(a)) continue;
-        const shown = this.exrShown(a);
+        const shown = this.exrShown(a), e = this.entry(a);
+        if (e && e.thumb === null) { this.regenerate(a); n++; continue; }   // it failed: try again with the new layer
         if (shown === undefined) continue;                      // no thumbnail yet – it is made with the right layer
         const want = this.exrLayerOf(a);
         if ((want || '') !== (shown || '')) { this.regenerate(a); n++; }
@@ -2519,7 +2637,7 @@
           if (need.thumb || need.strip) {
             const o = { prio, hw: !this._hwOff && wantHw(this.settings.gpuDecode, a, meta), thumb: need.thumb, strip: need.strip };
             // the asset as it is now (its folder settings may have changed while it waited in the queue)
-            if (this.isExr(a)) { o.layer = this.exrLayerOf(this.get(a.key) || a); f.xl = o.layer || ''; }
+            if (this.isExr(a)) { o.layer = this.exrLayerOf(this.get(a.key) || a); f.xl = o.layer || ''; f.xr = 2; }
             let r;
             try { r = await genThumb(this.ff.path, a, meta, c.dir, a.ck, size, this.stripWidth(), o); }
             catch (e) {
@@ -4458,7 +4576,7 @@
 
   return {
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
-    AE_LABELS, labelId, nearestLabel, exrLayersOfFile, matchExrLayer, splitNames,
+    AE_LABELS, labelId, nearestLabel, exrLayersOfFile, exrInfo, exrForFF, matchExrLayer, splitNames,
     PACK_EXT, PACK_NOTE, zipList, zipRead, ZipOut, crc32,
     Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path
   };

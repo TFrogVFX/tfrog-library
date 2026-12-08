@@ -1,5 +1,5 @@
 {
-  "version": "1.17.1",
+  "version": "1.17.2",
   "notes": "",
   "files": [
     {
@@ -9,7 +9,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "b8074959c362b32f601b51faa60b4f22b207ced367ac44f291a40626f61d6024",
+      "sha256": "0b4f38dcb23bfdf4c421779e365f58747dd7ce5cc320a4b8ca503faf9607e52b",
       "size": 1851
     },
     {
@@ -54,8 +54,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "110dbac95dd9e1c982de755c32226059e47fd83233675f8c52df7e69e49c3bde",
-      "size": 255582
+      "sha256": "1e9a8ac7f2a69b0f3c7097b0d2b9715f036b5da8a75635b538e89c5e7d75fc1f",
+      "size": 256168
     },
     {
       "path": "js/cep.js",
@@ -64,8 +64,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "e41c422e87805b49f5c088b9d3366dc60dbb0866eba44c7e29127d9cd040a9dd",
-      "size": 240617
+      "sha256": "1ac009f369255b24bbd549a9397032c79a1667355fe69782c8e696113e826bd6",
+      "size": 247583
     },
     {
       "path": "js/tools.js",
@@ -74,7 +74,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "e5051b034ed68f7a79b10dcb7327b03f0339193e6e9483b745bb3895c9eeb697",
+      "sha256": "1ca4fb68f9e08d079f126762a510afd7bd080cd8667610cfa839a57423ca3926",
       "size": 59010
     }
   ]

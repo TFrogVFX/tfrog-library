@@ -1781,9 +1781,11 @@
         const ls = L.exrLayersOf(a) || [];
         if (ls.length > 1) {
           const man = L.exrChoice(a);
-          items.push({ head: 'Preview layer (only in the panel)' });
-          ls.forEach(l => items.push({ label: (man === l ? '✓ ' : '    ') + L.exrLayerName(l), sub: true, act: () => setXl(list, l) }));
-          items.push({ label: (man === undefined ? '✓ ' : '    ') + 'Automatic → ' + L.exrLayerName(L.exrLayerOf(a, true)), hint: 'folder / settings list', sub: true, act: () => setXl(list, null) });
+          const layerItems = () => ls.map(l => ({ label: (man === l ? '✓ ' : '    ') + L.exrLayerName(l), sub: true, act: () => setXl(list, l) }))
+            .concat([{ label: (man === undefined ? '✓ ' : '    ') + 'Automatic → ' + L.exrLayerName(L.exrLayerOf(a, true)), hint: 'folder / settings list', sub: true, act: () => setXl(list, null) }]);
+          // many layers (Blender: 20+): their own list instead of a menu longer than the panel
+          if (ls.length > 6) items.push({ label: 'Preview layer: ' + L.exrLayerName(L.exrLayerOf(a)) + ' …', hint: ls.length + ' layers', act: () => showMenu(e, [{ head: 'Preview layer (only in the panel)' }].concat(layerItems())) });
+          else { items.push({ head: 'Preview layer (only in the panel)' }); items.push.apply(items, layerItems()); }
         }
       }
       if (a.type === 'video' && L.hasSound(a) && list.every(x => x.type === 'video')) {
@@ -2304,6 +2306,10 @@
       }
       m.appendChild(d);
     });
+    // taller than the panel (e.g. many render layers): it scrolls
+    m.style.maxHeight = Math.max(120, zx(window.innerHeight) - 8) + 'px';
+    m.style.overflowY = 'auto';
+    m.scrollTop = 0;
     m.classList.add('on');
     let x, y;
     if (at && at.getBoundingClientRect) { const r = at.getBoundingClientRect(); x = zx(r.right) - m.offsetWidth; y = zx(r.bottom) + 4; }
