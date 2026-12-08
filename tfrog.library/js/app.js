@@ -4285,7 +4285,8 @@
   function refreshInProject(force) { return pollProject(force); }
   function applyInProject(items) {
     const set = new Set();
-    items.forEach(it => { const a = L.assetForFile(it.path); if (a) set.add(a.key); });
+    // a still of a sequence's first frame isn't the sequence
+    items.forEach(it => { const a = L.assetForFile(it.path); if (a && !(a.type === 'sequence' && it.still === true)) set.add(a.key); });
     const sig = Array.from(set).sort().join('|');
     if (sig === IP.sig) return;
     IP.sig = sig;

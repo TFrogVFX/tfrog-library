@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.17.5
+- **A sequence came in as a still frame:** when its first frame was already in the project as a single picture (e.g. imported before the frames counted as a sequence), the panel reused that picture. Now only footage of the same kind is reused – a sequence is imported as a sequence, and a still of its first frame no longer gives it the green **AE** badge. (After Effects needs a restart once for the new panel script.)
+
 ## 1.17.4
 - **DWAA/DWAB EXRs (Blender's lossy codec) get thumbnails:** ffmpeg can't decode these multi-layer files (black or no picture). The panel now decodes them itself – only the picked render layer, in a background thread – and gives ffmpeg a small plain copy. Thumbnail, hover strip, preview video and AI index work, so does picking a layer. Uses three.js's EXR decoder (MIT), fixed for files with many render layers and cryptomatte passes.
 

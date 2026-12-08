@@ -1,5 +1,5 @@
 {
-  "version": "1.17.4",
+  "version": "1.17.5",
   "notes": "",
   "files": [
     {
@@ -9,7 +9,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "d9811534b4fa0a8ad4bafca5b9801370d8fd544da6bd235ee00084d0746d2f22",
+      "sha256": "88719d2d1312d05b2ee0aae75a5af1106a1aff1940ff249f7fa50e52f73245ec",
       "size": 1851
     },
     {
@@ -54,8 +54,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "651509d6005410f98ee40c8b2b97b78a9c3d0da7016adc89eff2d7a4d18e8915",
-      "size": 256277
+      "sha256": "af172b1a1bcc0973aaf784cc69b1b380611c98a1875ef2315f9d7a5e23d5b58c",
+      "size": 256388
     },
     {
       "path": "js/cep.js",
@@ -84,8 +84,8 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "637ed6851b9693b594821a0c3c5ef7838396aaa9eabcbf00698b775a09648def",
-      "size": 59010
+      "sha256": "d9419f69560132666c2c6ed6c8fc452c494a1c86ce1563560eee8931538abdcc",
+      "size": 59610
     }
   ]
 }

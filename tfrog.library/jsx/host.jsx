@@ -149,9 +149,18 @@ function _tfFootageMap() {
     return m;
 }
 
+// an item already in the project for this file – but only of the same kind: a still of a sequence's first frame
+// (e.g. imported before the frames counted as a sequence) is not the sequence
+function _tfSameKind(it, a) {
+    var still = true;
+    if (a.type !== 'sequence' && a.type !== 'image') return true;
+    try { still = it.mainSource.isStill; } catch (e) { return true; }
+    return a.type === 'sequence' ? !still : still;
+}
+
 function _tfImport(a, opts, map) {
-    var key = _tfNorm(a.path), list = map[key], f, io, item;
-    if (list && list.length) return { item: list[0], reused: true };
+    var key = _tfNorm(a.path), list = map[key], f, io, item, i;
+    if (list) for (i = 0; i < list.length; i++) { if (_tfSameKind(list[i], a)) return { item: list[i], reused: true }; }
     f = new File(a.path);
     if (!f.exists) throw new Error("File not found: " + a.path);
     io = new ImportOptions(f);
@@ -322,7 +331,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.17.4";
+var TFLIB_HOST_VERSION = "1.17.5";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -440,7 +449,7 @@ function tfLib_postDrop(json) {
             list = map[_tfNorm(a.path)];
             if (!list) continue;
             olds = []; news = [];
-            for (j = 0; j < list.length; j++) { if (list[j].id > since) news.push(list[j]); else olds.push(list[j]); }
+            for (j = 0; j < list.length; j++) { if (list[j].id > since) news.push(list[j]); else if (_tfSameKind(list[j], a)) olds.push(list[j]); }
             if (!news.length) continue;
             canon = olds.length ? olds[0] : null;
             for (n = 0; n < news.length; n++) {
@@ -568,7 +577,7 @@ function tfLib_footage() {
 /* The project in one pass: its footage files and the panel's (tagged) folders. { sig } from the last answer:
    when the project hasn't changed since (Project.revision goes up with every change), only { same: true } comes back */
 function tfLib_project(json) {
-    var p = {}, rev = null, f = '', sig = null, out, items, i, it, fl, t;
+    var p = {}, rev = null, f = '', sig = null, out, items, i, it, fl, t, st;
     try { p = _tfParse(json) || {}; } catch (e0) { p = {}; }
     try { rev = app.project.revision; } catch (e1) { rev = null; }
     try { f = app.project.file ? String(app.project.file.fsName) : ''; } catch (e2) { f = ''; }
@@ -582,7 +591,7 @@ function tfLib_project(json) {
             if (it instanceof FootageItem) {
                 fl = null;
                 try { fl = it.file; } catch (e4) {}
-                if (fl) out.footage.push({ id: it.id, path: String(fl.fsName) });
+                if (fl) { st = true; try { st = it.mainSource.isStill; } catch (e5) {} out.footage.push({ id: it.id, path: String(fl.fsName), still: st }); }
             } else if (it instanceof FolderItem) {
                 t = _tfTagOf(it);
                 if (t) out.tagged.push({ id: t, name: it.name });
