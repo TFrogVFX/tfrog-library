@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.17.4
+- **DWAA/DWAB EXRs (Blender's lossy codec) get thumbnails:** ffmpeg can't decode these multi-layer files (black or no picture). The panel now decodes them itself – only the picked render layer, in a background thread – and gives ffmpeg a small plain copy. Thumbnail, hover strip, preview video and AI index work, so does picking a layer. Uses three.js's EXR decoder (MIT), fixed for files with many render layers and cryptomatte passes.
+
 ## 1.17.3
 - **Short EXR/DPX renders are sequences:** numbered EXR or DPX files with 4+ digits (`shot_00098.exr …`) become one sequence from 3 frames on (before: 8) – 3 digits from 8 frames.
 - **Why a thumbnail is missing:** the card's tooltip says *Thumbnail failed: …* with ffmpeg's message.

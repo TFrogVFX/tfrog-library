@@ -487,6 +487,8 @@
           } else if (name === 'name' && type === 'string') part.name = buf.toString('latin1', p, p + size);
           else if (name === 'type' && type === 'string') part.type = buf.toString('latin1', p, p + size);
           else if (name === 'chunkCount' && size === 4) part.chunks = buf.readInt32LE(p);
+          else if (name === 'compression' && size === 1) part.comp = buf[p];
+          else if (name === 'dataWindow' && size === 16) part.dw = [buf.readInt32LE(p), buf.readInt32LE(p + 4), buf.readInt32LE(p + 8), buf.readInt32LE(p + 12)];
           p += size;
         }
         if (!part.attrs.length) break;                          // the empty header that ends the list (multi-part)
@@ -519,13 +521,27 @@
   /* ffmpeg reads only single-part EXRs: the part with the wanted layer is copied into a single-part file in the
      temp folder – just its header and its (still compressed) data, nothing is decoded. Returns what to give ffmpeg. */
   const EXR_TMP = path.join(os.tmpdir(), 'aelib-exr');
-  function exrForFF(file, layer, made) {
+  let JS_DIR = typeof __dirname === 'string' && /[\\/]js$/.test(__dirname) ? __dirname : '';   // set by the Library (extPath/js)
+  const EXR_SELF = new Set([8, 9]);                               // DWAA, DWAB: ffmpeg decodes them wrong or not at all
+  const exrTmpName = () => path.join(EXR_TMP, process.pid + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) + '.exr');
+  async function exrForFF(file, layer, made) {
     const x = exrInfo(file);
-    if (!x || !x.multi) return { path: file, layer };
+    if (!x || (!x.multi && !EXR_SELF.has(x.parts[0].comp))) return { path: file, layer };
     const want = layer === null || layer === undefined ? null : x.layers.find(l => l.name === layer);
     const L = want || x.layers.find(l => /combined|beauty|^c$|rgba/i.test(l.name)) || x.layers[0];
     if (!L) return { path: file, layer: null };
     const pt = x.parts[L.part], tiled = /tile/i.test(pt.type);
+    if (EXR_SELF.has(pt.comp)) {
+      // decoded by the panel itself, the layer as a small plain EXR
+      try {
+        fs.mkdirSync(EXR_TMP, { recursive: true });
+        const out = exrTmpName();
+        await require(path.join(JS_DIR, 'exrtool.js')).toFile({ file, part: L.part, layer: L.ff || null, out, maxSide: 1024 });
+        if (made) made.push(out);
+        return { path: out, layer: null };
+      } catch (e) { log('EXR ' + path.basename(file) + ': ' + (e && e.message || e)); return { path: file, layer }; }
+    }
+    if (!x.multi) return { path: file, layer };
     if (!(pt.chunks > 0)) return { path: file, layer: null };
     let fd;
     try {
@@ -560,7 +576,7 @@
         chunks.push(c);
       }
       fs.mkdirSync(EXR_TMP, { recursive: true });
-      const out = path.join(EXR_TMP, process.pid + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) + '.exr');
+      const out = exrTmpName();
       fs.writeFileSync(out, Buffer.concat([hdr, offs].concat(chunks)));
       if (made) made.push(out);
       return { path: out, layer: L.ff || null };
@@ -619,8 +635,9 @@
     const src = a.type === 'sequence' ? a.seq.mid : a.path;
     const ext = a.type === 'sequence' ? a.seq.ext : a.ext, made = [];
     let r;
-    try { r = await run(ff, ['-hide_banner', '-nostdin'].concat(ext === 'exr' ? exrIn(ext, src, null, made) : ['-i', src]), 30000, prio); } finally { unlinkAll(made); }
+    try { r = await run(ff, ['-hide_banner', '-nostdin'].concat(ext === 'exr' ? await exrIn(ext, src, null, made) : ['-i', src]), 30000, prio); } finally { unlinkAll(made); }
     const m = parseProbe(r.err);
+    if (ext === 'exr') { const x = exrInfo(src), dw = x && x.parts[0].dw; if (dw) { m.w = dw[2] - dw[0] + 1; m.h = dw[3] - dw[1] + 1; } }
     if (a.type === 'sequence') { m.frames = a.seq.count; m.dur = a.seq.count / 24; }
     if (a.type === 'image') delete m.dur;
     return m;
@@ -645,9 +662,12 @@
   }
 
   // an EXR input for ffmpeg: a multi-part file goes in as a single-part copy of the part with the layer
-  const exrIn = (ext, f, layer, made) => {
+  const exrIn = async (ext, f, layer, made) => {
     if (ext !== 'exr') return ['-i', f];
-    const r = exrForFF(f, layer, made);
+    // the same frame twice (short sequences fill the strip with repeats): made once
+    const k = f + '\n' + layer, memo = made && (made.memo || (made.memo = new Map()));
+    const r = memo && memo.has(k) ? memo.get(k) : await exrForFF(f, layer, made);
+    if (memo) memo.set(k, r);
     return trc(ext).concat(r.layer ? ['-layer', r.layer] : [], ['-i', r.path]);
   };
   async function genThumb(ff, a, meta, dir, ck, size, stripW, o) {
@@ -690,9 +710,9 @@
         // only the frames we need – a 4K EXR sequence isn't decoded completely
         const fr = seqFrames(a, STRIP_N);
         nS = fr.length;
-        fr.forEach(f => { inp = inp.concat(exrIn(ext, f, o.layer, made)); });
+        for (const f of fr) inp = inp.concat(await exrIn(ext, f, o.layer, made));
         fc = stack(fr.length, 0);
-        if (wantT) { inp = inp.concat(exrIn(ext, a.seq.mid, o.layer, made)); fc += '[' + fr.length + ':v]' + vfT + '[t]'; }
+        if (wantT) { inp = inp.concat(await exrIn(ext, a.seq.mid, o.layer, made)); fc += '[' + fr.length + ':v]' + vfT + '[t]'; }
       } else if (dur > 60) {
         // long clips: jump to 10 points instead of reading the whole file
         for (let i = 0; i < STRIP_N; i++) inp = inp.concat(hw, ['-noaccurate_seek', '-ss', (dur * (i + 0.5) / STRIP_N).toFixed(3), '-i', a.path]);
@@ -734,8 +754,8 @@
         const src = a.type === 'sequence' ? a.seq.mid : a.path;
         inp = [];
         // EXR: the picked render layer first (Settings › Thumbnails › EXR preview layer)
-        if (ext === 'exr' && o.layer) inp.push(exrIn(ext, src, o.layer, made));
-        inp.push(ext === 'exr' ? exrIn(ext, src, null, made) : ['-i', src]);
+        if (ext === 'exr' && o.layer) inp.push(await exrIn(ext, src, o.layer, made));
+        inp.push(ext === 'exr' ? await exrIn(ext, src, null, made) : ['-i', src]);
         // multi-layer EXRs (Karma/Mantra/Redshift AOVs): try the usual beauty layer names
         if (ext === 'exr') ['C', 'rgba', 'beauty', 'Beauty'].forEach(l => inp.push(trc(ext).concat(['-layer', l, '-i', src])));
       }
@@ -810,7 +830,7 @@
       ext = a.seq.ext;
       dur = a.seq.count / 24;
       const mp = ext === 'exr' && exrInfo(a.seq.mid);
-      if (mp && mp.multi) {
+      if (mp && (mp.multi || EXR_SELF.has(mp.parts[0].comp))) {
         // multi-part EXRs: every frame as a single-part copy of the part with the layer (only that part's data)
         const d = made.dir = path.join(EXR_TMP, 'seq-' + process.pid + '-' + Date.now().toString(36));
         fs.mkdirSync(d, { recursive: true });
@@ -818,7 +838,7 @@
         let n = 0, ffl = null;
         for (let k = s.start; k <= s.end; k++) {
           if (!exists(name(k))) continue;
-          const r = exrForFF(name(k), layer, made);
+          const r = await exrForFF(name(k), layer, made);
           if (r.path === name(k)) continue;
           const to = path.join(d, 'f_' + String(n++).padStart(6, '0') + '.exr');
           fs.renameSync(r.path, to);
@@ -1751,6 +1771,7 @@
       this._ownDir = !!opts.settingsDir;
       this.dir = opts.settingsDir || appDataDir();
       this.extPath = opts.extPath || null;
+      if (this.extPath) JS_DIR = path.join(this.extPath, 'js');
       this.version = manifestVersion(this.extPath) || FALLBACK_VERSION;
       this.update = null;
       this.ai = null;            // AiWorker

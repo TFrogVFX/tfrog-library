@@ -70,6 +70,7 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 - ⚙ › *Thumbnails* › *EXR preview layer*: a list like `C, Albedo, Combined` – the first name a file has wins. `Combined` also finds `ViewLayer.Combined`; `RGBA` is the plain R/G/B. None found: the plain RGBA, else the first layer.
 - **Per folder** (Folder settings › *EXR preview layer*): its own list for the folder and its subfolders. The dialog shows **every layer name in the folder and how many files have it** – click one to put it first.
 - **Per file**: right-click › *Preview layer* lists the file's layers (with many layers: *Preview layer: … ›* opens the list); *Automatic* goes back to the lists.
+- **DWAA / DWAB EXRs** (Blender's lossy EXR codec): ffmpeg can't decode them, so the panel decodes them itself – only the picked render layer, in a background thread – and hands ffmpeg a small plain copy for the thumbnail and hover strip. The decoder is three.js's EXRLoader (MIT), adapted for multi-layer files.
 - **Multi-part EXRs** (Blender writes its render passes as parts): the parts are the layers, named like the part (`ViewLayer.Combined`). For the preview only that part's data is copied into a temporary file for ffmpeg – nothing is decoded twice, your file isn't touched.
 - Cards of multi-layer EXRs show the layer they show (e.g. **albedo**). Changing a list makes only the previews that change again.
 
@@ -281,6 +282,7 @@ tfrog.library/          the CEP extension (this folder is what gets installed)
   index.html, css/, fonts/
   js/core.js            Node side: scan, cache, ffmpeg, settings, file ops, updater
   js/app.js             panel UI (also: scene packs)
+  js/exr.js, exrtool.js EXR decoder for DWAA/DWAB (three.js EXRLoader, MIT) + small plain copies for ffmpeg
   js/tools.js           tools window: upscale, depth map, scene cut, slow motion, sound in space
   ai/library_interp.py  slow motion: anime-aware frame interpolation (GMFSS Fortuna / RIFE)
   jsx/host.jsx          ExtendScript: import / insert / replace / presets
