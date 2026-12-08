@@ -41,7 +41,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           # no symlinks / OS junk in the package (they break ZXP signatures)
-          Get-ChildItem tfrog.library -Recurse -Force -Include '.DS_Store','Thumbs.db' | Remove-Item -Force
+          # .debug (remote debugging port) is only for development
+          Get-ChildItem tfrog.library -Recurse -Force -Include '.DS_Store','Thumbs.db','.debug' | Remove-Item -Force
           $pw = [guid]::NewGuid().ToString('N')
           .\ZXPSignCmd.exe -selfSignedCert DE NRW tfrog "Library" $pw cert.p12 -validityDays 3650
           if ($LASTEXITCODE -ne 0) { throw 'Creating the certificate failed' }

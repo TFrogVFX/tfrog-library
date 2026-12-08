@@ -12,7 +12,8 @@ echo  Library for After Effects - install / update (from this folder)
 echo  Target: %DST%
 echo.
 if not exist "%EXTDIR%" mkdir "%EXTDIR%"
-robocopy "%SRC%" "%DST%" /MIR /NFL /NDL /NJH /NJS /NP >nul
+robocopy "%SRC%" "%DST%" /MIR /XF .debug /NFL /NDL /NJH /NJS /NP >nul
+if exist "%DST%\.debug" del /q "%DST%\.debug"
 if errorlevel 8 (
   echo [ERROR] Copying failed. Close After Effects and try again.
   pause

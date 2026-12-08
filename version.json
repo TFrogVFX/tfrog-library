@@ -1,12 +1,7 @@
 {
-  "version": "1.16.2",
-  "notes": "File dialogs are the modern Windows Explorer dialog now (Choose files, Add files, scene packs, ffmpeg/python) – with file type filters and the last folder.",
+  "version": "1.16.3",
+  "notes": "Thumbnails stay when subfolders are switched off; only the changed library folder is read again; smoother AE (one project pass, skipped while unchanged); AI worker, download and temp-file fixes; .debug no longer shipped.",
   "files": [
-    {
-      "path": ".debug",
-      "sha256": "d32caada153d2b2badb7861eb864c7e6e82b60299dfb3918b7eebf9b2f64444c",
-      "size": 199
-    },
     {
       "path": "index.html",
       "sha256": "a993c3d0403b56fc8790b1a114711621cb173603cd402d9fe3cf10fe99994e27",
@@ -14,7 +9,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "b85caa6ce931969109727f8c235c3e4419919cd9897bce3b9129540936983d94",
+      "sha256": "1891702922e679c753a43979e9a7b0f40b454d46e060d1b1de8e374f99c1a63f",
       "size": 1851
     },
     {
@@ -59,8 +54,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "1cfc995cbfbb54d6998f067fe646991f46a17d756f4a3acbeae3d8487a375efb",
-      "size": 235388
+      "sha256": "3b463c6cb2722aa7b536f9d8118bf43af959b98591d0366ce5ea007ce91c0c53",
+      "size": 236341
     },
     {
       "path": "js/cep.js",
@@ -69,8 +64,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "221a5b089d828287bd6f7bfa70448474f998c7db0a43632a42c26aa2127abeec",
-      "size": 234350
+      "sha256": "a6d2ead8ee3e87e1ed1d9f1f6afc6a54534eacf70098f34d7006a37d29c0c85d",
+      "size": 239803
     },
     {
       "path": "js/tools.js",
@@ -79,8 +74,8 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "e591b5a6ba6633ac35e0762ba74e4af2397868c400c8bbbca7e240406231cab3",
-      "size": 57565
+      "sha256": "877017a4de7ec13c9daa7c01056a2cf6924d79f8be16b84f687b6606f1c13761",
+      "size": 59010
     }
   ]
 }

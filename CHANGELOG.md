@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.16.3
+- **Thumbnails stay:** switching *Include subfolders* off (or a subfolder that can't be read for a moment, e.g. on a network drive) no longer deletes the thumbnails, hover strips and AI search vectors of those folders – nothing has to be made again when they're back.
+- **Faster with big libraries:** a change in a library folder reads only that folder again (not every library folder), and subfolders are read side by side. The thumbnail queue's bookkeeping is about 5× cheaper with tens of thousands of waiting clips.
+- **After Effects stays smooth:** the panel looks at the AE project in one pass instead of two – and not at all while the project hasn't changed (before, every time the mouse entered the panel).
+- **Fixes:** an AI worker that stopped could crash the panel's background part; a download that broke off left half a file behind (now an error, and the half is removed); files being written by the tools (`….part.mov`) showed up as broken clips.
+- **Security:** the remote-debugging file (`.debug`) is no longer shipped – it's removed from installed panels with this update.
+
 ## 1.16.2
 - **Modern Windows file dialog:** *Choose files …* (Tools, Sound in space), *Add files …*, *Import scene pack …*, saving a scene pack and picking ffmpeg/python now open the real Explorer dialog (address bar, navigation pane, search) instead of the old Windows-95 style one – with a filter for the right file types and the last folder you used. Folder pickers stay as they are.
 

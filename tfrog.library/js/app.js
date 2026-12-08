@@ -2950,29 +2950,53 @@
     L.assets.forEach(a => { delete a._h; });
   }
   // folder names as they are in the open AE project (renamed there by hand → shows up here too)
-  async function refreshAeNames(force) {
-    if (!CEP.available || AEN.busy || (!force && Date.now() - AEN.t < 1500)) return;
-    AEN.busy = true;
-    try {
-      const r = await jsx('tfLib_tagged');
-      AEN.t = Date.now();
-      if (!r || !r.ok) return;
-      const m = new Map((r.items || []).map(x => [x.id, x.name]));
-      let changed = m.size !== AEN.names.size;
-      if (!changed) for (const [k, v] of m) if (AEN.names.get(k) !== v) { changed = true; break; }
-      if (!changed) return;
-      AEN.names = m;
-      // own structure: take the AE names over, so new imports and the editor use them too
-      if (L.settings.importMode === 'custom') {
-        const t = JSON.parse(JSON.stringify(aeTree()));
-        let n = 0;
-        t.nodes.forEach(nd => { const nm = m.get(nd.id); if (nm && nm !== nd.name) { nd.name = nm; n++; } });
-        if (n) saveTree(t);
+  /* The AE project, looked at in ONE pass: its footage (the "AE" badge, the Unused filter) and the names of the
+     panel's folders in it. Nothing is gone through while the project hasn't changed (its revision number) –
+     moving the mouse over the panel no longer walks through every item of a big project. */
+  const PJ = { sig: null, t: 0, busy: null, again: false };
+  function pollProject(force) {
+    if (!CEP.available) return Promise.resolve();
+    if (PJ.busy) { if (force && !PJ.forced) PJ.again = true; return PJ.busy; }
+    if (!force && Date.now() - PJ.t < 1500) return Promise.resolve();
+    PJ.forced = !!force;
+    PJ.busy = (async () => {
+      try {
+        let r = await jsx('tfLib_project', { sig: force ? null : PJ.sig });
+        PJ.t = Date.now();
+        if (r && r.ok && r.same) return;
+        if (!r || !r.ok) {
+          // an older panel script in AE (restart pending): the two separate passes
+          const [tg, ft] = [await jsx('tfLib_tagged'), await jsx('tfLib_footage')];
+          r = { ok: !!(tg && tg.ok && ft && ft.ok), tagged: tg && tg.items, footage: ft && ft.items, sig: null };
+          if (!r.ok) return;
+        }
+        PJ.sig = r.sig || null;
+        applyAeNames(r.tagged || []);
+        applyInProject(r.footage || []);
+      } finally {
+        PJ.busy = null;
+        if (PJ.again) { PJ.again = false; pollProject(true); }
       }
-      labelsChanged();
-      renderTree();
-      renderCrumb();
-    } finally { AEN.busy = false; }
+    })();
+    return PJ.busy;
+  }
+  function refreshAeNames(force) { return pollProject(force); }
+  function applyAeNames(items) {
+    const m = new Map(items.map(x => [x.id, x.name]));
+    let changed = m.size !== AEN.names.size;
+    if (!changed) for (const [k, v] of m) if (AEN.names.get(k) !== v) { changed = true; break; }
+    if (!changed) return;
+    AEN.names = m;
+    // own structure: take the AE names over, so new imports and the editor use them too
+    if (L.settings.importMode === 'custom') {
+      const t = JSON.parse(JSON.stringify(aeTree()));
+      let n = 0;
+      t.nodes.forEach(nd => { const nm = m.get(nd.id); if (nm && nm !== nd.name) { nd.name = nm; n++; } });
+      if (n) saveTree(t);
+    }
+    labelsChanged();
+    renderTree();
+    renderCrumb();
   }
 
   // right-click a library folder › "Name in After Effects …"
@@ -3956,23 +3980,17 @@
   }
 
   /* ---- what is already in the open AE project (green AE badge, "Unused" button) ---- */
-  const IP = { t: 0, busy: false, sig: null };
-  async function refreshInProject(force) {
-    if (!CEP.available || IP.busy || (!force && Date.now() - IP.t < 2000)) return;
-    IP.busy = true;
-    try {
-      const r = await jsx('tfLib_footage');
-      IP.t = Date.now();
-      if (!r || !r.ok) return;
-      const set = new Set();
-      (r.items || []).forEach(it => { const a = L.assetForFile(it.path); if (a) set.add(a.key); });
-      const sig = Array.from(set).sort().join('|');
-      if (sig === IP.sig) return;
-      IP.sig = sig;
-      S.inProj = set;
-      if (S.filt.has('unused')) renderGrid(true);
-      else S.cards.forEach((c, k) => c.classList.toggle('inproj', set.has(k)));
-    } finally { IP.busy = false; }
+  const IP = { sig: null };
+  function refreshInProject(force) { return pollProject(force); }
+  function applyInProject(items) {
+    const set = new Set();
+    items.forEach(it => { const a = L.assetForFile(it.path); if (a) set.add(a.key); });
+    const sig = Array.from(set).sort().join('|');
+    if (sig === IP.sig) return;
+    IP.sig = sig;
+    S.inProj = set;
+    if (S.filt.has('unused')) renderGrid(true);
+    else S.cards.forEach((c, k) => c.classList.toggle('inproj', set.has(k)));
   }
 
   /* ================= Misc ================= */

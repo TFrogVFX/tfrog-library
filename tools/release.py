@@ -21,7 +21,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXT = os.path.join(ROOT, "tfrog.library")
 MANIFEST = os.path.join(EXT, "CSXS", "manifest.xml")
 SKIP_DIRS = {".git", "__pycache__", ".tfrog_library"}
-SKIP_FILES = {".DS_Store", "Thumbs.db"}
+# .debug opens a remote debugging port (with Node) – only for development, never shipped
+SKIP_FILES = {".DS_Store", "Thumbs.db", ".debug"}
 
 
 ES3_RESERVED = ("abstract boolean byte char class const debugger double enum export extends final float goto "

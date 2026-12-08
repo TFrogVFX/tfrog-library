@@ -322,7 +322,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.16.2";
+var TFLIB_HOST_VERSION = "1.16.3";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -563,6 +563,33 @@ function tfLib_footage() {
         }
     } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
     return _tfJSON({ ok: true, items: out });
+}
+
+/* The project in one pass: its footage files and the panel's (tagged) folders. { sig } from the last answer:
+   when the project hasn't changed since (Project.revision goes up with every change), only { same: true } comes back */
+function tfLib_project(json) {
+    var p = {}, rev = null, f = '', sig = null, out, items, i, it, fl, t;
+    try { p = _tfParse(json) || {}; } catch (e0) { p = {}; }
+    try { rev = app.project.revision; } catch (e1) { rev = null; }
+    try { f = app.project.file ? String(app.project.file.fsName) : ''; } catch (e2) { f = ''; }
+    try { if (rev !== null && rev !== undefined) sig = String(rev) + '|' + app.project.numItems + '|' + f; } catch (e3) { sig = null; }
+    if (sig !== null && p.sig === sig) return _tfJSON({ ok: true, same: true, sig: sig });
+    out = { ok: true, sig: sig, footage: [], tagged: [] };
+    try {
+        items = app.project.items;
+        for (i = 1; i <= items.length; i++) {
+            it = items[i];
+            if (it instanceof FootageItem) {
+                fl = null;
+                try { fl = it.file; } catch (e4) {}
+                if (fl) out.footage.push({ id: it.id, path: String(fl.fsName) });
+            } else if (it instanceof FolderItem) {
+                t = _tfTagOf(it);
+                if (t) out.tagged.push({ id: t, name: it.name });
+            }
+        }
+    } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
+    return _tfJSON(out);
 }
 
 /* Move project items into folders: [{ id, segs: [...] }]; empty folders left behind are removed */

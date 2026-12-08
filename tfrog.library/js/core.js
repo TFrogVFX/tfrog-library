@@ -57,6 +57,8 @@
   const SIDE_IMG = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg']);
   const SIDE_VID = new Set(['webm', 'mp4']);
   const PAIR_IMG = new Set(['jpg', 'jpeg', 'png', 'webp']); // clip.mp4 + clip.jpg (AMVerge, many cutters): the image is the clip's thumbnail
+  // files being written right now (tools, downloads, scene packs: "clip.part.mov", "clip.mp4.part") – not clips (yet)
+  const TEMP_FILE = /\.(?:part|tmp)(?:\.[a-z0-9]{1,5})?$/i;
 
   const BLEND_MODES = [
     ['normal', 'Normal'], ['screen', 'Screen'], ['add', 'Add'], ['lighten', 'Lighten'],
@@ -779,11 +781,14 @@
     const rootName = path.basename(rootPath.replace(/[\\/]+$/, '')) || rootPath;
     const tree = { name: rootName, rel: '', path: rootPath, children: [], assets: [], cfg: {}, own: null, total: 0 };
     const all = [];
+    // folders whose content is unknown this time (subfolders switched off, unreadable): their thumbnails stay
+    const partial = [];
 
     const mk = (o, cfg) => {
       o.root = rootPath;
       o.key = normKey(o.path);
       const relp = path.relative(rootPath, o.path).replace(/\\/g, '/');
+      o.relp = relp;
       o.ck = sha(IS_WIN ? relp.toLowerCase() : relp);
       o.cfg = cfg;
       return o;
@@ -792,12 +797,13 @@
     async function walk(node) {
       let ents;
       try { ents = await fsp.readdir(node.path, { withFileTypes: true }); }
-      catch (e) { node.error = e.message; return; }
+      catch (e) { node.error = e.message; partial.push(node.rel); return; }
       const files = [], dirs = [];
       for (const e of ents) {
         const n = e.name;
         if (n[0] === '.' || n === CACHE_DIR) continue;
         let isDir = e.isDirectory(), isFile = e.isFile();
+        if (isFile && TEMP_FILE.test(n)) continue;
         if (e.isSymbolicLink()) {
           try { const s = await fsp.stat(path.join(node.path, n)); isDir = s.isDirectory(); isFile = s.isFile(); }
           catch (x) { continue; }
@@ -880,18 +886,20 @@
       }
 
       dirs.sort(ncmp);
-      for (const dn of (opts.noSub ? [] : dirs)) {
-        const child = {
-          name: dn, rel: node.rel ? node.rel + '/' + dn : dn, path: path.join(node.path, dn),
-          children: [], assets: [], cfg: {}, own: null, total: 0, parentCfg: node.cfg
-        };
-        await walk(child);
+      if (opts.noSub) dirs.forEach(dn => partial.push(node.rel ? node.rel + '/' + dn : dn));
+      // subfolders are read side by side (Node's file threads do several at once – much faster on network drives and HDDs)
+      const kids = (opts.noSub ? [] : dirs).map(dn => ({
+        name: dn, rel: node.rel ? node.rel + '/' + dn : dn, path: path.join(node.path, dn),
+        children: [], assets: [], cfg: {}, own: null, total: 0, parentCfg: node.cfg
+      }));
+      await Promise.all(kids.map(walk));
+      for (const child of kids) {
         if (child.seqFolder) {
           const a = child.assets[0];
-          a.name = dn;
+          a.name = child.name;
           a.folder = node.rel;
           a.cfg = child.own ? child.cfg : node.cfg;
-          a.side = a.side || side[dn.toLowerCase()] || null;
+          a.side = a.side || side[child.name.toLowerCase()] || null;
           a.seqFolder = true;
           node.assets.push(a);
         } else node.children.push(child);
@@ -907,7 +915,7 @@
       n.total = t;
       return t;
     })(tree);
-    return { tree, assets: all };
+    return { tree, assets: all, partial };
   }
 
   /* ---------- Cache ---------- */
@@ -943,16 +951,30 @@
       let cur = this.items[a.ck];
       if (!cur || cur.sig !== a.sig) cur = { sig: a.sig };
       Object.assign(cur, fields);
+      if (a.relp) cur.p = a.relp;
       this.items[a.ck] = cur;
       this.save();
     }
-    // after each scan: drop entries whose file changed or is gone
-    sync(assets) {
+    /* after each scan: drop entries whose file changed or is gone.
+       partial: folders (rel) that weren't read this time (subfolders off, unreadable) – what may lie in them stays,
+       so switching subfolders off and on again (or a network drive that hiccups) doesn't make everything again */
+    sync(assets, partial) {
       const valid = new Map(assets.map(a => [a.ck, a.sig]));
       let ch = false;
+      // entries of older versions learn where their file is
+      for (const a of assets) { const e = this.items[a.ck]; if (e && !e.p && a.relp && e.sig === a.sig) { e.p = a.relp; ch = true; } }
+      const unknown = (partial || []).map(r => String(r).replace(/\\/g, '/'));
+      const inUnknown = e => {
+        if (!unknown.length) return false;
+        if (!e.p) return true;                                   // from before 1.16.3: can't tell where it lies -> keep
+        const p = IS_WIN ? e.p.toLowerCase() : e.p;
+        return unknown.some(r => { r = IS_WIN ? r.toLowerCase() : r; return r === '' || p.indexOf(r + '/') === 0; });
+      };
       for (const k of Object.keys(this.items)) {
-        const sig = valid.get(k);
-        if (sig === undefined || this.items[k].sig !== sig) { this._unlinkFiles(this.items[k]); delete this.items[k]; ch = true; }
+        const sig = valid.get(k), e = this.items[k];
+        if (sig === e.sig) continue;
+        if (sig === undefined && inUnknown(e)) continue;
+        this._unlinkFiles(e); delete this.items[k]; ch = true;
       }
       if (ch) this.save();
     }
@@ -1304,9 +1326,15 @@
           return;
         }
         if (res.statusCode !== 200) { res.resume(); reject(new Error('HTTP ' + res.statusCode + ' (' + u.host + ')')); return; }
-        const chunks = [];
+        const chunks = [], want = parseInt(res.headers['content-length'], 10) || 0;
         res.on('data', c => chunks.push(c));
-        res.on('end', () => resolve(Buffer.concat(chunks)));
+        // a connection that breaks off: an error, not half a file
+        res.on('aborted', () => reject(new Error('Download interrupted (' + u.host + ')')));
+        res.on('end', () => {
+          const b = Buffer.concat(chunks);
+          if (want && b.length !== want) reject(new Error('Download incomplete (' + u.host + ') – try again'));
+          else resolve(b);
+        });
         res.on('error', reject);
       });
       req.on('error', reject);
@@ -1327,15 +1355,29 @@
         if (res.statusCode !== 200) { res.resume(); reject(new Error('HTTP ' + res.statusCode + ' (' + u.host + ')')); return; }
         const total = parseInt(res.headers['content-length'], 10) || 0;
         const hash = crypto.createHash('sha256');
-        const out = fs.createWriteStream(dest);
+        out = fs.createWriteStream(dest);
         let got = 0;
         res.on('data', c => { got += c.length; hash.update(c); if (onProgress) onProgress(got, total); });
-        res.on('error', reject);
-        out.on('error', reject);
-        out.on('finish', () => resolve({ size: got, sha256: hash.digest('hex') }));
+        res.on('error', fail);
+        res.on('aborted', () => fail(new Error('Download interrupted (' + u.host + ') – try again')));
+        out.on('error', fail);
+        out.on('finish', () => {
+          if (failed) return;
+          if (total && got !== total) { fail(new Error('Download incomplete (' + u.host + ') – try again')); return; }
+          resolve({ size: got, sha256: hash.digest('hex') });
+        });
         res.pipe(out);
       });
-      req.on('error', reject);
+      // a broken download closes its file and removes the half of it (else the temp folder can't be cleaned up)
+      let out = null, failed = false;
+      const fail = e => {
+        if (failed) return;
+        failed = true;
+        try { req.destroy(); } catch (x) { /* ignore */ }
+        if (out) { try { out.destroy(); } catch (x) { /* ignore */ } out.on('close', () => fs.unlink(dest, () => {})); fs.unlink(dest, () => {}); }
+        reject(e);
+      };
+      req.on('error', fail);
       req.setTimeout(60000, () => req.destroy(new Error('Timeout (' + u.host + ')')));
     });
   }
@@ -1532,6 +1574,9 @@
       if (env.fake) e.TFROG_AI_FAKE = '1';
       this.errTail = '';
       this.proc = cp.spawn(env.python, ['-u', this.script], { env: e, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      // writing to a worker that died (EPIPE) is an error event of the pipe – unhandled it would crash the panel's Node part;
+      // the waiting requests end with the exit below
+      this.proc.stdin.on('error', err => { this.errTail = (this.errTail + '\n' + String(err && err.message || err)).slice(-3000); });
       this.proc.stdout.on('data', d => {
         this.buf += d;
         let i;
@@ -1566,13 +1611,15 @@
         this.waiting.set(id, { resolve, reject, t });
         const line = JSON.stringify(Object.assign({ id, cmd }, data || {}))
           .replace(/[\u007f-\uffff]/g, c => '\\u' + ('0000' + c.charCodeAt(0).toString(16)).slice(-4));
-        try { this.proc.stdin.write(line + '\n'); }
-        catch (e) { clearTimeout(t); this.waiting.delete(id); reject(e); }
+        try {
+          if (!this.proc.stdin.writable) throw new Error('AI worker stopped: ' + (this.errTail.trim().split(/\r?\n/).pop() || 'its input is closed'));
+          this.proc.stdin.write(line + '\n');
+        } catch (e) { clearTimeout(t); this.waiting.delete(id); reject(e); }
       });
     }
     stop() {
       if (!this.proc) return;
-      try { this.proc.stdin.write('{"cmd":"quit"}\n'); } catch (e) { /* ignore */ }
+      try { if (this.proc.stdin.writable) this.proc.stdin.write('{"cmd":"quit"}\n'); } catch (e) { /* ignore */ }
       const p = this.proc;
       setTimeout(() => { try { p.kill(); } catch (e) { /* ignore */ } }, 4000);
     }
@@ -2215,10 +2262,19 @@
     }
 
     /* --- Library folder options --- */
+    // the key of a library folder (normKey resolves the path – remembered, it's asked for every queued clip)
+    _rk(rp) {
+      const m = this._rkC || (this._rkC = new Map());
+      let k = m.get(rp);
+      if (k === undefined) { k = normKey(rp); m.set(rp, k); }
+      return k;
+    }
     rootOpt(rp) {
-      const o = this.settings.rootOpts[normKey(rp)] || {};
+      const o = this.settings.rootOpts[this._rk(rp)] || {};
       return { scan: o.scan !== false, thumbs: o.thumbs === 'slow' || o.thumbs === 'later' ? o.thumbs : 'fast' };
     }
+    // thumbnail mode of a library folder, asked once per folder for a whole pass over the queue
+    _modes() { const m = new Map(); return rp => { let v = m.get(rp); if (v === undefined) { v = this.rootOpt(rp).thumbs; m.set(rp, v); } return v; }; }
     setRootOpt(rp, patch) {
       const k = normKey(rp);
       const before = this.rootOpt(rp);
@@ -2233,7 +2289,7 @@
 
     progress() {
       let t = 0, p = 0;
-      this.jobs.forEach(j => { if (j.kind === 'thumb') t++; else p++; });
+      for (const j of this.jobs.values()) { if (j.kind === 'thumb') t++; else p++; }
       const b = this.batch, secs = (Date.now() - b.t0) / 1000;
       const rate = b.done && secs > 2 ? b.done / secs : 0;
       return {
@@ -2243,8 +2299,10 @@
       };
     }
     _fastQueued() {
-      for (const j of this.lo) if (j.state === 'queued' && this.rootOpt(j.a.root).thumbs === 'fast') return true;
-      return this.hi.length > 0;
+      if (this.hi.length) return true;
+      const mode = this._modes();
+      for (const j of this.lo) if (j.state === 'queued' && mode(j.a.root) === 'fast') return true;
+      return false;
     }
     autoConcurrency() { return Math.max(2, Math.min(8, Math.floor((os.cpus() || []).length / 2) || 2)); }
     concurrency() { return Math.max(1, Math.min(8, parseInt(this.settings.concurrency, 10) || this.autoConcurrency())); }
@@ -2270,11 +2328,12 @@
       while (this.hi.length) { const j = this.hi.shift(); if (j.state === 'queued') return j; }
       if (this.paused) return null;
       let slowRunning = 0;
-      this.jobs.forEach(j => { if (j.state === 'running' && j.slow) slowRunning++; });
+      for (const j of this.jobs.values()) if (j.state === 'running' && j.slow) { slowRunning++; break; }
+      const modeOf = this._modes();
       for (let i = 0; i < this.lo.length; i++) {
         const j = this.lo[i];
         if (j.state !== 'queued') { this.lo.splice(i--, 1); continue; }
-        const mode = this.rootOpt(j.a.root).thumbs;
+        const mode = modeOf(j.a.root);
         if (mode === 'later') continue;
         if (mode === 'slow') { if (slowRunning) continue; j.slow = true; }
         this.lo.splice(i, 1);
@@ -2323,10 +2382,10 @@
     _batchWith(job) {
       const group = [job];
       if (job.kind !== 'thumb' || job.hi || this.settings.batchThumbs === false || !this._batchable(job.a)) return group;
-      const mode = this.rootOpt(job.a.root).thumbs;
+      const modeOf = this._modes(), mode = modeOf(job.a.root);
       for (let i = 0; i < this.lo.length && group.length < BATCH; i++) {
         const j = this.lo[i];
-        if (j.state !== 'queued' || j.kind !== 'thumb' || !this._batchable(j.a) || this.rootOpt(j.a.root).thumbs !== mode) continue;
+        if (j.state !== 'queued' || j.kind !== 'thumb' || modeOf(j.a.root) !== mode || !this._batchable(j.a)) continue;
         j.state = 'running';
         j.slow = job.slow;
         group.push(j);
@@ -2381,7 +2440,8 @@
     }
     _queuedLo() {
       if (this.paused) return false;
-      for (const j of this.lo) if (j.state === 'queued' && this.rootOpt(j.a.root).thumbs !== 'later') return true;
+      const mode = this._modes();
+      for (const j of this.lo) if (j.state === 'queued' && mode(j.a.root) !== 'later') return true;
       return false;
     }
     _progress() {
@@ -2391,7 +2451,8 @@
     }
     queueAll() {
       this._bgDone = false;
-      for (const a of this.assets) if (this.rootOpt(a.root).thumbs !== 'later' && this._needsThumb(a)) this._enqueue('thumb', a, false);
+      const mode = this._modes();
+      for (const a of this.assets) if (mode(a.root) !== 'later' && this._needsThumb(a)) this._enqueue('thumb', a, false);
       this._progress();
       this._pump();
     }
@@ -2504,14 +2565,22 @@
     }
 
     /* --- Scan --- */
-    async scanAll() {
-      if (this.scanning) { this._again = true; return; }
+    // only: [library folder paths] – read just those again (the watcher: one folder changed); nothing = all
+    async scanAll(only) {
+      const want = only && only.length ? new Set(only) : null;
+      if (this.scanning) {
+        if (!want) this._againAll = true;
+        else { this._againSet = this._againSet || new Set(); want.forEach(r => this._againSet.add(r)); }
+        return;
+      }
       this.scanning = true;
       this.emit('scan-start');
+      const old = new Map(this.roots.map(r => [r.path, r]));
+      const todo = this.settings.roots.filter(rp => !want || want.has(rp) || !old.has(rp));
       // thumbnails of older versions (inside the library folders) move into the central thumbnail folder
       const base = this.cacheBase();
       if (base) {
-        for (const rp of this.settings.roots) {
+        for (const rp of todo) {
           if (this.caches.has(rp)) continue;
           const from = this._inLibCache(rp), to = this.cacheDirFor(rp, base);
           if (exists(to) || !exists(path.join(from, 'index.json'))) continue;
@@ -2519,19 +2588,22 @@
           try { await this._moveCacheDir(from, to, false); } catch (e) { this.emit('error', e); }
         }
       }
-      const roots = [];
-      for (const rp of this.settings.roots) {
-        const r = { path: rp, name: path.basename(String(rp).replace(/[\\/]+$/, '')) || rp, tree: null, assets: [], error: null };
+      const scanned = new Map();
+      await Promise.all(todo.map(async rp => {
+        const r = { path: rp, name: path.basename(String(rp).replace(/[\\/]+$/, '')) || rp, tree: null, assets: [], error: null, partial: [] };
         try {
           const res = await scanRoot(rp, { noSub: !this.rootOpt(rp).scan, pairThumbs: this.settings.pairThumbs !== false });
           r.tree = res.tree;
           r.tree.name = r.name;
           r.assets = res.assets;
+          r.partial = res.partial || [];
           const c = this.cacheFor(rp);
-          c.sync(r.assets);
+          c.sync(r.assets, r.partial);
         } catch (e) { r.error = e.message; }
-        roots.push(r);
-      }
+        scanned.set(rp, r);
+      }));
+      // a folder removed meanwhile is not brought back
+      const roots = this.settings.roots.map(rp => scanned.get(rp) || old.get(rp)).filter(Boolean);
       this.roots = roots;
       this.assets = [];
       roots.forEach(r => { for (const a of r.assets) this.assets.push(a); });
@@ -2542,24 +2614,37 @@
       this.setupWatchers();
       this.queueAll();
       this.emit('scan', this);
-      if (this._again) { this._again = false; return this.scanAll(); }
+      if (this._againAll || this._againSet) {
+        const all = this._againAll, set = this._againSet;
+        this._againAll = false; this._againSet = null;
+        return this.scanAll(all ? null : Array.from(set));
+      }
       this._probeTracksLater();
     }
 
+    // one watcher per library folder; a change there reads that folder again (not the whole library)
     setupWatchers() {
+      const live = this.settings.watch ? this.roots.filter(r => !r.error).map(r => r.path) : [];
+      const key = live.join('\n');
+      if (key === this._watchKey && this.watchers.length === live.length) return;
+      this._watchKey = key;
       this.watchers.forEach(w => { try { w.close(); } catch (e) { /* ignore */ } });
       this.watchers = [];
-      if (!this.settings.watch) return;
-      for (const r of this.roots) {
-        if (r.error) continue;
+      for (const rp of live) {
         try {
-          const w = fs.watch(r.path, { recursive: true }, (ev, fn) => {
+          const w = fs.watch(rp, { recursive: true }, (ev, fn) => {
             if (fn) {
               const f = String(fn).replace(/\\/g, '/');
-              if (f.indexOf(CACHE_DIR) === 0 || f.indexOf('/' + CACHE_DIR) >= 0 || f.indexOf(OLD_CACHE_DIR) >= 0 || /\.tmp$/i.test(f)) return;
+              if (f.indexOf(CACHE_DIR) === 0 || f.indexOf('/' + CACHE_DIR) >= 0 || f.indexOf(OLD_CACHE_DIR) >= 0 || TEMP_FILE.test(f)) return;
             }
+            (this._wRoots = this._wRoots || new Set()).add(rp);
             clearTimeout(this._wT);
-            this._wT = setTimeout(() => { this.emit('changed'); this.scanAll(); }, 1200);
+            this._wT = setTimeout(() => {
+              const list = Array.from(this._wRoots || []);
+              this._wRoots = null;
+              this.emit('changed', list);
+              this.scanAll(list);
+            }, 1200);
           });
           w.on('error', () => { /* ignore */ });
           this.watchers.push(w);
@@ -3805,7 +3890,7 @@
             try { st = fs.statSync(p); } catch (e) { continue; }
             const rel = path.relative(root, p).replace(/\\/g, '/');
             const ck = sha(IS_WIN ? rel.toLowerCase() : rel), sig = st.size + '-' + Math.floor(st.mtimeMs) + '-' + CACHE_VER;
-            const f = { sig, tv: Date.now() };
+            const f = { sig, tv: Date.now(), p: rel };
             if (c.meta) f.meta = c.meta;
             const te = c.thumb && pk.by.get(c.thumb);
             if (te) { const r = 'thumbs/' + ck + (/\.png$/i.test(c.thumb) ? '.png' : '.jpg'); try { await zipExtract(pk.file, te, cache.abs(r)); f.thumb = r; f.tsz = this.thumbSize(); } catch (e) { /* made again */ } }
@@ -3929,7 +4014,7 @@
           keys.add(a.ck);
           if (known[a.ck] !== a.sig && this._aiItem(a)) n++;
         }
-        for (const k in known) if (!keys.has(k)) { stale = true; break; }
+        if (!(r.partial && r.partial.length)) for (const k in known) if (!keys.has(k)) { stale = true; break; }
       }
       return { n, stale };
     }
@@ -3960,7 +4045,8 @@
         this.aiLeft = jobs.reduce((n, j) => n + j.todo.length, 0);
         this.emit('ai');
         for (const j of jobs) {
-          await this.ai.request('prune', { index: j.dir, keep: j.r.assets.map(a => a.ck) }, 60000);
+          // a folder that wasn't read completely (subfolders off, unreadable) keeps its vectors
+          if (!(j.r.partial && j.r.partial.length)) await this.ai.request('prune', { index: j.dir, keep: j.r.assets.map(a => a.ck) }, 60000);
           for (let i = 0; i < j.todo.length; i += 24) {
             const batch = j.todo.slice(i, i + 24);
             await this.ai.request('embed', { index: j.dir, items: batch }, 15 * 60000);
