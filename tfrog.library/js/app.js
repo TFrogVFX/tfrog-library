@@ -67,6 +67,7 @@
     setTimeout(() => readAeLabels(true), 800);
     S.view = L.settings.lastView || { kind: 'all' };
     if (S.view.kind === 'pack' && !packGet(S.view.id)) S.view = { kind: 'packs' };
+    initZoom();
     bindUI();
     applyPrefs();
     applyTheme();
@@ -315,7 +316,7 @@
       e.preventDefault();
       const x0 = e.clientX, w0 = $('#side').offsetWidth;
       rz.classList.add('drag');
-      const mv = ev => { const w = Math.max(110, Math.min(window.innerWidth - 120, w0 + ev.clientX - x0)); document.documentElement.style.setProperty('--sw', w + 'px'); };
+      const mv = ev => { const w = Math.max(110, Math.min(zx(window.innerWidth) - 120, w0 + zx(ev.clientX - x0))); document.documentElement.style.setProperty('--sw', w + 'px'); };
       const up = () => { rz.classList.remove('drag'); window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); L.settings.sidebarWidth = $('#side').offsetWidth; L.saveSettings(); };
       window.addEventListener('mousemove', mv);
       window.addEventListener('mouseup', up);
@@ -419,6 +420,65 @@
   async function rescan() {
     if (!L.settings.roots.length) { addLibrary(); return; }
     await L.scanAll();
+  }
+
+  /* ================= Same size on every monitor =================
+     On a monitor with more pixels (4K) text in a panel gets smaller than on a Full HD one. The whole panel (body) is
+     scaled with a CSS transform so it's as big as there. Where mouse / window coordinates become positions inside the
+     panel they are divided by UZ.z (zx). Per monitor it can be set by hand: Settings › General › Panel size. */
+  const UZ = { z: 1, sig: '', m: null };
+  const zx = v => v / UZ.z;
+  window.tfZoom = () => UZ.z;
+  function monitorInfo() {
+    const dpr = window.devicePixelRatio || 1;
+    let msf = NaN;
+    try { const cep = window.__adobe_cep__; if (cep && cep.getMonitorScaleFactor) msf = Number(cep.getMonitorScaleFactor()); } catch (e) { /* not there */ }
+    // if the panel isn't scaled with the monitor's Windows scaling by itself: count that in
+    const sc = msf > dpr + 0.05 && msf < 5 ? msf : dpr;
+    const sw = screen.width || 0, sh = screen.height || 0;
+    return { dpr, msf, sc, sw, sh, px: Math.round(Math.max(sw, sh) * dpr), sig: Math.round(sw * dpr) + 'x' + Math.round(sh * dpr) + '@' + Math.round(sc * 100) };
+  }
+  // automatic: as big as on the monitor with the fewest pixels seen (there it stays 100 %) – a single monitor stays at 100 %
+  function autoZoom(m) {
+    if (!(m.px > 0)) return 1;
+    const s = L.settings;
+    let ref = s.uiRef;
+    if (!ref || !(ref.px > 0) || m.px < ref.px || ref.sig === m.sig) {
+      if (!ref || ref.sig !== m.sig || ref.px !== m.px || ref.eff !== m.sc) { s.uiRef = { px: m.px, eff: m.sc, sig: m.sig }; L.saveSettings(); }
+      ref = s.uiRef;
+    }
+    let z = (m.px / ref.px) * ref.eff / m.dpr;
+    if (m.sc > m.dpr) z = Math.max(z, m.sc / m.dpr);   // at least the monitor's own scaling
+    z = Math.max(0.5, Math.min(3, Math.round(z * 20) / 20));
+    return Math.abs(z - 1) < 0.04 ? 1 : z;
+  }
+  function zoomFor(m) {
+    const man = (L.settings.uiZoom || {})[m.sig], z = man > 0 ? man : autoZoom(m);
+    return z > 0 && isFinite(z) ? z : 1;
+  }
+  function sizeBody() {
+    const b = document.body.style;
+    document.documentElement.style.setProperty('--vh', (window.innerHeight / UZ.z / 100) + 'px');
+    if (UZ.z === 1) { b.width = ''; b.height = ''; return; }
+    b.width = (window.innerWidth / UZ.z) + 'px';
+    b.height = (window.innerHeight / UZ.z) + 'px';
+  }
+  function applyZoom(force) {
+    const m = monitorInfo(), z = zoomFor(m);
+    UZ.m = m;
+    if (!force && z === UZ.z && m.sig === UZ.sig) { sizeBody(); return; }
+    UZ.z = z; UZ.sig = m.sig;
+    const b = document.body.style;
+    document.documentElement.classList.toggle('uz', z !== 1);
+    b.transformOrigin = '0 0';
+    b.transform = z === 1 ? '' : 'scale(' + z + ')';
+    sizeBody();
+  }
+  function initZoom() {
+    applyZoom(true);
+    window.addEventListener('resize', () => applyZoom());
+    // moved to another monitor: no event for that – look every 1.5 s (cheap)
+    setInterval(() => { const m = monitorInfo(); if (!UZ.m || m.sig !== UZ.m.sig || m.dpr !== UZ.m.dpr) applyZoom(); }, 1500);
   }
 
   /* ================= Rendering ================= */
@@ -1340,7 +1400,7 @@
     inp.addEventListener('input', () => rangeFill(inp));
     rangeFill(inp);
     const set = x => {
-      const r = inp.getBoundingClientRect(), pad = 5; // half the knob: its centre goes from 5 px to width − 5 px
+      const r = inp.getBoundingClientRect(), pad = 5 * UZ.z; // half the knob: its centre goes from 5 px to width − 5 px
       const t = Math.max(0, Math.min(1, (x - r.left - pad) / Math.max(1, r.width - 2 * pad)));
       const min = +inp.min || 0, max = inp.max === '' ? 100 : +inp.max;
       const v = String(Math.round(min + t * (max - min)));
@@ -1447,7 +1507,7 @@
     const g = S.ghost;
     if (g) {
       g.style.display = inside ? 'block' : 'none';
-      g.style.transform = 'translate(' + (e.clientX + 14) + 'px,' + (e.clientY + 10) + 'px)';
+      g.style.transform = 'translate(' + (zx(e.clientX) + 14) + 'px,' + (zx(e.clientY) + 10) + 'px)';
     }
     const el = inside ? document.elementFromPoint(e.clientX, e.clientY) : null;
     hiTree(el && el.closest ? el.closest('.tn[data-rel]:not([data-broken]), .tn[data-coll]') : null);
@@ -2246,10 +2306,10 @@
     });
     m.classList.add('on');
     let x, y;
-    if (at && at.getBoundingClientRect) { const r = at.getBoundingClientRect(); x = r.right - m.offsetWidth; y = r.bottom + 4; }
-    else { x = at.clientX; y = at.clientY; }
-    x = Math.max(4, Math.min(x, window.innerWidth - m.offsetWidth - 4));
-    y = Math.max(4, Math.min(y, window.innerHeight - m.offsetHeight - 4));
+    if (at && at.getBoundingClientRect) { const r = at.getBoundingClientRect(); x = zx(r.right) - m.offsetWidth; y = zx(r.bottom) + 4; }
+    else { x = zx(at.clientX); y = zx(at.clientY); }
+    x = Math.max(4, Math.min(x, zx(window.innerWidth) - m.offsetWidth - 4));
+    y = Math.max(4, Math.min(y, zx(window.innerHeight) - m.offsetHeight - 4));
     m.style.left = x + 'px';
     m.style.top = y + 'px';
   }
@@ -2498,8 +2558,8 @@
     pop.innerHTML = h;
     pop.classList.add('on');
     const r = anchor.getBoundingClientRect();
-    pop.style.left = Math.max(6, Math.min(r.left, window.innerWidth - pop.offsetWidth - 6)) + 'px';
-    pop.style.top = Math.min(r.bottom + 4, window.innerHeight - pop.offsetHeight - 6) + 'px';
+    pop.style.left = Math.max(6, Math.min(zx(r.left), zx(window.innerWidth) - pop.offsetWidth - 6)) + 'px';
+    pop.style.top = Math.min(zx(r.bottom) + 4, zx(window.innerHeight) - pop.offsetHeight - 6) + 'px';
     const save = () => {
       const keys = $$('input[data-k]', pop).filter(i => i.checked).map(i => i.dataset.k);
       L.settings.aiScope = keys;
@@ -2699,7 +2759,14 @@
         sgroup('Look',
           srow('Hover on videos', '<select id="sHover">' + opt([['scrub', 'Scrub through frames (fast)'], ['clip', 'Play the clip itself (no extra files)'], ['video', 'Play a preview video']], s.hoverMode || 'scrub') + '</select>',
             'Scrub: moving the mouse over a clip shows 10 frames of it (a small strip image per clip, ≈ 35 KB) – instant, even with thousands of clips. Play the clip itself: plays the original file in the card, the mouse position jumps in it – no extra files on disk; clips the panel can\'t play (ProRes, HEVC, alpha) still get a strip. Preview video: a small video per clip, made on first hover.') +
-          schk('sAudio', s.audioHover, 'Play audio on hover', 'Plays audio files (and the sound of preview videos) while the mouse is over them.')) +
+          schk('sAudio', s.audioHover, 'Play audio on hover', 'Plays audio files (and the sound of preview videos) while the mouse is over them.') +
+          (() => {
+            const m = monitorInfo(), man = (s.uiZoom || {})[m.sig], au = autoZoom(m), pc = z => Math.round(z * 100) + ' %';
+            const sizes = [0.75, 0.9, 1, 1.1, 1.25, 1.33, 1.5, 1.75, 2, 2.25, 2.5];
+            if (man > 0 && sizes.indexOf(man) < 0) sizes.push(man);
+            return srow('Panel size', '<select id="sZoom">' + opt([['auto', 'Automatic – ' + pc(au) + ' here']].concat(sizes.sort((a, b) => a - b).map(z => [String(z), pc(z)])), man > 0 ? String(man) : 'auto') + '</select>',
+              'The same text size on every monitor: on a monitor with more pixels (4K) the panel is scaled up so it\'s as big as on your Full HD monitor. A size you pick here is only for this monitor (' + m.sig.replace('@', ', Windows scaling ') + ' %) and remembered.');
+          })()) +
         sgroup('Library',
           schk('sWatch', s.watch, 'Watch folders', 'New, changed or deleted files in your library folders are picked up automatically. Off: press F5 to rescan.') +
           schk('sPair', s.pairThumbs !== false, 'Pictures named like a clip are its thumbnail (AMVerge)', 'clip_0001.mp4 + clip_0001.jpg: the JPG is not shown as an extra asset or image sequence – it becomes the thumbnail of the clip, so no second thumbnail is made (saves disk space). Scene cutters like AMVerge save such a picture for every scene.'))],
@@ -2812,6 +2879,12 @@
       bindChk('#sPlay', 'atPlayhead');
       bindChk('#sDrop', 'dropCleanup');
       bindSel('#sHover', 'hoverMode', () => L.queueAll());
+      $('#sZoom', md).addEventListener('change', e => {
+        const m = monitorInfo(), map = s.uiZoom || (s.uiZoom = {});
+        if (e.target.value === 'auto') delete map[m.sig]; else map[m.sig] = +e.target.value;
+        L.saveSettings();
+        applyZoom(true);
+      });
       bindSel('#sFit', 'fit');
       bindSel('#sTrkHow', 'audioTrackHow');
       $('#sXl', md).addEventListener('change', e => {
@@ -3446,7 +3519,7 @@
         document.body.appendChild(g);
         d.g = g;
       }
-      d.g.style.transform = 'translate(' + (e.clientX + 12) + 'px,' + (e.clientY + 10) + 'px)';
+      d.g.style.transform = 'translate(' + (zx(e.clientX) + 12) + 'px,' + (zx(e.clientY) + 10) + 'px)';
       const t = treeTarget(e);
       $$('#tree .tn.aedrop').forEach(x => { if (x !== t) x.classList.remove('aedrop'); });
       if (t) t.classList.add('aedrop');
@@ -3528,7 +3601,7 @@
         document.body.appendChild(g);
         d.g = g;
       }
-      d.g.style.transform = 'translate(' + (e.clientX + 12) + 'px,' + (e.clientY + 10) + 'px)';
+      d.g.style.transform = 'translate(' + (zx(e.clientX) + 12) + 'px,' + (zx(e.clientY) + 10) + 'px)';
       const t = target(e);
       $$('#tree .tn.vdrop').forEach(x => { if (x !== t) x.classList.remove('vdrop'); });
       if (t) t.classList.add('vdrop');
@@ -3663,12 +3736,12 @@
     const box = $('#tipbox');
     box.textContent = t.dataset.tip;
     box.classList.add('on');
-    const r = t.getBoundingClientRect();
-    const w = Math.min(320, window.innerWidth - 16);
+    const r = t.getBoundingClientRect(), W = zx(window.innerWidth), H = zx(window.innerHeight);
+    const w = Math.min(320, W - 16);
     box.style.maxWidth = w + 'px';
-    let x = r.left, y = r.bottom + 6;
-    if (x + box.offsetWidth > window.innerWidth - 8) x = window.innerWidth - box.offsetWidth - 8;
-    if (y + box.offsetHeight > window.innerHeight - 8) y = r.top - box.offsetHeight - 6;
+    let x = zx(r.left), y = zx(r.bottom) + 6;
+    if (x + box.offsetWidth > W - 8) x = W - box.offsetWidth - 8;
+    if (y + box.offsetHeight > H - 8) y = zx(r.top) - box.offsetHeight - 6;
     box.style.left = Math.max(8, x) + 'px';
     box.style.top = Math.max(8, y) + 'px';
   }

@@ -1645,7 +1645,7 @@
   function sndWave() {
     const cv = $('#snCv');
     if (!cv) return;
-    const W = cv.clientWidth, H = cv.clientHeight, dp = window.devicePixelRatio || 1;
+    const W = cv.clientWidth, H = cv.clientHeight, dp = (window.devicePixelRatio || 1) * (window.tfZoom ? window.tfZoom() : 1);
     if (!W) return;
     cv.width = W * dp; cv.height = H * dp;
     const g = cv.getContext('2d');
@@ -1730,7 +1730,8 @@
         if (!boxing && Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) < 4) return;
         boxing = true;
         const a = Math.min(x0, ev.clientX), b = Math.max(x0, ev.clientX), c = Math.min(y0, ev.clientY), dd = Math.max(y0, ev.clientY);
-        if (box) { box.style.display = 'block'; box.style.left = (a - r.left) + 'px'; box.style.width = (b - a) + 'px'; box.style.top = (c - r.top) + 'px'; box.style.height = (dd - c) + 'px'; }
+        const z = window.tfZoom ? window.tfZoom() : 1;   // window px -> panel px (panel scaled on big monitors)
+        if (box) { box.style.display = 'block'; box.style.left = (a - r.left) / z + 'px'; box.style.width = (b - a) / z + 'px'; box.style.top = (c - r.top) / z + 'px'; box.style.height = (dd - c) / z + 'px'; }
         SND.ksel = new Set(before);
         $$('[data-kx]', keys).forEach(el => {
           const q = el.getBoundingClientRect(), cx = q.left + q.width / 2, cy = q.top + q.height / 2;
@@ -1756,7 +1757,8 @@
       deleteKeys(new Set(SND.ksel));
     });
     // plan from above
-    const fromPt = ev => { const r = svg.getBoundingClientRect(); place((ev.clientX - r.left - SND.M.cx) / SND.M.sc, (SND.M.cy - (ev.clientY - r.top)) / SND.M.sc); };
+    const ZZ = () => window.tfZoom ? window.tfZoom() : 1;
+    const fromPt = ev => { const r = svg.getBoundingClientRect(), z = ZZ(); place(((ev.clientX - r.left) / z - SND.M.cx) / SND.M.sc, (SND.M.cy - (ev.clientY - r.top) / z) / SND.M.sc); };
     svg.addEventListener('pointerdown', e => { SND.drag = 'map'; svg.setPointerCapture(e.pointerId); fromPt(e); });
     svg.addEventListener('pointermove', e => { if (SND.drag === 'map') fromPt(e); });
     const stop = () => { if (SND.drag) { SND.drag = null; changed('pos'); } };
@@ -1765,7 +1767,7 @@
       const st = e.shiftKey ? 0.5 : 0.1, m = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, st], ArrowDown: [0, -st] }[e.key];
       if (m) { e.preventDefault(); const p = posAt(sndPos()); place(p.x + m[0], p.y + m[1]); }
     });
-    const fromH = ev => { const r = hs.getBoundingClientRect(); setH((SND.HM.cy - (ev.clientY - r.top)) / SND.HM.sc); };
+    const fromH = ev => { const r = hs.getBoundingClientRect(); setH((SND.HM.cy - (ev.clientY - r.top) / ZZ()) / SND.HM.sc); };
     hs.addEventListener('pointerdown', e => { SND.drag = 'h'; hs.setPointerCapture(e.pointerId); fromH(e); });
     hs.addEventListener('pointermove', e => { if (SND.drag === 'h') fromH(e); });
     hs.addEventListener('pointerup', stop); hs.addEventListener('pointercancel', stop);

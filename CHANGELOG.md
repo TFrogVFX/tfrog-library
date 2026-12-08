@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.17.1
+- **Same size on every monitor:** on a 4K monitor the panel's text was smaller than on a Full HD one. Now the panel is scaled up there by itself so everything is as big as on the Full HD monitor (it checks which monitor it's on, also after moving it over). Fine-tune it per monitor: ⚙ › *General* › *Panel size* – remembered for that monitor; *Automatic* is the default.
+
 ## 1.17.0
 - **My scene packs:** *Tools › Scene packs* shows your scene packs as cards in the grid's columns (up to four clips as the cover). Double-click one to go in and see what's in it. They're lists only in the Library, separate from the library folders – nothing is copied or moved.
 - **Fill them over time:** right-click clips, a folder or one of My folders › *Add to scene pack …* › a pack (✓ = already in it) or *New scene pack …*. A clip that's in it already (or a copy of it) isn't added twice – the panel tells you. Inside a pack: right-click › *Remove from this scene pack*.

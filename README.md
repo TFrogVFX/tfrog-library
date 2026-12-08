@@ -237,6 +237,8 @@ When you add a folder you choose:
 
 The status bar shows the progress (`Thumbnails 2.679 / 7.000 · 5 min`) with **❚❚ pause**, **Fast/Background** and **✕ stop**. ⚙ › *GPU decoding* lets ffmpeg decode H.264/HEVC/AV1 on the graphics card – *Automatic* for 4K and long clips, *Always* also for short clips (the GPU starts once per batch of 8), with automatic fallback to the CPU. Encoding the small JPGs and scaling stay on the CPU – they take only milliseconds.
 
+**Same size on every monitor:** on a monitor with more pixels (4K) the panel is scaled up by itself so text is as big as on your Full HD monitor – it notices when you move it to the other monitor. If it isn't quite right: ⚙ › *General* › *Panel size* sets the size for the monitor the panel is on right now (remembered per monitor).
+
 **Save disk space:** ⚙ › *General* › *Hover on videos* › *Play the clip itself* plays the original file in the card instead of using a frame strip – no extra files for H.264/VP9/AV1 clips (ProRes, HEVC or clips with alpha still get a strip). Together with AMVerge's pictures as thumbnails, a cut AMVerge folder needs almost nothing in the thumbnail folder.
 
 Folders with thousands of clips stay fast: only the visible cards exist in the panel (virtual grid), thumbnails are small JPGs (⚙ › *Size*: 192 / 320 / 480 px), and hovering shows a strip of 10 frames instead of a video. Long clips are not read completely – ffmpeg jumps to 10 points.

@@ -1,5 +1,5 @@
 {
-  "version": "1.17.0",
+  "version": "1.17.1",
   "notes": "",
   "files": [
     {
@@ -9,7 +9,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "dac2a89782560a2d50ce732690f326261c2d1b62b0fe635b280460a6229f46f7",
+      "sha256": "b8074959c362b32f601b51faa60b4f22b207ced367ac44f291a40626f61d6024",
       "size": 1851
     },
     {
@@ -34,8 +34,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "e2ab17fb1b80c45ca1cfafde0f3ace5be8636c721d2defd54b2cb063c0f5fd74",
-      "size": 51305
+      "sha256": "b65195e4eadf49d5ca61adde4451b0faf35c6995d9e5995f26de2c0da414e86c",
+      "size": 51356
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -54,8 +54,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "3a39650e7520f2567249e1596a476e21eb027675c95aee30e1bcd80f0b500d56",
-      "size": 251345
+      "sha256": "110dbac95dd9e1c982de755c32226059e47fd83233675f8c52df7e69e49c3bde",
+      "size": 255582
     },
     {
       "path": "js/cep.js",
@@ -69,12 +69,12 @@
     },
     {
       "path": "js/tools.js",
-      "sha256": "e8adbdda6bcc8d39622286845ed6ccd14f21fd6ca508ea5c0bc28391abed980a",
-      "size": 119102
+      "sha256": "7f0b4180ddfe6dc23da61a2c19879e082e126a747616ea4abb3f5c936ce2f02e",
+      "size": 119358
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "8ff6f1cd958c74b2b573523609ea1056c07d7336540a48829dffcaa66ab9c187",
+      "sha256": "e5051b034ed68f7a79b10dcb7327b03f0339193e6e9483b745bb3895c9eeb697",
       "size": 59010
     }
   ]
