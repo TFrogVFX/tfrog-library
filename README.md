@@ -47,7 +47,7 @@ Library/
 Adding things:
 - **Drop files or folders from Explorer onto the panel** – they're copied into the current folder (or onto the folder you drop them on in the left bar).
 - **+** › *Add files* / *New folder*
-- **Drag assets onto a folder on the left** to move them (sidecar previews and sequences move along).
+- **Drag assets onto a folder on the left** to put them there – **only in Library**: on disk the files stay where they are. In the panel they show up in that folder (with its folder settings) and are imported into its folder in AE; the tooltip says *On disk: …*. Drop them back on their own folder – or right-click › *Back to its own folder* – to undo it.
 - New files in the library folders are picked up automatically (folder watching), F5 rescans.
 
 ### Folder settings (`_library.json`)
@@ -123,7 +123,7 @@ Folders the panel creates in AE carry a small tag in their comment (`[lib:…]`)
 - Right-click a library folder › **Include subfolders** (or in ⚙ › *Folders*): off = only the files directly in that folder.
 - The **Subfolders** switch above the grid (show the content of subfolders too) is remembered per folder; subfolders take over the setting of their parent unless you set them differently.
 
-> **How drag works:** After Effects doesn't accept drags from extension panels. So the panel doesn't use the browser's drag & drop (that would show a 🚫 cursor over AE): it keeps the mouse while you hold the button, shows a small preview of the card inside the panel and a copy cursor everywhere. Let go outside the panel = add to the active comp at the playhead. Let go on a folder in the left bar = move the files there. `Esc` cancels.
+> **How drag works:** After Effects doesn't accept drags from extension panels. So the panel doesn't use the browser's drag & drop (that would show a 🚫 cursor over AE): it keeps the mouse while you hold the button, shows a small preview of the card inside the panel and a copy cursor everywhere. Let go outside the panel = add to the active comp at the playhead. Let go on a folder in the left bar = show the clips there (only in Library, nothing moves on disk). `Esc` cancels.
 
 ### Ratings, labels, tags, My folders
 

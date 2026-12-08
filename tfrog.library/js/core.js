@@ -899,6 +899,7 @@
           a.name = child.name;
           a.folder = node.rel;
           a.cfg = child.own ? child.cfg : node.cfg;
+          if (child.own) a.cfgOwn = true;
           a.side = a.side || side[child.name.toLowerCase()] || null;
           a.seqFolder = true;
           node.assets.push(a);
@@ -2070,7 +2071,7 @@
       if (!layers || !layers.length) return null;
       const man = auto ? undefined : this.exrChoice(a);
       if (man !== undefined && layers.indexOf(man) >= 0) return man;
-      const hit = matchExrLayer(layers, splitNames(a.cfg && a.cfg.exrLayers)) ??
+      const hit = matchExrLayer(layers, splitNames((a.diskCfg || a.cfg || {}).exrLayers)) ??
         matchExrLayer(layers, splitNames(this.settings.exrLayers));
       if (hit !== null && hit !== undefined) return hit;
       return layers.indexOf('') >= 0 ? '' : layers[0];
@@ -2607,6 +2608,8 @@
       this.roots = roots;
       this.assets = [];
       roots.forEach(r => { for (const a of r.assets) this.assets.push(a); });
+      this._prunePlaced(Array.from(scanned.values()));
+      this._applyPlaced();
       this.map = new Map(this.assets.map(a => [a.key, a]));
       // queued jobs of files that are gone
       for (const [id, j] of this.jobs) if (j.state === 'queued' && !this.map.has(j.a.key)) { j.state = 'cancelled'; this.jobs.delete(id); }
@@ -2725,13 +2728,53 @@
       this.emit('info', []);
     }
     // a file moved inside the panel keeps its tags/rating/label/favorite
-    _rekey(from, to) {
-      if (from === to) return;
-      const items = this._metaStore().items;
-      if (items[from]) { items[to] = items[from]; delete items[from]; this.flushMeta(); }
-      ['favorites', 'recent'].forEach(k => { const i = this.settings[k].indexOf(from); if (i >= 0) this.settings[k][i] = to; });
-      this.settings.collections.forEach(c => { const i = (c.keys || []).indexOf(from); if (i >= 0) c.keys[i] = to; });
-      this.saveSettings();
+    /* --- Clips put into another library folder – only in the panel: the files stay where they are on disk ---
+       settings.placed: { clip key: { root, rel } }. The clip is shown in that folder, takes its settings and goes into
+       its folder in AE; a.vroot / a.vrel say where it is shown, a.root / a.folder stay where it is on disk. */
+    placeOf(a) { return a.vroot ? { root: a.vroot, rel: a.vrel } : { root: a.root, rel: a.folder || '' }; }
+    place(assets, root, rel) {
+      const pl = this.settings.placed || (this.settings.placed = {});
+      let n = 0;
+      for (const a of assets) {
+        const cur = this.placeOf(a);
+        if (cur.root === root && cur.rel === rel) continue;
+        if (a.root === root && (a.folder || '') === rel) delete pl[a.key];   // back where it is on disk
+        else pl[a.key] = { root, rel };
+        n++;
+      }
+      if (n) { this.saveSettings(); this._applyPlaced(); }
+      return n;
+    }
+    unplace(assets) {
+      const pl = this.settings.placed || {};
+      let n = 0;
+      for (const a of assets) if (pl[a.key]) { delete pl[a.key]; n++; }
+      if (n) { this.saveSettings(); this._applyPlaced(); }
+      return n;
+    }
+    _applyPlaced() {
+      const pl = this.settings.placed || {};
+      const nodes = new Map();
+      for (const r of this.roots) if (r.tree) (function walk(n) { nodes.set(r.path + '\n' + n.rel, n); n.children.forEach(walk); })(r.tree);
+      for (const a of this.assets) {
+        if (a.diskCfg) { a.cfg = a.diskCfg; delete a.diskCfg; }
+        delete a.vroot; delete a.vrel;
+        const p = pl[a.key], nd = p && nodes.get(p.root + '\n' + p.rel);
+        if (!nd || (p.root === a.root && p.rel === (a.folder || ''))) continue;   // its folder is gone (for now): shown where it is
+        a.vroot = p.root; a.vrel = p.rel;
+        if (!a.cfgOwn) { a.diskCfg = a.cfg; a.cfg = nd.cfg; }
+      }
+      this.placedV = (this.placedV || 0) + 1;
+    }
+    // clips that are gone from a library folder that was read completely: their place is forgotten
+    _prunePlaced(scanned) {
+      const pl = this.settings.placed;
+      if (!pl) return;
+      const have = new Set(this.assets.map(a => a.key));
+      const full = scanned.filter(r => !r.error && !(r.partial && r.partial.length)).map(r => normKey(r.path).replace(/\/+$/, '') + '/');
+      let ch = false;
+      for (const k of Object.keys(pl)) if (!have.has(k) && full.some(rk => k.indexOf(rk) === 0)) { delete pl[k]; ch = true; }
+      if (ch) this.saveSettings();
     }
 
     /* --- Favorites / recent --- */
@@ -2830,36 +2873,6 @@
         }
       }
       return done;
-    }
-
-    async moveInto(assets, destDir) {
-      let n = 0;
-      const dest = path.resolve(destDir);
-      for (const a of assets) {
-        if (a.seqFolder) {
-          if (path.resolve(path.dirname(a.dir)) === dest || isInside(dest, a.dir)) continue;
-          const nd = await uniquePath(dest, path.basename(a.dir));
-          await movePath(a.dir, nd);
-          this._rekey(a.key, normKey(path.join(nd, path.relative(a.dir, a.path))));
-          n++;
-          continue;
-        }
-        if (path.resolve(a.dir) === dest) continue;
-        const files = [];
-        if (a.type === 'sequence') {
-          const re = new RegExp('^' + a.seq.prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (a.seq.pad ? '\\d{' + a.seq.pad + '}' : '\\d+') + '\\.' + a.seq.ext + '$', 'i');
-          for (const f of await fsp.readdir(a.dir)) if (re.test(f)) files.push(f);
-        } else files.push(a.file);
-        if (a.side) ['thumb', 'video'].forEach(k => { if (a.side[k] && path.dirname(a.side[k]) === a.dir) files.push(path.basename(a.side[k])); });
-        for (const f of files) {
-          const dst = path.join(dest, f);
-          if (exists(dst)) throw new Error('Already exists in target: ' + f);
-        }
-        for (const f of files) await movePath(path.join(a.dir, f), path.join(dest, f));
-        this._rekey(a.key, normKey(path.join(dest, path.basename(a.path))));
-        n++;
-      }
-      return n;
     }
 
     async mkdir(parentDir, name) {
@@ -4081,9 +4094,10 @@
     }
     inAiScope(a, by) {
       if (!by) return true;
-      const s = by.get(normKey(a.root));
+      const at = this.placeOf(a);
+      const s = by.get(normKey(at.root));
       if (!s) return false;
-      const f = a.folder || '';
+      const f = at.rel;
       return s.exact.has(f) || s.rels.some(rel => rel === '' || f === rel || f.indexOf(rel + '/') === 0);
     }
     // query: text, or { like: asset } (similar scenes), or { images: [paths] } (search by picture)

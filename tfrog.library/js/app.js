@@ -148,7 +148,7 @@
     const pick = k => first ? (v[k] || own[k]) : (own[k] || v[k]);
     const lb = L.settings.aeLabels !== false ? (L.info(a).label || Core.labelId(pick('label'))) : 0;
     return {
-      path: a.path, type: a.type, name: a.name, folder: a.folder, segs: segsFor(a),
+      path: a.path, type: a.type, name: a.name, folder: aRel(a), segs: segsFor(a),
       blend: blend || pick('blendMode') || '', fit: pick('fit') || L.settings.fit || 'none', label: lb || 0
     };
   }
@@ -433,7 +433,7 @@
     if (S.aiMode) { S.aiMode = false; document.body.classList.remove('ai-mode'); $('#q').placeholder = 'Search …'; renderAiButton(); }
     $('#q').value = ''; S.q = ''; $('.search').classList.remove('has');
     S.fsel = new Set();
-    setView({ kind: 'folder', rootPath: a.root, rel: a.folder || '' });
+    setView({ kind: 'folder', rootPath: aRoot(a), rel: aRel(a) });
     let i = S.list.findIndex(x => x.key === a.key);
     if (i < 0 && S.type !== 'all') {
       S.type = 'all';
@@ -559,10 +559,19 @@
     const lbl = ck => { const y = v.nodes.get(ck); return folderLabel(y.root, y.n.rel, y.n.name); };
     return out.sort((a, b) => lbl(a).localeCompare(lbl(b), undefined, { numeric: true, sensitivity: 'base' }));
   }
+  // clips per library folder, counted where they are shown (dragged into another folder: there)
+  const FC = { a: null, v: -1, m: null };
+  function folderCounts() {
+    if (FC.a === L.assets && FC.v === L.placedV) return FC.m;
+    const m = new Map();
+    for (const a of L.assets) { const k = fk(aRoot(a), aRel(a)); m.set(k, (m.get(k) || 0) + 1); }
+    FC.a = L.assets; FC.v = L.placedV; FC.m = m;
+    return m;
+  }
   function vTotal(k, memo) {
     if (memo.has(k)) return memo.get(k);
     const x = vtree().nodes.get(k);
-    let t = x ? x.n.assets.length : 0;
+    let t = x ? folderCounts().get(k) || 0 : 0;
     for (const c of vChildren(k)) t += vTotal(c, memo);
     memo.set(k, t);
     return t;
@@ -645,7 +654,7 @@
       (x.keys || []).forEach(k => seen.add(k));
       vfFolders(x).forEach(k => vDescendants(k).forEach(d => fset.add(d)));
     });
-    if (fset.size) L.assets.forEach(a => { if (fset.has(fk(a.root, a.folder || ''))) seen.add(a.key); });
+    if (fset.size) L.assets.forEach(a => { if (fset.has(fk(aRoot(a), aRel(a)))) seen.add(a.key); });
     return Array.from(seen);
   }
   // put library folders into one of My folders (only in Library – on disk and in AE nothing changes)
@@ -711,11 +720,11 @@
   // AE names of the folders an asset is in (only those that differ from the disk names)
   function aliasPath(a) {
     const out = [];
-    let rel = a.folder || '';
+    let rel = aRel(a);
     for (;;) {
       const nm = rel ? rel.split('/').pop() : '';
-      const r = rel ? null : L.roots.find(x => x.path === a.root);
-      const lb = folderLabel(a.root, rel, rel ? nm : (r ? r.name : ''));
+      const r = rel ? null : L.roots.find(x => x.path === aRoot(a));
+      const lb = folderLabel(aRoot(a), rel, rel ? nm : (r ? r.name : ''));
       if (lb !== (rel ? nm : (r ? r.name : ''))) out.push(lb);
       if (!rel) break;
       rel = rel.indexOf('/') >= 0 ? rel.slice(0, rel.lastIndexOf('/')) : '';
@@ -740,8 +749,8 @@
       const rec = subOn(v) || !!S.q;
       if (rec) {
         const ks = vDescendants(fk(v.rootPath, v.rel));
-        base = L.assets.filter(a => ks.has(fk(a.root, a.folder || '')));
-      } else base = L.assets.filter(a => a.root === v.rootPath && a.folder === v.rel);
+        base = L.assets.filter(a => ks.has(fk(aRoot(a), aRel(a))));
+      } else base = L.assets.filter(a => aRoot(a) === v.rootPath && aRel(a) === v.rel);
     } else base = L.assets;
     if (S.type !== 'all') base = base.filter(a => S.type === 'other' ? (a.type === 'project' || a.type === 'preset') : a.type === S.type);
     if (S.q) {
@@ -749,7 +758,7 @@
       const toks = all.filter(t => t[0] !== '#' || t.length < 2), tags = all.filter(t => t[0] === '#' && t.length > 1).map(t => t.slice(1));
       base = base.filter(a => {
         const inf = L.info(a);
-        const h = a._h || (a._h = norm(a.name + ' ' + a.folder + ' ' + a.file + ' ' + a.type + ' ' + aliasPath(a) + ' ' + inf.tags.join(' ')));
+        const h = a._h || (a._h = norm(a.name + ' ' + aRel(a) + ' ' + a.file + ' ' + a.type + ' ' + aliasPath(a) + ' ' + inf.tags.join(' ')));
         if (!toks.every(t => h.indexOf(t) >= 0)) return false;
         return !tags.length || tags.every(t => inf.tags.some(g => norm(g).indexOf(t) === 0));
       });
@@ -786,7 +795,7 @@
     const rows = Math.ceil(S.list.length / G.cols);
     grid.style.height = rows ? Math.max(0, rows * G.rowH - G.gap) + 'px' : '0px';
   }
-  function renderRange(force) {
+  function renderRange(force, fix) {
     const wrap = $('#gridwrap'), grid = $('#grid'), inn = $('#gridIn');
     const n = S.list.length;
     if (!n) { inn.textContent = ''; S.cards.clear(); G.first = G.last = -1; return; }
@@ -816,12 +825,13 @@
     }
     if (P.a && fresh.some(x => x[1].key === P.a.key)) paintPlayer();
     // the real card height may differ a bit from the estimate (font): measure once, then lay out again
+    // (not while the panel is hidden – everything measures 0 there – and at most twice in a row)
     const c0 = inn.firstElementChild;
-    if (c0 && Math.abs(c0.offsetHeight - G.cardH) > 0.5) {
+    if (c0 && c0.offsetHeight > 0 && (fix || 0) < 2 && Math.abs(c0.offsetHeight - G.cardH) > 0.5) {
       G.nameH += c0.offsetHeight - G.cardH;
       layoutGrid();
       G.first = -1;
-      renderRange(true);
+      renderRange(true, (fix || 0) + 1);
     }
   }
   function setCols(n) {
@@ -924,7 +934,8 @@
   }
   function tooltip(a) {
     const m = L.meta(a) || {};
-    const t = [a.name, (a.folder || '/') + ' · ' + (a.type === 'sequence' ? a.seq.count + ' frames (' + a.file + ' …)' : a.file)];
+    const t = [a.name, (aRel(a) || '/') + ' · ' + (a.type === 'sequence' ? a.seq.count + ' frames (' + a.file + ' …)' : a.file)];
+    if (a.vroot) t.push('On disk: ' + diskPath(a.root, a.folder || '') + ' (moved only in Library)');
     const tech = [];
     if (m.w) tech.push(m.w + '×' + m.h);
     if (m.fps && a.type === 'video') tech.push(m.fps + ' fps');
@@ -1386,7 +1397,7 @@
      AE doesn't accept drags from extension panels (it would show the 🚫 cursor). So this is no browser
      drag-and-drop: the panel keeps the mouse while the button is down, shows its own ghost inside
      the panel and a "copy" cursor everywhere. Let go outside the panel = add to the active comp
-     (like a double-click). Let go on a folder on the left = move the files there. Esc cancels. */
+     (like a double-click). Let go on a folder on the left = the clips are shown there (only in Library, the files stay). Esc cancels. */
   function onPointerDown(e) {
     if (e.button !== 0) return;
     if (e.target.closest && e.target.closest('.pbtn')) return;
@@ -1417,6 +1428,7 @@
     }
     const el = inside ? document.elementFromPoint(e.clientX, e.clientY) : null;
     hiTree(el && el.closest ? el.closest('.tn[data-rel]:not([data-broken]), .tn[data-coll]') : null);
+    if (g) g.classList.toggle('over', !!(hiEl && !hiEl.dataset.coll));
     document.body.classList.toggle('drag-out', !inside);
   }
   function isInside(x, y) { return x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight; }
@@ -1436,7 +1448,7 @@
     const img = d.card.querySelector('.th img');
     g.innerHTML = (img && img.src && d.card.classList.contains('has') ? '<img src="' + esc(img.src) + '" alt="">' : '<div class="gph">' + esc(phLabel(list[0])) + '</div>') +
       '<span>' + esc(list.length > 1 ? list.length + ' assets' : list[0].name) + '</span>' +
-      (list.length > 1 ? '<em>one after another</em>' : '');
+      (list.length > 1 ? '<em>one after another</em>' : '') + '<i class="gin">only in Library – not on disk</i>';
     document.body.appendChild(g);
     S.ghost = g;
     S.dragSince = CEP.available ? jsx('tfLib_maxId') : null;
@@ -1468,7 +1480,7 @@
     S.dragSince = null;
     if (isInside(x, y)) {
       if (tn && tn.dataset.coll) addToColl(tn.dataset.coll, d.list);
-      else if (tn) moveAssets(d.list, nodeDir(tn));
+      else if (tn) placeAssets(d.list, tn.dataset.root, tn.dataset.rel || '');
       return;
     }
     if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
@@ -1564,12 +1576,20 @@
       await L.scanAll();
     } catch (err) { toast('Copy failed: ' + err.message, true); }
   }
-  async function moveAssets(list, dir) {
-    try {
-      const n = await L.moveInto(list, dir);
-      toast(n ? plural(n, 'asset') + ' moved' : 'Nothing moved');
-      if (n) await L.scanAll();
-    } catch (err) { toast('Move failed: ' + err.message, true); }
+  /* clips dropped on a library folder: shown there from now on (and imported into its AE folder) – only in Library,
+     the files stay where they are on disk. Dropped back on their own folder (or right-click › Back to its own folder): undone */
+  function placeAssets(list, root, rel) {
+    const n = L.place(list, root, rel);
+    if (!n) { toast('Already in there'); return; }
+    const where = vChain(root, rel).map(x => folderLabel(x.root, x.rel, diskName(x.root, x.rel))).join(' › ');
+    toast((n === 1 && list.length === 1 ? '“' + list[0].name + '”' : plural(n, 'asset')) + ' → ' + where + ' (only in Library – on disk nothing changes)');
+    render(true);
+  }
+  function unplaceAssets(list) {
+    const n = L.unplace(list);
+    if (!n) return;
+    toast(plural(n, 'asset') + ' back in their own folder');
+    render(true);
   }
 
   /* ================= Folder tree ================= */
@@ -1696,7 +1716,7 @@
       items.push({ label: 'Import to project only', act: () => insert(list, 'import') });
     }
     const allFav = list.every(x => L.isFav(x));
-    const inFolder = !S.ai && S.view.kind === 'folder' && S.view.rootPath === a.root && S.view.rel === (a.folder || '');
+    const inFolder = !S.ai && S.view.kind === 'folder' && S.view.rootPath === aRoot(a) && S.view.rel === aRel(a);
     if (!inFolder) items.push({ sep: true }, { label: 'Show in its folder', hint: 'scenes around it', act: () => revealAsset(a), dis: n !== 1 });
     items.push({ sep: true });
     items.push({ label: allFav ? 'Remove from favorites' : 'Add to favorites', hint: 'F', act: () => toggleFav(list) });
@@ -1709,6 +1729,8 @@
     items.push({ label: 'Add to My folders …', hint: 'only in Library', act: () => collMenu(e, list) });
     items.push({ label: 'Create scene pack …', hint: 'to share', act: () => createPack(list, { name: packNameFor(list) }) });
     if (S.view.kind === 'coll' && !S.ai) items.push({ label: 'Remove from this folder', hint: 'file stays', act: () => removeFromColl(S.view.id, list) });
+    const placed = list.filter(x => x.vroot);
+    if (placed.length) items.push({ label: 'Back to its own folder', hint: 'where it is on disk', act: () => unplaceAssets(placed) });
     items.push({ label: 'Show in Explorer', act: () => L.reveal(a.path), dis: n !== 1 });
     items.push({ label: 'Copy path', act: () => { copyText(list.map(x => x.path).join('\n')); toast('Path copied'); } });
     if (list.some(x => L.thumbable(x))) items.push({ label: 'Rebuild preview', act: () => { list.forEach(x => L.regenerate(x)); list.forEach(x => refreshCard(x.key)); } });
@@ -2305,7 +2327,7 @@
   async function deleteOneFrame(folders) {
     const keys = new Set();
     folders.forEach(f => vDescendants(fk(f.root, f.rel)).forEach(k => keys.add(k)));
-    const assets = L.assets.filter(a => a.type === 'video' && keys.has(fk(a.root, a.folder || '')));
+    const assets = L.assets.filter(a => a.type === 'video' && keys.has(fk(aRoot(a), aRel(a))));
     if (!assets.length) { toast('No videos in there.'); return; }
     toast('Looking at ' + plural(assets.length, 'video') + ' …');
     const found = await L.oneFrameClips(assets);
@@ -2440,8 +2462,8 @@
   function importSegs(a, pattern) {
     const pat = String(pattern === undefined ? (L.settings.importPattern || '') : pattern).trim();
     if (!pat) return [];
-    const r = L.roots.find(x => x.path === a.root);
-    const folder = a.folder || '';
+    const r = L.roots.find(x => x.path === aRoot(a));
+    const folder = aRel(a);
     const map = {
       root: r ? r.name : '', folder, top: folder.split('/')[0] || '', type: TYPE_NAMES[a.type] || 'Other',
       ext: String(a.type === 'sequence' ? a.seq.ext : a.ext).toUpperCase()
@@ -2823,10 +2845,10 @@
       const t = aeTree();
       let ix = IXC.get(t);
       if (!ix) { ix = treeIndex(t); IXC.set(t, ix); }
-      let rel = a.folder || '';
+      let rel = aRel(a);
       const rest = [];
       for (;;) {
-        const nd = ix.bySrc.get(fkey(a.root, rel));
+        const nd = ix.bySrc.get(fkey(aRoot(a), rel));
         if (nd) {
           const segs = nodeChain(t, ix, nd);
           if (!nd.flat) { let prev = nd.id; rest.reverse().forEach(nm => { const id = 'a' + hid(prev + '/' + nm.toLowerCase()); segs.push({ n: nm, id }); prev = id; }); }
@@ -3170,6 +3192,8 @@
      rearranges the After Effects project only (disk unchanged) ---- */
   const TD = { d: null };
   const fk = (root, rel) => root + '\n' + rel;
+  // where a clip is in the library: a library folder it was dragged into (only in Library), else where it is on disk
+  const aRoot = a => a.vroot || a.root, aRel = a => a.vroot ? a.vrel : (a.folder || '');
   const diskName = (root, rel) => rel ? rel.split('/').pop() : ((L.roots.find(r => r.path === root) || {}).name || '');
   const fkSplit = k => { const i = k.indexOf('\n'); return { root: k.slice(0, i), rel: k.slice(i + 1) }; };
   function paintFsel() {

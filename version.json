@@ -1,6 +1,6 @@
 {
-  "version": "1.16.3",
-  "notes": "Thumbnails stay when subfolders are switched off; only the changed library folder is read again; smoother AE (one project pass, skipped while unchanged); AI worker, download and temp-file fixes; .debug no longer shipped.",
+  "version": "1.16.4",
+  "notes": "",
   "files": [
     {
       "path": "index.html",
@@ -9,7 +9,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "1891702922e679c753a43979e9a7b0f40b454d46e060d1b1de8e374f99c1a63f",
+      "sha256": "c30d4a071775951ec3be2f03eb461a6af082976b40e0773656eb3771933cfe7b",
       "size": 1851
     },
     {
@@ -34,8 +34,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "158a337ed83a872d66f3bdaf349c676c8aabcdef42286da356830d11625aea90",
-      "size": 50217
+      "sha256": "a365df5400cd13b32d56b63d3bac6e1c51369f5633a814bf0c2c859bcf29e839",
+      "size": 50396
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -54,8 +54,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "3b463c6cb2722aa7b536f9d8118bf43af959b98591d0366ce5ea007ce91c0c53",
-      "size": 236341
+      "sha256": "01aef50e6fc0dae02784f1b9a694224aec24c4b85d3bc5b0376af8602129b8a7",
+      "size": 238159
     },
     {
       "path": "js/cep.js",
@@ -64,8 +64,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "a6d2ead8ee3e87e1ed1d9f1f6afc6a54534eacf70098f34d7006a37d29c0c85d",
-      "size": 239803
+      "sha256": "a61a894cd1c98f663e6937b19d3feff57151da294486d6ad40d4395818e07cd2",
+      "size": 240595
     },
     {
       "path": "js/tools.js",
@@ -74,7 +74,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "877017a4de7ec13c9daa7c01056a2cf6924d79f8be16b84f687b6606f1c13761",
+      "sha256": "d98fb0dd574ffaf8b71fc038d54f667422cff1857692ac912e500cf0cd009628",
       "size": 59010
     }
   ]

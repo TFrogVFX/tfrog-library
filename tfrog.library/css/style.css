@@ -436,6 +436,9 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 @keyframes cflash { 0%, 40% { box-shadow: 0 0 0 3px var(--acc); } 100% { box-shadow: 0 0 0 1px var(--acc); } }
 #ghost em { display: none; font-style: normal; font-size: 9.5px; padding: 0 6px 3px; color: var(--acc); }
 #ghost.seq em { display: block; }
+#ghost .gin { display: none; font-style: normal; font-size: 9.5px; padding: 0 6px 3px; color: var(--acc); }
+#ghost.over .gin { display: block; }
+#ghost.over em { display: none; }
 .card.t-audio.snd .bl, .card.snd:hover .bl, .card.aplay .bl { left: 30px; }
 
 /* ================= Tools (upscale, depth map, scene cut, slow motion, sound in space) ================= */

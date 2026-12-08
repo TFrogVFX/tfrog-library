@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.16.4
+- **Dragging clips onto a folder changes only the Library:** drop clips on a folder in the left bar and they show up there (with that folder's settings, and they go into its folder in After Effects) – **on disk nothing moves any more**. The tooltip says where the file really is (*On disk: …*). Drop them back on their own folder – or right-click › *Back to its own folder* – to undo it. While you drag over a folder the preview says *only in Library – not on disk*.
+- **Grid:** the cards are no longer measured while the panel is hidden (e.g. right after an update), which could leave the grid empty.
+
 ## 1.16.3
 - **Thumbnails stay:** switching *Include subfolders* off (or a subfolder that can't be read for a moment, e.g. on a network drive) no longer deletes the thumbnails, hover strips and AI search vectors of those folders – nothing has to be made again when they're back.
 - **Faster with big libraries:** a change in a library folder reads only that folder again (not every library folder), and subfolders are read side by side. The thumbnail queue's bookkeeping is about 5× cheaper with tens of thousands of waiting clips.
