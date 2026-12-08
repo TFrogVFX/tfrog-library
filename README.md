@@ -14,6 +14,8 @@ irm https://raw.githubusercontent.com/TFrogVFX/tfrog-library/main/install.ps1 | 
 
 Then start After Effects → **Window › Extensions › Library** → **Choose library folder**.
 
+**Update by hand** (e.g. the panel hangs and can't update itself): [`Update-Library.bat`](https://github.com/TFrogVFX/tfrog-library/releases/latest/download/Update-Library.bat) – closes After Effects (save first, it asks), installs the newest panel from GitHub and starts After Effects again.
+
 **ZXP Installer (Windows & macOS)** still works: [`tfrog-library.zxp`](https://github.com/TFrogVFX/tfrog-library/releases/latest/download/tfrog-library.zxp) into the [aescripts ZXP/UXP Installer](https://aescripts.com/learn/zxp-installer/). If it put the panel into a write-protected folder, the first update moves it into your user folder – from then on it updates itself like the GitHub install.
 
 **ffmpeg** makes the thumbnails. The panel looks for it in the PATH, WinGet, Scoop, Chocolatey and `C:\ffmpeg\bin`; if there is none it offers to download it once (static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), ≈ 200 MB, checksum-verified).
@@ -70,7 +72,7 @@ Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 
 - ⚙ › *Thumbnails* › *EXR preview layer*: a list like `C, Albedo, Combined` – the first name a file has wins. `Combined` also finds `ViewLayer.Combined`; `RGBA` is the plain R/G/B. None found: the plain RGBA, else the first layer.
 - **Per folder** (Folder settings › *EXR preview layer*): its own list for the folder and its subfolders. The dialog shows **every layer name in the folder and how many files have it** – click one to put it first.
 - **Per file**: right-click › *Preview layer* lists the file's layers (with many layers: *Preview layer: … ›* opens the list); *Automatic* goes back to the lists.
-- **DWAA / DWAB EXRs** (Blender's lossy EXR codec): ffmpeg can't decode them, so the panel decodes them itself – only the picked render layer, in a background thread – and hands ffmpeg a small plain copy for the thumbnail and hover strip. The decoder is three.js's EXRLoader (MIT), adapted for multi-layer files.
+- **DWAA / DWAB EXRs** (Blender's lossy EXR codec): ffmpeg can't decode them, so the panel decodes them itself – only the picked render layer, in up to 4 background workers (never on the panel's own thread, so it can't freeze) – and hands ffmpeg a small plain copy for the thumbnail and hover strip. EXR headers are read in the background too (network drives). The decoder is three.js's EXRLoader (MIT), adapted for multi-layer files.
 - **Multi-part EXRs** (Blender writes its render passes as parts): the parts are the layers, named like the part (`ViewLayer.Combined`). For the preview only that part's data is copied into a temporary file for ffmpeg – nothing is decoded twice, your file isn't touched.
 - Cards of multi-layer EXRs show the layer they show (e.g. **albedo**). Changing a list makes only the previews that change again.
 

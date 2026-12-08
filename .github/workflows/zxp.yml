@@ -59,7 +59,9 @@ jobs:
 
       - name: Installer download
         shell: pwsh
-        run: Copy-Item install.bat dist\Install-Library.bat
+        run: |
+          Copy-Item install.bat dist\Install-Library.bat
+          Copy-Item update.bat dist\Update-Library.bat
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
@@ -70,8 +72,10 @@ jobs:
             ${{ steps.v.outputs.notes }}
 
             **Install (recommended):** download `Install-Library.bat` and double-click it – it installs the newest version from GitHub, and from then on the panel updates itself inside After Effects.
+            **Panel stuck or not updating?** `Update-Library.bat` closes After Effects, installs the newest panel and starts After Effects again.
             Or drop `tfrog-library.zxp` into the [aescripts ZXP/UXP Installer](https://aescripts.com/learn/zxp-installer/).
           files: |
             dist/tfrog-library.zxp
             dist/Install-Library.bat
+            dist/Update-Library.bat
           make_latest: true

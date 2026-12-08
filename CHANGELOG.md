@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.17.6
+- **No more freezing with many EXR sequences:** DWAA/DWAB EXRs are decoded in up to 4 Web Workers in the background – never on the panel's own thread (1.17.4 fell back to that when After Effects had no worker thread, which froze the panel with many sequences). EXR headers and multi-part copies are read without blocking too (network drives), size and alpha come from the header instead of an extra decode, and repeated frames of short sequences are decoded once.
+- **`Update-Library.bat`** (release download): closes After Effects (asks to save first), installs the newest panel from GitHub and starts After Effects again – for a panel that hangs and can't update itself.
+
 ## 1.17.5
 - **A sequence came in as a still frame:** when its first frame was already in the project as a single picture (e.g. imported before the frames counted as a sequence), the panel reused that picture. Now only footage of the same kind is reused – a sequence is imported as a sequence, and a still of its first frame no longer gives it the green **AE** badge. (After Effects needs a restart once for the new panel script.)
 

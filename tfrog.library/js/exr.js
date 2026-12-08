@@ -22,10 +22,11 @@
  * THE SOFTWARE.
  */
 /* EXR decoder (also DWAA/DWAB, PIZ, PXR24, B44, multi-part): three.js EXRLoader r187 (MIT, https://github.com/mrdoob/three.js),
-   made to run without three.js on the panel's Node side; tfrog: + picking a render layer. */
+   made to run without three.js - in Node (panel side) and in a Web Worker (with fflate); tfrog: + picking a render layer,
+   DWA fixes for files with many render layers / cryptomatte, skipping layers nobody wants. */
 'use strict';
-const zlib = require('zlib');
-const unzlibSync = u8 => new Uint8Array(zlib.inflateSync(u8));
+const unzlibSync = (typeof process !== 'undefined' && process.versions && process.versions.node && typeof require === 'function')
+  ? (u8 => new Uint8Array(require('zlib').inflateSync(u8))) : (u8 => self.fflate.unzlibSync(u8));
 const FloatType = 1015, HalfFloatType = 1016, RGBAFormat = 1023, RGFormat = 1030, RedFormat = 1028, LinearFilter = 1006, LinearSRGBColorSpace = 'srgb-linear';
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const warn = (...m) => console.warn('[exr]', ...m);
@@ -3704,4 +3705,5 @@ class EXRLoader {
 
 
 
-module.exports = { EXRLoader, FloatType, HalfFloatType };
+if (typeof module !== 'undefined' && module.exports) module.exports = { EXRLoader, FloatType, HalfFloatType };
+else self.EXRLib = { EXRLoader, FloatType, HalfFloatType };

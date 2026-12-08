@@ -430,89 +430,109 @@
   /* --- EXR render layers. The header lists the channels (C.R, C.G, diffuse.R …); a layer is a group of channels
      with colors – "" is the plain R/G/B. Only the panel's preview uses another layer; After Effects gets the file as is. --- */
   // the header(s): multi-part EXRs (Blender 4+/5 writes its render layers as parts) have one header per part
+  // parse an EXR header from the start of the file (buf, n bytes read); throws EXR_MORE when it needs more bytes
+  const EXR_MORE = new Error('more');
+  function exrParse(buf, n) {
+    const need = len => { if (len > n) throw EXR_MORE; return true; };
+    if (n < 8 || buf.readUInt32LE(0) !== 20000630) return null;
+    const ver = buf.readUInt32LE(4), multi = !!(ver & 0x1000);
+    if (ver & 0x800 && !multi) return null;                  // deep data: no picture to show
+    let p = 8;
+    const cstr = () => {
+      let e = p;
+      for (;;) { if (!need(e + 1)) return null; if (buf[e] === 0) break; e++; }
+      const v = buf.toString('latin1', p, e);
+      p = e + 1;
+      return v;
+    };
+    const parts = [];
+    for (let pi = 0; pi < 2000; pi++) {
+      const part = { attrs: [], chans: null, name: '', type: '', chunks: 0 };
+      for (let guard = 0; guard < 1000; guard++) {
+        const s0 = p;
+        const name = cstr();
+        if (name === null) return null;
+        if (name === '') break;                               // end of this header
+        const type = cstr();
+        if (type === null || !need(p + 4)) return null;
+        const size = buf.readInt32LE(p);
+        p += 4;
+        if (size < 0 || !need(p + size)) return null;
+        part.attrs.push({ name, s0, e: p + size });
+        if (name === 'channels' && type === 'chlist') {
+          const chans = [];
+          let q = p;
+          const end = p + size;
+          while (q < end && buf[q] !== 0) {
+            let e = q;
+            while (e < end && buf[e] !== 0) e++;
+            chans.push(buf.toString('latin1', q, e));
+            q = e + 1 + 16;                                   // pixel type, pLinear, reserved, x/y sampling
+          }
+          part.chans = chans;
+        } else if (name === 'name' && type === 'string') part.name = buf.toString('latin1', p, p + size);
+        else if (name === 'type' && type === 'string') part.type = buf.toString('latin1', p, p + size);
+        else if (name === 'chunkCount' && size === 4) part.chunks = buf.readInt32LE(p);
+        else if (name === 'compression' && size === 1) part.comp = buf[p];
+        else if (name === 'dataWindow' && size === 16) part.dw = [buf.readInt32LE(p), buf.readInt32LE(p + 4), buf.readInt32LE(p + 8), buf.readInt32LE(p + 12)];
+        p += size;
+      }
+      if (!part.attrs.length) break;                          // the empty header that ends the list (multi-part)
+      parts.push(part);
+      if (!multi) break;
+      if (!need(p + 1)) return null;
+      if (buf[p] === 0) { p++; break; }
+    }
+    if (!parts.length) return null;
+    // layer names: a group of channels with colors ("" = plain R/G/B); in a multi-part file a part's plain R/G/B is
+    // called like the part (Blender: "ViewLayer.Combined"). The same name twice: the part's name in front
+    const layers = [], seen = new Set();
+    parts.forEach((pt, i) => {
+      if (/deep/i.test(pt.type) || !pt.chans) return;
+      for (const g of exrGroup(pt.chans)) {
+        let nm = multi && g === '' ? (pt.name || 'part ' + (i + 1)) : g;
+        if (seen.has(nm)) nm = (pt.name || 'part ' + (i + 1)) + (g ? ' · ' + g : '');
+        if (seen.has(nm)) continue;
+        seen.add(nm);
+        const ac = (g ? g + '.' : '') + 'a';
+        layers.push({ name: nm, part: i, ff: g, a: pt.chans.some(c => c.toLowerCase() === ac.toLowerCase()) });
+      }
+    });
+    return { multi, long: !!(ver & 0x400), parts, layers, tableAt: p, head: multi ? Buffer.from(buf.slice(0, p)) : null };
+  }
+  // header info per file (path + size + time) – read once, the thumbnail jobs ask often
+  const EXR_SEEN = new Set();
+  const exrInfoKnown = file => EXR_SEEN.has(file);
+  const EXR_INFO = new Map(), EXR_MAX = 16 << 20;
+  const exrRemember = (k, v) => { EXR_SEEN.add(k.slice(0, k.indexOf('|'))); EXR_INFO.set(k, v); if (EXR_INFO.size > 4000) EXR_INFO.delete(EXR_INFO.keys().next().value); return v; };
   function exrInfo(file) {
+    let st;
+    try { st = fs.statSync(file); } catch (e) { return null; }
+    const k = file + '|' + st.size + '|' + st.mtimeMs;
+    if (EXR_INFO.has(k)) return EXR_INFO.get(k);
     let fd;
     try { fd = fs.openSync(file, 'r'); } catch (e) { return null; }
     try {
-      const MAX = 16 << 20;
-      let buf = Buffer.alloc(65536);
-      let n = fs.readSync(fd, buf, 0, buf.length, 0);
-      const need = len => {
-        while (len > n && buf.length < MAX) {
-          const nb = Buffer.alloc(Math.min(MAX, buf.length * 4));
-          buf.copy(nb, 0, 0, n);
-          const got = fs.readSync(fd, nb, n, nb.length - n, n);
-          buf = nb;
-          if (!got) break;
-          n += got;
-        }
-        return len <= n;
-      };
-      if (n < 8 || buf.readUInt32LE(0) !== 20000630) return null;
-      const ver = buf.readUInt32LE(4), multi = !!(ver & 0x1000);
-      if (ver & 0x800 && !multi) return null;                  // deep data: no picture to show
-      let p = 8;
-      const cstr = () => {
-        let e = p;
-        for (;;) { if (!need(e + 1)) return null; if (buf[e] === 0) break; e++; }
-        const v = buf.toString('latin1', p, e);
-        p = e + 1;
-        return v;
-      };
-      const parts = [];
-      for (let pi = 0; pi < 2000; pi++) {
-        const part = { attrs: [], chans: null, name: '', type: '', chunks: 0 };
-        for (let guard = 0; guard < 1000; guard++) {
-          const s0 = p;
-          const name = cstr();
-          if (name === null) return null;
-          if (name === '') break;                               // end of this header
-          const type = cstr();
-          if (type === null || !need(p + 4)) return null;
-          const size = buf.readInt32LE(p);
-          p += 4;
-          if (size < 0 || !need(p + size)) return null;
-          part.attrs.push({ name, s0, e: p + size });
-          if (name === 'channels' && type === 'chlist') {
-            const chans = [];
-            let q = p;
-            const end = p + size;
-            while (q < end && buf[q] !== 0) {
-              let e = q;
-              while (e < end && buf[e] !== 0) e++;
-              chans.push(buf.toString('latin1', q, e));
-              q = e + 1 + 16;                                   // pixel type, pLinear, reserved, x/y sampling
-            }
-            part.chans = chans;
-          } else if (name === 'name' && type === 'string') part.name = buf.toString('latin1', p, p + size);
-          else if (name === 'type' && type === 'string') part.type = buf.toString('latin1', p, p + size);
-          else if (name === 'chunkCount' && size === 4) part.chunks = buf.readInt32LE(p);
-          else if (name === 'compression' && size === 1) part.comp = buf[p];
-          else if (name === 'dataWindow' && size === 16) part.dw = [buf.readInt32LE(p), buf.readInt32LE(p + 4), buf.readInt32LE(p + 8), buf.readInt32LE(p + 12)];
-          p += size;
-        }
-        if (!part.attrs.length) break;                          // the empty header that ends the list (multi-part)
-        parts.push(part);
-        if (!multi) break;
-        if (!need(p + 1)) return null;
-        if (buf[p] === 0) { p++; break; }
+      for (let size = 65536; ; size *= 4) {
+        const buf = Buffer.alloc(Math.min(size, EXR_MAX)), n = fs.readSync(fd, buf, 0, buf.length, 0);
+        try { return exrRemember(k, exrParse(buf, n)); } catch (e) { if (e !== EXR_MORE || n < buf.length || buf.length >= EXR_MAX) return exrRemember(k, null); }
       }
-      if (!parts.length) return null;
-      // layer names: a group of channels with colors ("" = plain R/G/B); in a multi-part file a part's plain R/G/B is
-      // called like the part (Blender: "ViewLayer.Combined"). The same name twice: the part's name in front
-      const layers = [], seen = new Set();
-      parts.forEach((pt, i) => {
-        if (/deep/i.test(pt.type) || !pt.chans) return;
-        for (const g of exrGroup(pt.chans)) {
-          let nm = multi && g === '' ? (pt.name || 'part ' + (i + 1)) : g;
-          if (seen.has(nm)) nm = (pt.name || 'part ' + (i + 1)) + (g ? ' · ' + g : '');
-          if (seen.has(nm)) continue;
-          seen.add(nm);
-          layers.push({ name: nm, part: i, ff: g });
-        }
-      });
-      return { multi, long: !!(ver & 0x400), parts, layers, tableAt: p, head: multi ? buf.slice(0, p) : null };
     } catch (e) { return null; } finally { try { fs.closeSync(fd); } catch (e) { /* ignore */ } }
+  }
+  // the same without blocking the panel (network drives …)
+  async function exrInfoA(file) {
+    let st;
+    try { st = await fsp.stat(file); } catch (e) { return null; }
+    const k = file + '|' + st.size + '|' + st.mtimeMs;
+    if (EXR_INFO.has(k)) return EXR_INFO.get(k);
+    let fh;
+    try { fh = await fsp.open(file, 'r'); } catch (e) { return null; }
+    try {
+      for (let size = 65536; ; size *= 4) {
+        const buf = Buffer.alloc(Math.min(size, EXR_MAX)), n = (await fh.read(buf, 0, buf.length, 0)).bytesRead;
+        try { return exrRemember(k, exrParse(buf, n)); } catch (e) { if (e !== EXR_MORE || n < buf.length || buf.length >= EXR_MAX) return exrRemember(k, null); }
+      }
+    } catch (e) { return null; } finally { try { await fh.close(); } catch (e) { /* ignore */ } }
   }
   function exrLayersOfFile(file) {
     const x = exrInfo(file);
@@ -521,36 +541,40 @@
   /* ffmpeg reads only single-part EXRs: the part with the wanted layer is copied into a single-part file in the
      temp folder – just its header and its (still compressed) data, nothing is decoded. Returns what to give ffmpeg. */
   const EXR_TMP = path.join(os.tmpdir(), 'aelib-exr');
+  // the panel's window: DWAA/DWAB EXRs are decoded in its Web Workers (outside the panel – tests – none)
+  const PANEL_WIN = typeof window !== 'undefined' && window.document ? window : null;
   let JS_DIR = typeof __dirname === 'string' && /[\\/]js$/.test(__dirname) ? __dirname : '';   // set by the Library (extPath/js)
   const EXR_SELF = new Set([8, 9]);                               // DWAA, DWAB: ffmpeg decodes them wrong or not at all
   const exrTmpName = () => path.join(EXR_TMP, process.pid + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) + '.exr');
+  // the layer with this name – or what is shown without a pick: plain R/G/B, Combined / beauty, else the first
+  const exrPick = (x, layer) => (layer !== null && layer !== undefined && x.layers.find(l => l.name === layer)) ||
+    x.layers.find(l => l.ff === '' && !x.multi) || x.layers.find(l => /combined|beauty|^c$|rgba/i.test(l.name)) || x.layers[0];
   async function exrForFF(file, layer, made) {
-    const x = exrInfo(file);
+    const x = await exrInfoA(file);
     if (!x || (!x.multi && !EXR_SELF.has(x.parts[0].comp))) return { path: file, layer };
-    const want = layer === null || layer === undefined ? null : x.layers.find(l => l.name === layer);
-    const L = want || x.layers.find(l => /combined|beauty|^c$|rgba/i.test(l.name)) || x.layers[0];
+    const L = exrPick(x, layer);
     if (!L) return { path: file, layer: null };
     const pt = x.parts[L.part], tiled = /tile/i.test(pt.type);
     if (EXR_SELF.has(pt.comp)) {
       // decoded by the panel itself, the layer as a small plain EXR
       try {
-        fs.mkdirSync(EXR_TMP, { recursive: true });
+        await fsp.mkdir(EXR_TMP, { recursive: true });
         const out = exrTmpName();
-        await require(path.join(JS_DIR, 'exrtool.js')).toFile({ file, part: L.part, layer: L.ff || null, out, maxSide: 1024 });
+        await require(path.join(JS_DIR, 'exrtool.js')).toFile({ file, part: L.part, layer: L.ff || null, out, maxSide: 1024 }, PANEL_WIN, JS_DIR);
         if (made) made.push(out);
         return { path: out, layer: null };
       } catch (e) { log('EXR ' + path.basename(file) + ': ' + (e && e.message || e)); return { path: file, layer }; }
     }
     if (!x.multi) return { path: file, layer };
     if (!(pt.chunks > 0)) return { path: file, layer: null };
-    let fd;
+    let fh;
     try {
-      fd = fs.openSync(file, 'r');
+      fh = await fsp.open(file, 'r');   // all of it without blocking the panel
       // offset tables of all parts follow the headers
       let tab = x.tableAt;
       for (let i = 0; i < L.part; i++) tab += x.parts[i].chunks * 8;
       const tb = Buffer.alloc(pt.chunks * 8);
-      fs.readSync(fd, tb, 0, tb.length, tab);
+      await fh.read(tb, 0, tb.length, tab);
       const hdrParts = [];
       const v = Buffer.alloc(8);
       v.writeUInt32LE(20000630, 0);
@@ -565,22 +589,22 @@
       const h = Buffer.alloc(4 + pre + 4);
       for (let i = 0; i < pt.chunks; i++) {
         const at = Number(tb.readBigUInt64LE(i * 8));
-        if (fs.readSync(fd, h, 0, h.length, at) < h.length) throw new Error('short');
+        if ((await fh.read(h, 0, h.length, at)).bytesRead < h.length) throw new Error('short');
         const size = h.readInt32LE(4 + pre);
         if (size < 0 || size > (512 << 20)) throw new Error('bad chunk');
         const c = Buffer.alloc(pre + 4 + size);
         h.copy(c, 0, 4, 4 + pre + 4);
-        fs.readSync(fd, c, pre + 4, size, at + h.length);
+        await fh.read(c, pre + 4, size, at + h.length);
         offs.writeBigUInt64LE(BigInt(pos), i * 8);
         pos += c.length;
         chunks.push(c);
       }
-      fs.mkdirSync(EXR_TMP, { recursive: true });
+      await fsp.mkdir(EXR_TMP, { recursive: true });
       const out = exrTmpName();
-      fs.writeFileSync(out, Buffer.concat([hdr, offs].concat(chunks)));
+      await fsp.writeFile(out, Buffer.concat([hdr, offs].concat(chunks)));
       if (made) made.push(out);
       return { path: out, layer: L.ff || null };
-    } catch (e) { return { path: file, layer: null }; } finally { try { if (fd !== undefined) fs.closeSync(fd); } catch (e) { /* ignore */ } }
+    } catch (e) { return { path: file, layer: null }; } finally { try { if (fh) await fh.close(); } catch (e) { /* ignore */ } }
   }
   const unlinkAll = list => { for (const f of list || []) try { fs.unlinkSync(f); } catch (e) { /* ignore */ } };
   function exrGroup(chans) {
@@ -634,10 +658,19 @@
   async function probe(ff, a, prio) {
     const src = a.type === 'sequence' ? a.seq.mid : a.path;
     const ext = a.type === 'sequence' ? a.seq.ext : a.ext, made = [];
+    if (ext === 'exr') {
+      // EXR: size and alpha straight from the header – no decoding (DWAA would mean decoding a frame twice)
+      const x = await exrInfoA(src), L = x && exrPick(x, null), dw = L && x.parts[L.part].dw;
+      if (dw) {
+        const m = { codec: 'exr', w: dw[2] - dw[0] + 1, h: dw[3] - dw[1] + 1, alpha: !!L.a, tracks: [] };
+        m.pix = m.alpha ? 'gbrapf32le' : 'gbrpf32le';
+        if (a.type === 'sequence') { m.frames = a.seq.count; m.dur = a.seq.count / 24; }
+        return m;
+      }
+    }
     let r;
     try { r = await run(ff, ['-hide_banner', '-nostdin'].concat(ext === 'exr' ? await exrIn(ext, src, null, made) : ['-i', src]), 30000, prio); } finally { unlinkAll(made); }
     const m = parseProbe(r.err);
-    if (ext === 'exr') { const x = exrInfo(src), dw = x && x.parts[0].dw; if (dw) { m.w = dw[2] - dw[0] + 1; m.h = dw[3] - dw[1] + 1; } }
     if (a.type === 'sequence') { m.frames = a.seq.count; m.dur = a.seq.count / 24; }
     if (a.type === 'image') delete m.dur;
     return m;
@@ -829,11 +862,11 @@
     if (a.type === 'sequence') {
       ext = a.seq.ext;
       dur = a.seq.count / 24;
-      const mp = ext === 'exr' && exrInfo(a.seq.mid);
+      const mp = ext === 'exr' && await exrInfoA(a.seq.mid);
       if (mp && (mp.multi || EXR_SELF.has(mp.parts[0].comp))) {
         // multi-part EXRs: every frame as a single-part copy of the part with the layer (only that part's data)
         const d = made.dir = path.join(EXR_TMP, 'seq-' + process.pid + '-' + Date.now().toString(36));
-        fs.mkdirSync(d, { recursive: true });
+        await fsp.mkdir(d, { recursive: true });
         const s = a.seq, name = k => path.join(a.dir, s.prefix + (s.pad ? String(k).padStart(s.pad, '0') : String(k)) + '.' + s.ext);
         let n = 0, ffl = null;
         for (let k = s.start; k <= s.end; k++) {
@@ -841,7 +874,7 @@
           const r = await exrForFF(name(k), layer, made);
           if (r.path === name(k)) continue;
           const to = path.join(d, 'f_' + String(n++).padStart(6, '0') + '.exr');
-          fs.renameSync(r.path, to);
+          await fsp.rename(r.path, to);
           made.push(to);
           ffl = r.layer;
         }
@@ -2190,7 +2223,7 @@
        Order: picked by hand (right-click › Preview layer) › the folder's list › Settings › Thumbnails list ›
        the plain RGBA › the first layer of the file. --- */
     isExr(a) { return (a.type === 'image' && a.ext === 'exr') || (a.type === 'sequence' && a.seq && a.seq.ext === 'exr'); }
-    exrLayersOf(a) {
+    exrLayersOf(a, wait) {
       if (!this.isExr(a)) return null;
       this._xlc = this._xlc || new Map();
       const k = a.key + '|' + a.ck;
@@ -2198,7 +2231,18 @@
       const m = this.meta(a);
       let l = m && Array.isArray(m.exrLayers) ? m.exrLayers : null;
       if (!l) {
-        l = exrLayersOfFile(a.type === 'sequence' ? a.seq.mid : a.path);
+        const file = a.type === 'sequence' ? a.seq.mid : a.path;
+        // not read yet and asked while drawing the cards: read it in the background (a network drive must not
+        // stop the panel), the card is drawn again then
+        if (!wait && !exrInfoKnown(file)) {
+          if (!this._xlBusy) this._xlBusy = new Set();
+          if (!this._xlBusy.has(k)) {
+            this._xlBusy.add(k);
+            exrInfoA(file).then(() => { this._xlBusy.delete(k); this.emit('thumb', a); }, () => this._xlBusy.delete(k));
+          }
+          return null;
+        }
+        l = exrLayersOfFile(file);
         if (l && m && this.caches.has(a.root)) { const c = this.cacheFor(a.root), cur = c.get(a); if (cur && cur.meta) c.patch(a, { meta: Object.assign({}, cur.meta, { exrLayers: l }) }); }
       }
       this._xlc.set(k, l);
@@ -2206,7 +2250,7 @@
     }
     exrChoice(a) { const x = this._metaStore().items[a.key]; return x && typeof x.xl === 'string' ? x.xl : undefined; }
     exrLayerOf(a, auto) {
-      const layers = this.exrLayersOf(a);
+      const layers = this.exrLayersOf(a, true);
       if (!layers || !layers.length) return null;
       const man = auto ? undefined : this.exrChoice(a);
       if (man !== undefined && layers.indexOf(man) >= 0) return man;
@@ -2220,7 +2264,7 @@
     exrShown(a) {
       const e = this.entry(a);
       if (!e || !e.thumb) return undefined;
-      return typeof e.xl === 'string' ? e.xl : exrOldPick(this.exrLayersOf(a));
+      return typeof e.xl === 'string' ? e.xl : exrOldPick(this.exrLayersOf(a, true));
     }
     setExrChoice(list, layer) {
       const items = this._metaStore().items;
@@ -2251,7 +2295,8 @@
       let files = 0;
       for (const a of assets) {
         if (!this.isExr(a)) continue;
-        const l = this.exrLayersOf(a);
+        await exrInfoA(a.type === 'sequence' ? a.seq.mid : a.path);
+        const l = this.exrLayersOf(a, true);
         if (!l) continue;
         files++;
         l.forEach(x => count.set(x, (count.get(x) || 0) + 1));
@@ -2652,6 +2697,7 @@
       const prio = slow ? PRIO_SLOW : PRIO_FAST;
       let need = { thumb: true, strip: true };
       try {
+        if (this.isExr(a)) await exrInfoA(a.type === 'sequence' ? a.seq.mid : a.path);   // header read without blocking
         if (!cur.meta && this.thumbable(a)) f.meta = await probe(this.ff.path, a, prio);
         if (this.thumbable(a)) {
           const size = this.thumbSize(), meta = f.meta || cur.meta || {};
