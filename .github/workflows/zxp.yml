@@ -72,7 +72,7 @@ jobs:
             ${{ steps.v.outputs.notes }}
 
             **Install (recommended):** download `Install-Library.bat` and double-click it – it installs the newest version from GitHub, and from then on the panel updates itself inside After Effects.
-            **Panel stuck or not updating?** `Update-Library.bat` closes After Effects, installs the newest panel and starts After Effects again.
+            **Panel stuck or not updating?** `Update-Library.bat` closes After Effects and installs the newest panel.
             Or drop `tfrog-library.zxp` into the [aescripts ZXP/UXP Installer](https://aescripts.com/learn/zxp-installer/).
           files: |
             dist/tfrog-library.zxp

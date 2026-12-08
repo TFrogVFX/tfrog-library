@@ -4,14 +4,11 @@ title Library for After Effects - update
 echo.
 echo  Library for After Effects - update
 echo  ----------------------------------
-echo  1. closes After Effects  2. installs the newest panel from GitHub  3. starts After Effects again
+echo  1. closes After Effects  2. installs the newest panel from GitHub
 echo  Your library folders, favorites, tags and settings are kept.
 echo.
 
-rem --- 1) where After Effects runs (to start the same version again), then close it ---
-set "AEEXE="
-for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "$p = Get-Process AfterFX -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1; if ($p) { $p.Path }"`) do set "AEEXE=%%p"
-
+rem --- 1) close After Effects ---
 tasklist /FI "IMAGENAME eq AfterFX.exe" 2>nul | find /I "AfterFX.exe" >nul
 if errorlevel 1 goto closed
 
@@ -52,16 +49,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-rem --- 3) start After Effects again ---
-if not defined AEEXE (
-  for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "Get-ChildItem -Path ($env:ProgramFiles + '\Adobe') -Filter AfterFX.exe -Recurse -Depth 3 -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName"`) do set "AEEXE=%%p"
-)
-if defined AEEXE (
-  echo  Starting After Effects: !AEEXE!
-  start "" "!AEEXE!"
-  echo  The panel: Window ^> Extensions ^> Library
-) else (
-  echo  After Effects wasn't found - start it yourself: Window ^> Extensions ^> Library
-)
 echo.
-timeout /t 8 >nul
+echo  Done. Start After Effects yourself - the panel: Window ^> Extensions ^> Library
+echo.
+pause

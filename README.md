@@ -14,7 +14,7 @@ irm https://raw.githubusercontent.com/TFrogVFX/tfrog-library/main/install.ps1 | 
 
 Then start After Effects → **Window › Extensions › Library** → **Choose library folder**.
 
-**Update by hand** (e.g. the panel hangs and can't update itself): [`Update-Library.bat`](https://github.com/TFrogVFX/tfrog-library/releases/latest/download/Update-Library.bat) – closes After Effects (save first, it asks), installs the newest panel from GitHub and starts After Effects again.
+**Update by hand** (e.g. the panel hangs and can't update itself): [`Update-Library.bat`](https://github.com/TFrogVFX/tfrog-library/releases/latest/download/Update-Library.bat) – closes After Effects (save first, it asks) and installs the newest panel from GitHub.
 
 **ZXP Installer (Windows & macOS)** still works: [`tfrog-library.zxp`](https://github.com/TFrogVFX/tfrog-library/releases/latest/download/tfrog-library.zxp) into the [aescripts ZXP/UXP Installer](https://aescripts.com/learn/zxp-installer/). If it put the panel into a write-protected folder, the first update moves it into your user folder – from then on it updates itself like the GitHub install.
 
