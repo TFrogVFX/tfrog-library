@@ -87,7 +87,18 @@ def check_panel(tests=True):
         print(f"  {name} ...", flush=True)
         r = subprocess.run([node, os.path.join(tdir, name)], capture_output=True, text=True, cwd=ROOT)
         if r.returncode != 0:
-            bad = [ln for ln in r.stdout.splitlines() if ln.startswith("FAIL")] or r.stdout.splitlines()[-15:]
+            # every failed check with the lines that explain it (up to the next check)
+            bad, take = [], False
+            for ln in r.stdout.splitlines():
+                if ln.startswith("FAIL"):
+                    take = True
+                elif ln.startswith(("ok   ", "all checks", "skip")) or ln.startswith("[tfrog]"):
+                    take = False if not ln.startswith("[tfrog]") else take
+                    if not ln.startswith("[tfrog]"):
+                        continue
+                if take and not ln.startswith("[tfrog]"):
+                    bad.append(ln)
+            bad = bad[:80] or r.stdout.splitlines()[-15:]
             sys.exit(f"tools/tests/{name} failed:\n" + "\n".join(bad) + ("\n" + r.stderr.strip()[-600:] if r.stderr.strip() else ""))
     print("Checks passed.")
 
