@@ -1005,6 +1005,8 @@
   function tooltip(a) {
     const m = L.meta(a) || {};
     const t = [a.name, (aRel(a) || '/') + ' · ' + (a.type === 'sequence' ? a.seq.count + ' frames (' + a.file + ' …)' : a.file)];
+    const en = L.entry(a);
+    if (en && en.thumb === null && en.err) t.push('Thumbnail failed: ' + en.err);
     if (a.vroot) t.push('On disk: ' + diskPath(a.root, a.folder || '') + ' (moved only in Library)');
     const tech = [];
     if (m.w) tech.push(m.w + '×' + m.h);

@@ -883,8 +883,9 @@
       const cnt = g.items.length;
       g.items.sort((x, y) => x.n - y.n);
       const span = g.items[cnt - 1].n - g.items[0].n + 1;
+      const rend = g.ext === 'exr' || g.ext === 'dpx';   // render formats: short renders (a few frames) are sequences too
       const ok = cnt >= 2 && span <= cnt * 1.1 + 1 &&
-        (force || (g.pad >= 4 && cnt >= 8) || (g.pad >= 3 && cnt >= 24) || (g.pad === 0 && cnt >= (g.ext === 'exr' ? 8 : 24)));
+        (force || (g.pad >= 4 && cnt >= (rend ? 3 : 8)) || (g.pad >= 3 && cnt >= (rend ? 8 : 24)) || (g.pad === 0 && cnt >= (rend ? 8 : 24)));
       if (ok) seqs.push(g); else g.items.forEach(i => singles.push(i.c));
     }
     return { singles, seqs };

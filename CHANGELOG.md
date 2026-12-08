@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.17.3
+- **Short EXR/DPX renders are sequences:** numbered EXR or DPX files with 4+ digits (`shot_00098.exr …`) become one sequence from 3 frames on (before: 8) – 3 digits from 8 frames.
+- **Why a thumbnail is missing:** the card's tooltip says *Thumbnail failed: …* with ffmpeg's message.
+
 ## 1.17.2
 - **Multi-part EXRs (Blender):** files whose render passes are stored as parts showed no thumbnail and no render layers. Now every part is a layer (`ViewLayer.Combined`, `ViewLayer.Emission` …) – thumbnail, hover strip, preview and AI index show the picked one, and picking a layer in the folder settings or per file works. EXRs whose thumbnail failed before are tried once more by themselves.
 - **Long menus scroll:** a right-click menu taller than the panel scrolls. With more than 6 render layers, *Preview layer: … ›* opens the layer list on its own.

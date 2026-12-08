@@ -62,7 +62,7 @@ Right-click a folder › **Folder settings**. They apply to the folder and all s
 | `exrLayers` | e.g. `"albedo, C"` – EXR preview layers for this folder (see below)    |
 
 ### Image sequences (PNG, TIF, DPX, EXR …)
-Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 8 frames, 3 digits from 24 frames, unpadded numbers (`render.1.exr … render.240.exr`) from 8 EXR / 24 other frames. Numbered single textures like `Grunge_01.jpg` stay single. Force it per folder with `sequences`.
+Numbered images (`name_0001.png …`) become one sequence asset: 4+ digits from 8 frames (EXR/DPX renders: from 3 frames), 3 digits from 24 frames (EXR/DPX: 8), unpadded numbers (`render.1.exr … render.240.exr`) from 8 EXR / 24 other frames. Numbered single textures like `Grunge_01.jpg` stay single. Force it per folder with `sequences`.
 
 **EXR** (also from Houdini/Karma, Nuke, Blender …) is shown converted from linear to sRGB. For a sequence only 11 frames are read (thumbnail + hover strip), so even long 4K EXR sequences are quick. 
 
