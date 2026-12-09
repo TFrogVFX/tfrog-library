@@ -622,7 +622,7 @@
     /* A change somewhere else in the library (the watcher read one folder): the folder list is drawn again (its
        numbers), the clips only when what is on screen is no longer what the library holds. Clips that didn't change
        are the same objects after such a scan, so comparing the two lists is all it takes. */
-    if (L.lastScan && L.lastScan.partial && !S.ai) {
+    if (L.lastScan && L.lastScan.partial) {
       const now = viewAssets();
       if (now.length === S.list.length && now.every((a, i) => a === S.list[i])) { renderTree(); if (S.view.kind === 'packs') renderPacks(); status(); return; }
     }
@@ -944,11 +944,18 @@
   // what the grid shows: hidden clips only while "show hidden" is on (S.nHidden counts them for the status bar)
   function viewAssets() {
     const all = viewAll();
-    let n = 0;
-    const out = [];
-    for (const a of all) { if (L.isHidden(a)) { n++; if (S.showHidden) out.push(a); } else out.push(a); }
+    let n = 0, twice = 0, ex = null;
+    const out = [], seen = new Set();
+    for (const a of all) {
+      // a clip that comes twice (AI results from two indexes of the same file …) would share one card – the grid
+      // then loses a slot and every card after it jumps one place while scrolling: each clip once
+      if (seen.has(a.key)) { twice++; ex = ex || a; continue; }
+      seen.add(a.key);
+      if (L.isHidden(a)) { n++; if (S.showHidden) out.push(a); } else out.push(a);
+    }
+    if (twice) blog('list: ' + twice + ' clip(s) came twice and are shown once – e.g. ' + ex.path);
     S.nHidden = n;
-    return n ? out : all;
+    return out;
   }
   const shown = a => S.showHidden || !L.isHidden(a);
   function viewAll() {
@@ -4268,9 +4275,18 @@
       const hits = await L.aiSearch(text, 600, aiScopeKeys(), query, { dedupe: dd });
       blog('AI results: ' + hits.length);
       // look-alikes (the opening in every episode …) sit behind the best one: “+3” on its card
-      const dups = new Map();
-      hits.forEach(h => { if (h.dupOf) { if (!dups.has(h.dupOf)) dups.set(h.dupOf, []); dups.get(h.dupOf).push(h.a.key); } });
-      S.ai = { q: label || text, query: query || null, order: hits.filter(h => !h.dupOf).map(h => h.a.key), dups, open: new Set(), all: false, nDup: hits.length - hits.filter(h => !h.dupOf).length, score: new Map(hits.map(h => [h.a.key, h.score])) };
+      // each clip once: the same file can come from two indexes (a library folder inside another one)
+      const dups = new Map(), order = [], seen = new Set();
+      let nDup = 0;
+      hits.forEach(h => {
+        const k = h.a.key;
+        if (seen.has(k) || h.dupOf === k) return;
+        seen.add(k);
+        if (h.dupOf) { if (!dups.has(h.dupOf)) dups.set(h.dupOf, []); dups.get(h.dupOf).push(k); nDup++; }
+        else order.push(k);
+      });
+      if (seen.size < hits.length) blog('AI results: ' + (hits.length - seen.size) + ' came twice (same file in two indexes)');
+      S.ai = { q: label || text, query: query || null, order, dups, open: new Set(), all: false, nDup, score: new Map(hits.map(h => [h.a.key, h.score])) };
       S.aiBack = null;
       $('#gridwrap').scrollTop = 0;
       renderGrid();
