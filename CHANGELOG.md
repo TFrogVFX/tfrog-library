@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.18.1
+- **Hide clips:** right-click one or more clips › *Hide*, or press `H`. Hidden clips are left out of the grid, the folder counts, search and AI results – the file stays where it is. *“N hidden”* in the status bar (or right-click an empty spot in the grid) shows them dimmed for a while; right-click › *Show again* (or `H`) brings them back. Hidden is kept with the clip like its tags: it follows moved and renamed files and is part of *Save to a file*. A whole folder added to a scene pack leaves its hidden clips out.
+- **AI search – the grid no longer jumps while scrolling:** a clip that came twice in the results (the same file in two AI indexes) shared one card, so the cards after it moved one place back and forth while scrolling. Every clip is in the list once now. A change in another folder no longer draws the AI results again.
+- **A panel that goes white:** the panel keeps a small log of what it did last – memory, menus, searches, drags, errors (`library-log.txt` next to the settings, the session before as `library-log-previous.txt`): ⚙ › *Updates* › *Maintenance* › *Show log*. Dropping something on the panel that is not a file (a link, a picture from a web page) no longer opens it in place of the panel.
+
 ## 1.18.0
 - **The library is there when the panel opens:** what the last scan found is saved next to the thumbnails, so folders and clips are on screen at once – the library folders are read behind it and what changed is corrected a moment later.
 - **Thumbnails where you are come first:** after scrolling through a big folder the cards on screen get their thumbnails first (before: everything you scrolled past came first). Cards that only scrolled past go back in the queue.

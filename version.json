@@ -1,6 +1,6 @@
 {
-  "version": "1.18.0",
-  "notes": "In/Out per clip · Sound in space: Simple/Advanced, looks, pre-comps · every clip of a scene pack before importing · tags and thumbnails follow moved files · faster with big libraries · updates from releases",
+  "version": "1.18.1",
+  "notes": "Hide clips (H) · AI search no longer jumps while scrolling · a log for a panel that goes white",
   "files": [
     {
       "path": "index.html",
@@ -9,7 +9,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "839e9ef9f553fcf3e72ee1df639b9ce9055fc5ad3b79e57e5046a4f0a70267b0",
+      "sha256": "7de143b3b28bc180b9f85078252eb12302338cdc01b54fc6fc00eddbb1d4b72d",
       "size": 1851
     },
     {
@@ -34,8 +34,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "5035d935f708719ddaae3b25f74d8bb32ec794fd5a97757a89e93dbfd7bf01c1",
-      "size": 57694
+      "sha256": "612033d23698babcd5cd8a2cc2da7d83b9cd7e1f8d24e8e9e1022bccffe1e9d0",
+      "size": 58152
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -54,8 +54,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "0361369fd407e908962c52d75374894e45aad0f4441f9fbcacedb7ca396eef9b",
-      "size": 285785
+      "sha256": "76be4fca3aad0322a5355e080ae937092c17aaa5348f5c7fcd19c115fd704658",
+      "size": 295848
     },
     {
       "path": "js/boot.js",
@@ -69,8 +69,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "9ed5bbbc59300b8811cba16d405889c32a75879cdf389d977d76c3776fce4b84",
-      "size": 314765
+      "sha256": "6946e1a0aee503847f217ddc0fa8fe4e02267d3e2654acd9bae6e40e1050125c",
+      "size": 315519
     },
     {
       "path": "js/exr.js",
@@ -94,7 +94,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "8430ef25dc62eb83f899a4c803e1c6294d18eb5eca58e7045e5fcb4a716add1a",
+      "sha256": "0ca9b0c56192ae4e4706d8e85634a39201349767b94f81d8c23ccb1599629eef",
       "size": 64206
     }
   ]
