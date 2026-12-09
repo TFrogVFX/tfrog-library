@@ -23,6 +23,62 @@
     filt: new Set(), // filter buttons that are on ('unused' + own filters)
     inProj: new Set() // keys of assets that are in the open AE project
   };
+  /* ---- Black box: what the panel did last, in a small log next to the settings (library-log.txt; the session
+     before is kept as library-log-previous.txt). When the panel goes white or stops, the end of the previous log
+     says what happened right before: memory every 15 s, menus, dialogs, searches, drags, errors, stalls. ---- */
+  const BB = { file: null, buf: [], fs: null, n: 0, tick: 0 };
+  function blog(msg) {
+    const line = new Date().toISOString().slice(11, 23) + '  ' + String(msg).replace(/\s+/g, ' ').slice(0, 500);
+    if (!BB.file) { if (BB.buf.length < 300) BB.buf.push(line); return; }
+    try {
+      BB.fs.appendFileSync(BB.file, line + '\n');
+      // a long session keeps its last megabyte
+      if (++BB.n % 250 === 0 && BB.fs.statSync(BB.file).size > 2e6) BB.fs.writeFileSync(BB.file, BB.fs.readFileSync(BB.file, 'utf8').slice(-1e6));
+    } catch (e) { /* the log never gets in the way */ }
+  }
+  const blogView = v => !v ? '?' : v.kind === 'folder' ? 'folder ' + (v.rel || '(top)') : v.kind + (v.id ? ' ' + v.id : '');
+  function blogMem() {
+    const mb = v => Math.round(v / 1048576);
+    const pm = window.performance && performance.memory;
+    let rss = '';
+    try { if (typeof process !== 'undefined' && process.memoryUsage) rss = ' · rss ' + mb(process.memoryUsage().rss) + ' MB'; } catch (e) { /* ignore */ }
+    blog('mem: js ' + (pm ? mb(pm.usedJSHeapSize) + ' / ' + mb(pm.jsHeapSizeLimit) + ' MB' : '?') + rss +
+      ' · dom ' + document.getElementsByTagName('*').length + ' · videos ' + document.getElementsByTagName('video').length +
+      ' · cards ' + S.cards.size + ' · list ' + S.list.length + ' · sel ' + S.sel.size + ' · ' + blogView(S.view) +
+      (S.ai ? ' · AI "' + S.ai.q + '"' : '') + (window.TFTools && window.TFTools.isOpen() ? ' · tools open' : ''));
+  }
+  function blogStart() {
+    try {
+      BB.fs = (window.cep_node && window.cep_node.require ? window.cep_node.require : require)('fs');
+      const f = Core.path.join(L.dir, 'library-log.txt'), prev = Core.path.join(L.dir, 'library-log-previous.txt');
+      let last = '';
+      if (BB.fs.existsSync(f)) {
+        const old = BB.fs.readFileSync(f, 'utf8');
+        last = old.trim().split('\n').pop() || '';
+        BB.fs.writeFileSync(prev, old);
+      }
+      BB.fs.writeFileSync(f, '');
+      BB.file = f;
+      blog('=== Library ' + L.version + ' · ' + new Date().toString() + ' · ' + L.assets.length + ' assets in ' + L.settings.roots.length + ' library folders · hover ' + (L.settings.hoverMode || 'scrub') + ' · AI ' + (L.settings.aiEnabled === false ? 'off' : 'on'));
+      if (last && !/panel closed/.test(last)) blog('!! the session before did not end normally (no "panel closed") – its last line: ' + last);
+      BB.buf.forEach(l => { try { BB.fs.appendFileSync(f, l + '\n'); } catch (e) { /* ignore */ } });
+      BB.buf = [];
+    } catch (e) { BB.file = null; return; }
+    setInterval(blogMem, 15000);
+    // a stall: the panel did not get to run for a while (something heavy, or the system swapping)
+    BB.tick = Date.now();
+    setInterval(() => { const now = Date.now(), d = now - BB.tick - 1000; BB.tick = now; if (d > 1500) blog('stall: the panel was blocked ' + (d / 1000).toFixed(1) + ' s'); }, 1000);
+  }
+  window.addEventListener('error', e => blog('error: ' + ((e && e.message) || 'script error') + (e && e.filename ? ' @ ' + String(e.filename).split('/').pop() + ':' + e.lineno : '')));
+  window.addEventListener('unhandledrejection', e => { const r = e && e.reason; blog('unhandled: ' + ((r && (r.stack || r.message)) || r)); });
+  ['warn', 'error'].forEach(k => {
+    const orig = console[k];
+    console[k] = function () {
+      try { blog(k + ': ' + Array.prototype.map.call(arguments, x => x && x.message ? x.message : typeof x === 'object' ? JSON.stringify(x) : String(x)).join(' ')); } catch (e) { /* ignore */ }
+      return orig.apply(console, arguments);
+    };
+  });
+
   // colors = After Effects' 16 labels: [number, name, color] – names and colors are read from AE (readAeLabels)
   let LABELS = Core.AE_LABELS.map(l => l.slice());
   const labelColor = id => { const l = LABELS[Core.labelId(id) - 1]; return l ? l[2] : ''; };
@@ -63,6 +119,7 @@
     L = new Core.Library({ extPath: CEP.extPath });
     L.imageThumb = imageThumb;
     await L.init();
+    blogStart();
     // 1.14: the panel's folder is "Library for After Effects" (was "tfrog.library") – copy over once, then restart AE
     let moved = null;
     try { moved = L.relocatePanel(); if (!moved) L.removeOldPanelFolder(); } catch (e) { console.warn('[library] move:', e.message); }
@@ -81,6 +138,7 @@
       $('#btnRefresh').classList.remove('spin');
       // the watcher woke the scan, but nothing in the library is different: nothing to draw, nothing to ask AE
       if (L.lastScan && L.lastScan.partial && !L.lastScan.changed) { status(); return; }
+      blog('scan: ' + L.assets.length + ' assets' + (L.lastScan && L.lastScan.partial ? ' (one folder read again)' : ''));
       labelsChanged(); onScan(); refreshAeNames(true); refreshInProject(true);
     });
     window.addEventListener('focus', () => { pollProject(false, true); if (Date.now() - lblAt > 1500) readAeLabels(true); L.retryUnreachable(); });
@@ -96,7 +154,7 @@
     L.on('ai-progress', throttle(status, 400));
     L.on('idle', debounce(() => { if (L.aiShouldAutoIndex()) L.aiIndex({ auto: true }).catch(e => console.warn('[tfrog] AI index:', e.message)); }, 3000));
     L.on('error', e => console.warn('[tfrog]', e));
-    window.addEventListener('beforeunload', () => { try { L.flushAll(); } catch (e) { /* ignore */ } });
+    window.addEventListener('beforeunload', () => { blog('panel closed'); try { L.flushAll(); } catch (e) { /* ignore */ } });
     loadHost();
     bindTips();
     bindProgress();
@@ -232,6 +290,7 @@
   // seq: several clips one after another on the timeline (hold Ctrl)
   async function insert(assets, mode, blend, seq) {
     if (!assets.length) return;
+    blog('to AE: ' + assets.length + ' clip(s), ' + (mode || 'insert') + (blend ? ' ' + blend : '') + (seq ? ', one after another' : '') + ', from ' + new Set(assets.map(a => a.root + '|' + (a.folder || ''))).size + ' folder(s)');
     const tracks = mode === 'import' ? {} : await prepTracks(assets, mode === 'replace');
     return runHost('tfLib_insert', { mode: mode || 'insert', opts: hostOpts(seq && assets.length > 1), assets: assets.map(a => withTrack(hostAsset(a, blend), tracks, a)) }, assets);
   }
@@ -299,6 +358,7 @@
   async function runHost(fn, payload, assets) {
     if (!CEP.available) { toast('Only works inside After Effects.', true); return; }
     const r = await jsx(fn, payload);
+    blog('AE answered ' + fn + ': ' + (r && r.ok ? 'ok' : 'error ' + ((r && r.error) || 'none')));
     if (!r || !r.ok) { toast('Error: ' + ((r && r.error) || 'unknown').replace(/^Error:\s*/, ''), true); return; }
     L.addRecent(assets);
     if (S.view.kind === 'recent') renderGrid(true);
@@ -622,6 +682,7 @@
   }
 
   function setView(v) {
+    blog('view: ' + blogView(v));
     S.view = v;
     L.settings.lastView = v;
     L.saveSettings();
@@ -1280,6 +1341,7 @@
     }
     paintSel();
     status();
+    blog('select: ' + S.sel.size + (e.shiftKey ? ' (shift)' : e.ctrlKey || e.metaKey ? ' (ctrl)' : ''));
   }
   function onGridDbl(e) {
     if (e.target.closest && e.target.closest('.pbtn')) return;
@@ -1288,6 +1350,7 @@
     const a = L.get(c.dataset.k);
     if (!a) return;
     const list = S.sel.has(a.key) && S.sel.size > 1 ? selected() : [a];
+    blog('double-click');
     insert(list, a.type === 'project' ? 'import' : 'insert', undefined, e.ctrlKey || e.metaKey);
   }
 
@@ -1636,6 +1699,7 @@
     if (!S.sel.has(k)) { S.sel.clear(); S.sel.add(k); S.anchor = k; paintSel(); status(); }
     const list = selected();
     if (!list.length) { S.pd = null; return; }
+    blog('drag: ' + list.length + ' clip(s)');
     d.active = true;
     d.list = list;
     d.cap = $('#grid');
@@ -1677,6 +1741,7 @@
     S.swallowClick = true;
     setTimeout(() => { S.swallowClick = false; }, 60);
     const x = e && typeof e.clientX === 'number' ? e.clientX : d.lx, y = e && typeof e.clientY === 'number' ? e.clientY : d.ly;
+    blog('drop: ' + (isInside(x, y) ? (tn ? 'on a folder in the panel' : 'inside the panel') : 'into After Effects') + (e ? '' : ' (mouse-up not seen)'));
     if (isInside(x, y)) {
       if (tn && tn.dataset.coll) addToColl(tn.dataset.coll, d.list);
       else if (tn) placeAssets(d.list, tn.dataset.root, tn.dataset.rel || '');
@@ -1717,7 +1782,7 @@
 
   function onDocDragOver(e) {
     const tn = treeNodeOf(e);
-    if (!hasFiles(e)) return;
+    if (!hasFiles(e)) { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; return; }
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
     if (window.TFTools && window.TFTools.isOpen()) return;
@@ -1726,8 +1791,8 @@
   async function onDocDrop(e) {
     const tn = treeNodeOf(e);
     hideDZ(); hiTree(null);
-    if (!hasFiles(e)) return;
     e.preventDefault();
+    if (!hasFiles(e)) { blog('drop of something that is not a file – ignored'); return; }
     // a scene pack: the import dialog (dropped on a folder: that folder is offered first)
     const pack = Array.prototype.slice.call(e.dataTransfer.files || []).map(f => f.path).find(p => p && /\.scenepack$/i.test(p));
     if (pack) { importPackFile(pack, tn && !tn.dataset.coll && tn.dataset.rel !== undefined ? nodeDir(tn) : null); return; }
@@ -2043,7 +2108,7 @@
   function toolMenuItems(list) {
     const vis = list ? list.filter(x => /^(video|image|sequence)$/.test(x.type)) : null;
     const snd = list ? list.filter(x => L.hasSound(x)) : null;
-    const go = (tab, l) => () => window.TFTools.open(tab, l ? window.TFTools.sourcesFromAssets(l) : null);
+    const go = (tab, l) => () => { blog('tools: ' + tab + (l ? ' with ' + l.length + ' clip(s)' : '')); window.TFTools.open(tab, l ? window.TFTools.sourcesFromAssets(l) : null); };
     return [
       { label: 'Upscale …', hint: list ? '' : 'AI', act: go('upscale', vis), dis: !!list && !vis.length },
       { label: 'Depth map …', hint: list ? '' : 'AI', act: go('depth', vis), dis: !!list && !vis.length },
@@ -2588,14 +2653,14 @@
           b.textContent = o.t || '';
           if (o.tip) b.title = o.tip;
           if (o.color) b.style.background = o.color;
-          b.addEventListener('click', ev => { ev.stopPropagation(); closeMenu(); o.act(); });
+          b.addEventListener('click', ev => { ev.stopPropagation(); closeMenu(); blog('menu: ' + it.label + ' ' + (o.tip || o.t || '')); o.act(); });
           d.lastChild.appendChild(b);
         });
       }
       else {
         d.className = 'mi' + (it.dis ? ' dis' : '') + (it.sub ? ' sub' : '');
         d.innerHTML = '<span>' + esc(it.label) + '</span>' + (it.hint ? '<span class="k">' + esc(it.hint) + '</span>' : '');
-        d.addEventListener('click', () => { closeMenu(); it.act(); });
+        d.addEventListener('click', () => { closeMenu(); blog('menu: ' + it.label + ' (' + S.sel.size + ' selected)'); it.act(); });
       }
       m.appendChild(d);
     });
@@ -2618,6 +2683,7 @@
   /* ================= Dialogs ================= */
   let modalResolve = null;
   function openModal(title, body, buttons, onOpen) {
+    blog('dialog: ' + String(title).replace(/<[^>]*>/g, ''));
     return new Promise(resolve => {
       const md = $('#modal');
       md.innerHTML = '<div class="dlg"><h2>' + title + '</h2><div class="dbody">' + body + '</div><div class="ft"></div></div>';
@@ -3224,7 +3290,7 @@
           '<div class="row"><button class="btn sm" id="sInfoOut"' + TIP('Writes tags, ratings, labels, In/Out and favorites of all clips into one file – a backup, or to take them to another computer. Clips are named by their path inside the library folder, so the file fits wherever the folders lie there.') + '>Save to a file …</button>' +
           '<button class="btn sm" id="sInfoIn"' + TIP('Reads such a file: tags are added to the ones a clip has, ratings and labels from the file replace them. A folder of the file goes to the library folder with the same path – or the same name.') + '>Read from a file …</button></div>') +
         sgroup('Maintenance',
-          '<div class="row"><button class="btn sm" id="sReload"' + TIP('Reloads the panel (like closing and opening it).') + '>Reload panel</button><button class="btn sm" id="sCfg"' + TIP('Opens the folder with the settings, the tags and the downloaded ffmpeg.') + '>Settings folder</button></div>')],
+          '<div class="row"><button class="btn sm" id="sReload"' + TIP('Reloads the panel (like closing and opening it).') + '>Reload panel</button><button class="btn sm" id="sCfg"' + TIP('Opens the folder with the settings, the tags and the downloaded ffmpeg.') + '>Settings folder</button><button class="btn sm" id="sLog"' + TIP('The panel keeps a small log of what it did last (library-log.txt) and of the session before (library-log-previous.txt). If the panel went white or stopped, send library-log-previous.txt to the developer.') + '>Show log</button></div>')],
       ['about', 'About',
         sgroup(esc(Core.APP_NAME),
           '<p>Version <b>' + esc(L.version) + '</b></p>' +
@@ -3426,6 +3492,7 @@
         status();
       });
       $('#sReload', md).addEventListener('click', reloadPanel);
+      $('#sLog', md).addEventListener('click', () => { const pv = Core.path.join(L.dir, 'library-log-previous.txt'); L.reveal(BB.fs && BB.fs.existsSync(pv) ? pv : Core.path.join(L.dir, 'library-log.txt')); });
       $('#sInfoOut', md).addEventListener('click', () => { closeModal(true); exportInfoAsk(); });
       $('#sInfoIn', md).addEventListener('click', () => { closeModal(true); importInfoAsk(); });
       $('#sCfg', md).addEventListener('click', () => L.openFolder(L.dir));
@@ -4197,7 +4264,9 @@
     toast(L.aiState === 'ready' ? 'Searching …' : 'Loading the AI model … (first search takes a moment)');
     try {
       const dd = L.settings.aiDedupe == null ? 0.95 : +L.settings.aiDedupe;
+      blog('AI search: ' + (text ? '"' + text + '"' : query && query.like ? 'similar to ' + query.like.name : 'by picture') + ' in ' + aiScopeLabel());
       const hits = await L.aiSearch(text, 600, aiScopeKeys(), query, { dedupe: dd });
+      blog('AI results: ' + hits.length);
       // look-alikes (the opening in every episode …) sit behind the best one: “+3” on its card
       const dups = new Map();
       hits.forEach(h => { if (h.dupOf) { if (!dups.has(h.dupOf)) dups.set(h.dupOf, []); dups.get(h.dupOf).push(h.a.key); } });
@@ -4400,6 +4469,7 @@
       return;
     }
     if (modalOpen()) return;
+    if (!typing && !/^(Arrow|Shift|Control|Alt|Meta)/.test(e.key)) blog('key: ' + (mod ? 'Ctrl+' : '') + (e.shiftKey ? 'Shift+' : '') + e.key + ' (' + S.sel.size + ' selected)');
     if (e.key === 'F5' || (mod && e.key.toLowerCase() === 'r')) { e.preventDefault(); rescan(); return; }
     if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#q').focus(); $('#q').select(); return; }
     if (typing) {
