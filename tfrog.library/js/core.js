@@ -29,6 +29,9 @@
   const APP_NAME = 'Library for After Effects';
   const EXT_DIR = APP_NAME;                       // the panel in Adobe\CEP\extensions
   const OLD_EXT_DIR = 'tfrog.library';            // before 1.14
+  const DEV_REPO = 'TFrogVFX/tfrog-library-dev';   // dev channel: unreleased versions in a PRIVATE repo (needs a token)
+  const DEV_BRANCH = 'main';
+  const REPO_PANEL_DIR = 'tfrog.library';          // the panel's folder in the repo
   const CACHE_DIR = '.library_thumbnails';         // thumbnails inside a library folder (setting "Inside each library folder")
   const OLD_CACHE_DIR = '.tfrog_library';
   const CACHE_VER = 1;
@@ -118,7 +121,10 @@
     autoUpdate: 'auto',      // auto (install + reload) | notify | off
     ffmpegAsked: false,
     lastUpdateCheck: 0,
-    updateRepo: ''
+    updateRepo: '',
+    devChannel: false,       // only the developer's panel: updates from the private dev repo instead of releases (Settings › About)
+    devToken: '',            // GitHub token with read access to that private repo – without it there is no dev channel
+    devCommit: ''            // the dev commit that is installed
   };
 
   /* ---------- Helpers ---------- */
@@ -1845,7 +1851,11 @@
       const req = mod.get(u, { headers: Object.assign({ 'User-Agent': 'tfrog-library', 'Cache-Control': 'no-cache' }, headers || {}) }, res => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (hops || 0) < 5) {
           res.resume();
-          resolve(httpGet(new URL(res.headers.location, url).toString(), headers, timeoutMs, (hops || 0) + 1));
+          const next = new URL(res.headers.location, url);
+          // a token is only ever sent to the host it was meant for
+          let h = headers;
+          if (h && h.Authorization && next.host !== u.host) { h = Object.assign({}, h); delete h.Authorization; }
+          resolve(httpGet(next.toString(), h, timeoutMs, (hops || 0) + 1));
           return;
         }
         if (res.statusCode !== 200) { res.resume(); reject(new Error('HTTP ' + res.statusCode + ' (' + u.host + ')')); return; }
@@ -1906,6 +1916,8 @@
   }
   const FF_BUILDS = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/';
   const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex');
+  // what git (and GitHub's tree API) calls a file: sha1 of "blob <size>\0<bytes>" – panel files are stored as they are (-text)
+  const gitBlobSha = buf => crypto.createHash('sha1').update('blob ' + buf.length + '\0').update(buf).digest('hex');
   function cmpVer(a, b) {
     const pa = String(a).replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
     const pb = String(b).replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
@@ -5464,7 +5476,83 @@
       try { await httpGet(raw + tag + '/version.json', null, 15000); return tag; }
       catch (e) { if (/^HTTP 404/.test(String(e && e.message))) return null; throw e; }
     }
-    async checkUpdate() {
+    /* --- Dev channel (only the developer's own panel): the newest commit of a PRIVATE repo instead of the newest
+       release. Only a panel with a GitHub token that may read that repo gets anything – GitHub refuses everyone
+       else, so the switch in Settings › About (click the version 5 times) is useless without it. Releases never come
+       from there. Files are fetched by commit and checked against git's own hash of each file (no version.json). */
+    get devChannel() { return !!(this.settings.devChannel && this.settings.devToken); }
+    get devRepo() { return DEV_REPO; }
+    setDevChannel(on, token) {
+      if (token !== undefined) this.settings.devToken = String(token || '').trim();
+      this.settings.devChannel = !!on && !!this.settings.devToken;
+      this.settings.devCommit = '';
+      this.settings.lastUpdateCheck = 0;
+      this.update = null;
+      this.saveSettings();
+      this.emit('update', null);
+      return this.settings.devChannel;
+    }
+    async _devGet(url, json) {
+      const H = { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + this.settings.devToken, 'X-GitHub-Api-Version': '2022-11-28' };
+      try { return await httpGet(url, H, 30000); }
+      catch (e) {
+        const m = String(e && e.message);
+        if (/^HTTP 401/.test(m)) throw new Error('The dev token is wrong or expired – enter a new one (Settings › About, click the version 5 times)');
+        if (/^HTTP 404/.test(m)) throw new Error('No access to ' + DEV_REPO + ' with this token (or the repo is empty)');
+        if (/^HTTP 403/.test(m)) throw new Error('GitHub refused the dev token (no read access to ' + DEV_REPO + ', or the hourly limit)');
+        throw e;
+      }
+    }
+    async _devTree() {
+      const api = this._updHost().api + DEV_REPO;
+      const c = JSON.parse(String(await this._devGet(api + '/commits/' + DEV_BRANCH)));
+      const sha = String((c && c.sha) || ''), tree = c && c.commit && c.commit.tree && c.commit.tree.sha;
+      if (!/^[0-9a-f]{40}$/.test(sha) || !tree) throw new Error('GitHub sent no commit for the dev repo');
+      const t = JSON.parse(String(await this._devGet(api + '/git/trees/' + tree + '?recursive=1')));
+      if (!t || !Array.isArray(t.tree) || t.truncated) throw new Error('GitHub sent no file list for the dev repo');
+      const pre = REPO_PANEL_DIR + '/';
+      const files = t.tree.filter(e => e.type === 'blob' && String(e.path).indexOf(pre) === 0)
+        .map(e => ({ path: String(e.path).slice(pre.length), git: String(e.sha) }))
+        // like tools/release.py: nothing that is only for development
+        .filter(f => { const seg = f.path.split('/'); return ['.debug', '.DS_Store', 'Thumbs.db'].indexOf(seg[seg.length - 1]) < 0 && !seg.some(x => x === '.git' || x === '__pycache__' || x === '.tfrog_library'); });
+      if (!files.some(f => f.path === 'CSXS/manifest.xml')) throw new Error('The dev repo has no panel (tfrog.library/CSXS/manifest.xml missing)');
+      const msg = String((c.commit && c.commit.message) || '').split('\n')[0].slice(0, 200);
+      return { sha, msg, files };
+    }
+    // one file of the dev repo, by its git hash
+    async _devBlob(git) {
+      const j = JSON.parse(String(await this._devGet(this._updHost().api + DEV_REPO + '/git/blobs/' + git)));
+      if (!j || j.encoding !== 'base64' || typeof j.content !== 'string') throw new Error('GitHub sent no file');
+      return Buffer.from(j.content.replace(/\s+/g, ''), 'base64');
+    }
+    // files of an update that differ from the installed panel (missing ones count)
+    _changedFiles(files) {
+      const dir = this.extPath ? path.resolve(this.extPath) : null;
+      return files.filter(f => {
+        if (!dir) return true;
+        let buf;
+        try { buf = fs.readFileSync(path.join(dir, ...String(f.path).split('/'))); } catch (e) { return true; }
+        return f.git ? gitBlobSha(buf) !== f.git : f.sha256 ? sha256(buf) !== f.sha256 : true;
+      });
+    }
+    // o.manual: asked for in the panel – any difference counts. On its own (panel start) only a new commit does,
+    // so a dev version that was replaced by a release (boot.js repair) isn't loaded again until a fix is pushed.
+    async _checkDev(o) {
+      const d = await this._devTree();
+      this.settings.lastUpdateCheck = Date.now();
+      this.saveSettings();
+      const changed = this._changedFiles(d.files).length;
+      const newer = changed > 0 && (!!(o && o.manual) || d.sha !== this.settings.devCommit);
+      const r = { version: 'dev ' + d.sha.slice(0, 7), notes: d.msg, newer, changed, dev: { sha: d.sha }, base: '', info: { version: 'dev ' + d.sha.slice(0, 7), files: d.files } };
+      if (!changed && d.sha !== this.settings.devCommit) { this.settings.devCommit = d.sha; this.saveSettings(); }
+      this.update = newer ? r : null;
+      this.emit('update', this.update);
+      return r;
+    }
+
+    // o.manual: from the panel · o.exact: "newer" means "other files than installed" (back from the dev channel)
+    async checkUpdate(o) {
+      if (this.devChannel) return this._checkDev(o);
       const repo = this.updateRepo;
       let base = this.settings.updateBase || '';
       if (!base) {
@@ -5482,7 +5570,8 @@
       if (!info || !info.version || !Array.isArray(info.files) || !info.files.length) throw new Error('version.json on GitHub is invalid');
       this.settings.lastUpdateCheck = Date.now();
       this.saveSettings();
-      const r = { version: String(info.version), notes: String(info.notes || ''), newer: cmpVer(info.version, this.version) > 0, base, info };
+      const newer = o && o.exact ? this._changedFiles(info.files).length > 0 : cmpVer(info.version, this.version) > 0;
+      const r = { version: String(info.version), notes: String(info.notes || ''), newer, base, info };
       this.update = r.newer ? r : null;
       this.emit('update', this.update);
       return r;
@@ -5559,14 +5648,20 @@
       const files = upd.info.files.map(f => {
         const rel = String(f.path || '').replace(/\\/g, '/');
         if (!rel || rel.split('/').indexOf('..') >= 0 || path.isAbsolute(rel) || /^[a-z]:/i.test(rel)) throw new Error('Bad path in version.json: ' + rel);
-        return { rel, sha256: f.sha256 };
+        return { rel, sha256: f.sha256, git: f.git };
       });
+      const ok = (buf, f) => f.sha256 ? sha256(buf) === f.sha256 : f.git ? gitBlobSha(buf) === f.git : true;
       const stage = path.join(os.tmpdir(), 'aelib-update-' + Date.now());
       try {
         let i = 0;
         for (const f of files) {
-          const buf = await httpGet(upd.base + 'tfrog.library/' + f.rel.split('/').map(encodeURIComponent).join('/'), null, 60000);
-          if (f.sha256 && sha256(buf) !== f.sha256) throw new Error('Checksum mismatch: ' + f.rel + ' (try again in a minute)');
+          // a file the panel already has, byte for byte, isn't downloaded again
+          let buf = null;
+          if (f.sha256 || f.git) { try { buf = fs.readFileSync(path.join(dst, ...f.rel.split('/'))); } catch (e) { buf = null; } }
+          if (!buf || !ok(buf, f)) {
+            buf = upd.dev ? await this._devBlob(f.git) : await httpGet(upd.base + REPO_PANEL_DIR + '/' + f.rel.split('/').map(encodeURIComponent).join('/'), null, 60000);
+            if (!ok(buf, f)) throw new Error('Checksum mismatch: ' + f.rel + ' (try again in a minute)');
+          }
           const out = path.join(stage, ...f.rel.split('/'));
           fs.mkdirSync(path.dirname(out), { recursive: true });
           fs.writeFileSync(out, buf);
@@ -5589,6 +5684,9 @@
           this.enableDebugMode();
         }
         this.update = null;
+        if (upd.dev) this.settings.devCommit = upd.dev.sha;
+        else if (!this.devChannel) this.settings.devCommit = '';
+        this.saveSettings();
         this._removeOtherCopies([dst, path.resolve(this.extPath)]);
         return { version: upd.version, restart, unsigned: wasSigned, moved: moved ? dst : null };
       } finally {

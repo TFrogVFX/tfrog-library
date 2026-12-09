@@ -13,6 +13,14 @@ GitHub runs the same checks, builds the ZXP and makes the release "v1.2.0" - ins
 release (not from the main branch), so a push that fails the checks never reaches anyone.
 Run this script AFTER your last change - the panel checks every file against its sha256.
 
+Dev versions (not released, only for the developer's own panel) go to the PRIVATE repo TFrogVFX/tfrog-library-dev:
+
+    python tools/release.py --check && git push <dev-remote> HEAD:main
+
+A panel switched to the dev channel (Settings › About › click the version 5 times, enter a GitHub token with read
+access to that repo) loads its newest commit – no version.json needed, every file is checked against git's own hash.
+Without such a token GitHub gives nothing. "Back to release" in About returns to the release.
+
     python tools/release.py --check        only the checks, nothing is changed
     python tools/release.py 1.2.0 "..." --no-tests   without the tests (the syntax checks stay)
 """

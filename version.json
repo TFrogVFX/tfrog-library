@@ -1,6 +1,6 @@
 {
-  "version": "1.18.1",
-  "notes": "Hide clips (H) · AI search no longer jumps while scrolling · a log for a panel that goes white",
+  "version": "1.18.2",
+  "notes": "Updates download only the files that changed",
   "files": [
     {
       "path": "index.html",
@@ -9,7 +9,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "7de143b3b28bc180b9f85078252eb12302338cdc01b54fc6fc00eddbb1d4b72d",
+      "sha256": "fc8cf1bb574087486be6dee80bca4b67f2c0b0aee365e529f36928353284a7d3",
       "size": 1851
     },
     {
@@ -54,8 +54,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "76be4fca3aad0322a5355e080ae937092c17aaa5348f5c7fcd19c115fd704658",
-      "size": 295848
+      "sha256": "be24abd4d28f088b19f2d46c6997f99b0fc687dd309ccafd340a1181d73600d8",
+      "size": 300409
     },
     {
       "path": "js/boot.js",
@@ -69,8 +69,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "6946e1a0aee503847f217ddc0fa8fe4e02267d3e2654acd9bae6e40e1050125c",
-      "size": 315519
+      "sha256": "a3fa2db0c7857fb1a9c3535a0ad46716f50c76c547fb8e1813f50a1e09a3fe05",
+      "size": 322258
     },
     {
       "path": "js/exr.js",
@@ -94,7 +94,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "0ca9b0c56192ae4e4706d8e85634a39201349767b94f81d8c23ccb1599629eef",
+      "sha256": "9bb14b5005e0789f775d06a821d7012e7d12e46875ee8e9f8f979c622960f8d3",
       "size": 64206
     }
   ]

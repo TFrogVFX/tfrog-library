@@ -165,7 +165,7 @@
     render();
     if (window.TF_BOOT) window.TF_BOOT.started();
     if (L.settings.justUpdated) {
-      toast('Library updated to v' + L.settings.justUpdated + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : ''));
+      toast('Library updated to ' + verLabel(L.settings.justUpdated) + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : ''));
       delete L.settings.justUpdated; delete L.settings.justUpdatedNotes; L.saveSettings();
     }
     // the update check doesn't wait for the scan: a scan that hangs (network drive) must not keep a fix away
@@ -1279,21 +1279,22 @@
     else if (L.aiState === 'loading') r = 'AI: loading model …';
     else if (L.aiLeft) r = 'AI index · ' + L.aiLeft;
     right.classList.remove('warn', 'upd');
+    const dev = L.devChannel ? '  ·  DEV ' + (String(L.settings.devCommit || '').slice(0, 7) || '…') : '';
     if (S.restartPending) {
-      right.textContent = '↻ v' + S.restartPending + ' installed – restart After Effects';
+      right.textContent = '↻ ' + verLabel(S.restartPending) + ' installed – restart After Effects';
       right.classList.add('upd');
       right.title = 'The update is installed. It is active after restarting After Effects.';
     } else if (L.update) {
       right.textContent = '⬆ Update ' + L.update.version + (r ? '  ·  ' + r : '');
       right.classList.add('upd');
-      right.title = 'Click to install version ' + L.update.version;
+      right.title = 'Click to install ' + verLabel(L.update.version);
     } else if (!L.ff) {
-      right.textContent = '⚠ No ffmpeg – click to install  ·  v' + L.version;
+      right.textContent = '⚠ No ffmpeg – click to install  ·  v' + L.version + dev;
       right.classList.add('warn');
       right.title = 'ffmpeg makes the thumbnails and hover previews – click to download it';
     } else {
-      right.textContent = (r ? r + '  ·  ' : '') + 'v' + L.version;
-      right.title = 'ffmpeg ' + L.ff.version + ' · ' + L.ff.path;
+      right.textContent = (r ? r + '  ·  ' : '') + 'v' + L.version + dev;
+      right.title = (dev ? 'Dev channel: updates come from the dev branch (Settings › About)\n' : '') + 'ffmpeg ' + L.ff.version + ' · ' + L.ff.path;
     }
   }
 
@@ -3300,10 +3301,13 @@
           '<div class="row"><button class="btn sm" id="sReload"' + TIP('Reloads the panel (like closing and opening it).') + '>Reload panel</button><button class="btn sm" id="sCfg"' + TIP('Opens the folder with the settings, the tags and the downloaded ffmpeg.') + '>Settings folder</button><button class="btn sm" id="sLog"' + TIP('The panel keeps a small log of what it did last (library-log.txt) and of the session before (library-log-previous.txt). If the panel went white or stopped, send library-log-previous.txt to the developer.') + '>Show log</button></div>')],
       ['about', 'About',
         sgroup(esc(Core.APP_NAME),
-          '<p>Version <b>' + esc(L.version) + '</b></p>' +
+          '<p>Version <b id="sVer">' + esc(L.version) + '</b>' + (L.devChannel ? ' <span class="hint mono">· dev ' + esc(String(s.devCommit || '').slice(0, 7) || '…') + '</span>' : '') + '</p>' +
           '<p>Made by <b>tfrog</b> – <a href="#" data-url="https://tfrog.de">tfrog.de</a></p>' +
           '<p>Source code and updates: <a href="#" data-url="https://github.com/' + esc(L.updateRepo) + '">github.com/' + esc(L.updateRepo) + '</a></p>' +
-          '<p class="hint">Free to use. Built with ffmpeg; the AI tools use AMVerge\'s open AI tools, SigLIP 2, TransNetV2 and Depth Anything V2. Fonts: Space Grotesk and JetBrains Mono (SIL Open Font License).</p>')]
+          '<p class="hint">Free to use. Built with ffmpeg; the AI tools use AMVerge\'s open AI tools, SigLIP 2, TransNetV2 and Depth Anything V2. Fonts: Space Grotesk and JetBrains Mono (SIL Open Font License).</p>') +
+        (L.devChannel ? sgroup('Dev channel',
+          '<p class="hint">This panel loads unreleased versions from the private repo <span class="mono">' + esc(L.devRepo) + '</span> with the token saved on this computer. Other panels only get releases.</p>' +
+          '<div class="row"><button class="btn sm pri" id="sDevGet">Load newest dev version</button><button class="btn sm" id="sDevOff">Back to release</button></div><div id="sDevState"></div>') : '')]
     ];
     const cur = (typeof tab === 'string' && tab) || S.settingsTab || 'general';
     const body = '<div class="stabs">' + tabs.map(t => '<button data-tab="' + t[0] + '"' + (t[0] === cur ? ' class="on"' : '') + '>' + t[1] + '</button>').join('') + '</div>' +
@@ -3492,11 +3496,39 @@
         const st = $('#sUpdState', md);
         st.innerHTML = '<span class="hint">Checking …</span>';
         try {
-          const r = await L.checkUpdate();
+          const r = await L.checkUpdate({ manual: true });
           if (r.newer) { closeModal(true); openUpdate(r); }
+          else if (r.dev) st.innerHTML = '<span class="hint ok">✓ Newest dev version is installed (' + esc(r.version) + ')</span>';
           else st.innerHTML = r.pending ? '<span class="hint ok">✓ Up to date (the next version is not released yet)</span>' : '<span class="hint ok">✓ Up to date (newest release on GitHub: v' + esc(r.version) + ')</span>';
         } catch (e) { st.innerHTML = '<span class="hint bad">Couldn\'t check: ' + esc(e.message) + '</span>'; }
         status();
+      });
+      // dev channel: click the version 5 times
+      let verClicks = 0, verT = 0;
+      $('#sVer', md).addEventListener('click', () => {
+        clearTimeout(verT);
+        verT = setTimeout(() => { verClicks = 0; }, 1500);
+        if (++verClicks < 5) return;
+        verClicks = 0;
+        closeModal(true);
+        askDevToken();
+      });
+      if ($('#sDevGet', md)) $('#sDevGet', md).addEventListener('click', async () => {
+        const st = $('#sDevState', md);
+        st.innerHTML = '<span class="hint">Asking GitHub …</span>';
+        try {
+          const r = await L.checkUpdate({ manual: true });
+          if (!r.newer) { st.innerHTML = '<span class="hint ok">✓ Newest dev version is installed (' + esc(r.version) + (r.notes ? ' – ' + esc(r.notes) : '') + ')</span>'; status(); return; }
+          st.innerHTML = '<span class="hint">Loading ' + esc(r.version) + ' …</span>';
+          closeModal(true);
+          installQuietly(r);
+        } catch (e) { st.innerHTML = '<span class="hint bad">' + esc(e.message) + '</span>'; }
+      });
+      if ($('#sDevOff', md)) $('#sDevOff', md).addEventListener('click', () => {
+        L.setDevChannel(false);
+        closeModal(true);
+        status();
+        devUpdate(false);
       });
       $('#sReload', md).addEventListener('click', reloadPanel);
       $('#sLog', md).addEventListener('click', () => { const pv = Core.path.join(L.dir, 'library-log-previous.txt'); L.reveal(BB.fs && BB.fs.existsSync(pv) ? pv : Core.path.join(L.dir, 'library-log.txt')); });
@@ -4379,12 +4411,41 @@
   function autoCheckUpdate() {
     const s = L.settings;
     const mode = s.autoUpdate === true ? 'auto' : s.autoUpdate === false ? 'off' : (s.autoUpdate || 'auto');
-    if (mode === 'off' || Date.now() - (s.lastUpdateCheck || 0) < 3600 * 1000) return;
+    if (mode === 'off' || (!L.devChannel && Date.now() - (s.lastUpdateCheck || 0) < 3600 * 1000)) return;
     L.checkUpdate().then(r => {
       if (!r.newer) return;
       if (mode === 'auto' && L.installKind() !== 'dev') installQuietly(r);
       else toast('Update ' + r.version + ' available – click the update badge at the bottom right.');
     }).catch(() => { /* offline: try again next time */ });
+  }
+  // the dev channel needs a GitHub token that may read the private dev repo – without it GitHub gives nothing
+  async function askDevToken() {
+    const had = !!L.settings.devToken;
+    const tok = await openModal('Dev channel',
+      '<p class="hint">Loads unreleased versions from the private repo <span class="mono">' + esc(L.devRepo) + '</span>. Needs a GitHub token with read access to it – it stays in the settings on this computer.</p>' +
+      '<div class="fr"><label>GitHub token</label><input id="devTok" type="password" spellcheck="false" autocomplete="off" placeholder="' + (had ? 'saved – leave empty to keep it' : 'github_pat_…') + '"></div>',
+      [{ label: 'Cancel', value: null }].concat(had ? [{ label: 'Forget token', value: '\u0000forget' }] : []).concat([{ label: 'Use dev channel', pri: true, value: md => $('#devTok', md).value.trim() || (had ? '\u0000keep' : '') }]),
+      md => { const i = $('#devTok', md); i.focus(); i.addEventListener('keydown', e => { if (e.key === 'Enter') $('.ft .pri', md).click(); }); });
+    if (tok === null || tok === '') return;
+    if (tok === '\u0000forget') { L.setDevChannel(false, ''); status(); devUpdate(false); return; }
+    L.setDevChannel(true, tok === '\u0000keep' ? undefined : tok);
+    status();
+    devUpdate(true);
+  }
+  function verLabel(v) { return /^\d/.test(String(v)) ? 'v' + v : String(v); }
+  // switched to the dev channel (on) or back to releases (off): load that version right away
+  async function devUpdate(on) {
+    toast(on ? 'Dev channel on – loading the newest dev version …' : 'Dev channel off – loading the newest release …');
+    try {
+      const r = await L.checkUpdate(on ? { manual: true } : { exact: true });
+      if (r.newer) { installQuietly(r); return; }
+      toast(on ? 'The newest dev version is already installed' : (r.pending ? 'The newest release is not ready yet – try again in a few minutes' : 'Release ' + verLabel(r.version) + ' is installed'));
+    } catch (e) {
+      // switching on didn't work (wrong token, no access, offline): the panel stays on releases
+      if (on) L.setDevChannel(false, /token|access/i.test(e.message) ? '' : undefined);
+      toast((on ? 'Dev channel: ' : 'Release: ') + e.message, true);
+    }
+    status();
   }
   async function installQuietly(upd) {
     try {
@@ -4392,7 +4453,7 @@
       if (r.restart) {
         S.restartPending = r.version;
         status();
-        toast('Library ' + r.version + ' is installed – restart After Effects to use it.');
+        toast('Library ' + verLabel(r.version) + ' is installed – restart After Effects to use it.');
         return;
       }
       L.settings.justUpdated = r.version;
@@ -4416,7 +4477,7 @@
     const kind = L.installKind();
     const dev = kind === 'dev';
     const body =
-      '<p>Installed: <b>v' + esc(L.version) + '</b> → new: <b>v' + esc(upd.version) + '</b></p>' +
+      '<p>Installed: <b>v' + esc(L.version) + '</b> → new: <b>' + esc(verLabel(upd.version)) + '</b></p>' +
       (upd.notes ? '<p class="hint">' + esc(upd.notes) + '</p>' : '') +
       (dev ? '<p class="hint bad">This panel runs from a git checkout / linked folder. Update it with <span class="mono">git pull</span>.</p>' : '') +
       (kind === 'readonly' ? '<p class="hint">This copy was installed with the ZXP Installer into a write-protected folder. The update goes into your user folder instead – After Effects uses the newer one, and from then on updates install themselves. Restart After Effects afterwards.</p>' : '') +
@@ -4435,12 +4496,12 @@
             md._busy = false;
             if (r.restart) {
               S.restartPending = r.version;
-              st.innerHTML = '<span class="ok">✓ v' + esc(r.version) + ' installed.</span> Restart After Effects to finish.';
+              st.innerHTML = '<span class="ok">✓ ' + esc(verLabel(r.version)) + ' installed.</span> Restart After Effects to finish.';
               btn.textContent = 'OK';
               btn.disabled = false;
               md._done = true;
             } else {
-              st.innerHTML = '<span class="ok">✓ v' + esc(r.version) + ' installed – reloading …</span>';
+              st.innerHTML = '<span class="ok">✓ ' + esc(verLabel(r.version)) + ' installed – reloading …</span>';
               L.settings.justUpdated = r.version; L.flushSettings();
               setTimeout(reloadPanel, 700);
             }

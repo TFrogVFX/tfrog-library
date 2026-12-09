@@ -551,6 +551,128 @@ function makeZip(file, entries, lie) {
     stop(L);
   });
 
+  await check('dev channel: only a panel with a token for the private dev repo loads it – by commit, checked with git\'s hash, back to the release', async () => {
+    const crypto = require('crypto');
+    const sha = t => crypto.createHash('sha256').update(t).digest('hex');
+    const blob = t => { const b = Buffer.from(t); return crypto.createHash('sha1').update('blob ' + b.length + '\0').update(b).digest('hex'); };
+    const rel = { 'index.html': 'release', 'CSXS/manifest.xml': '<m ExtensionBundleVersion="2.0.0"/>', 'js/app.js': 'app 2.0.0' };
+    let dev = { 'index.html': 'release', 'CSXS/manifest.xml': '<m ExtensionBundleVersion="2.0.0"/>', 'js/app.js': 'app dev 1', 'js/new.js': 'new', '.debug': 'port' };
+    let devSha = 'a'.repeat(40), lie = false;
+    const TOKEN = 'github_pat_right', D = '/api/TFrogVFX/tfrog-library-dev';
+    const hits = [], auths = [];
+    const srv = http.createServer((q, res) => {
+      const u = decodeURIComponent(q.url.replace(/\?.*$/, ''));
+      hits.push(u);
+      const send = (c, b) => { res.writeHead(c); res.end(b); };
+      if (u.indexOf(D) === 0) {
+        auths.push(q.headers.authorization || '');
+        if (!q.headers.authorization) return send(404, '{"message":"Not Found"}');   // private: without a token it doesn't exist
+        if (q.headers.authorization !== 'Bearer ' + TOKEN) return send(401, '{"message":"Bad credentials"}');
+        if (u === D + '/commits/main') return send(200, JSON.stringify({ sha: devSha, commit: { message: 'Faster scan\n\nmore text', tree: { sha: 't' + devSha.slice(1) } } }));
+        if (u === D + '/git/trees/t' + devSha.slice(1)) return send(200, JSON.stringify({ truncated: false, tree: [{ path: 'README.md', type: 'blob', sha: blob('r') }, { path: 'tfrog.library', type: 'tree', sha: 'x' }]
+          .concat(Object.keys(dev).map(f => ({ path: 'tfrog.library/' + f, type: 'blob', sha: blob(dev[f]) }))) }));
+        const m = /\/git\/blobs\/([0-9a-f]{40})$/.exec(u);
+        const f = m && Object.keys(dev).find(k => blob(dev[k]) === m[1]);
+        if (f) { const body = lie && f === 'js/app.js' ? 'tampered' : dev[f]; return send(200, JSON.stringify({ sha: m[1], encoding: 'base64', content: Buffer.from(body).toString('base64').replace(/(.{60})/g, '$1\n') })); }
+        return send(404, '{}');
+      }
+      if (u === '/api/o/r/releases/latest') return send(200, JSON.stringify({ tag_name: 'v2.0.0' }));
+      if (u === '/raw/o/r/v2.0.0/version.json') return send(200, JSON.stringify({ version: '2.0.0', files: Object.keys(rel).map(f => ({ path: f, sha256: sha(rel[f]) })) }));
+      const m = /^\/raw\/o\/r\/v2\.0\.0\/tfrog\.library\/(.+)$/.exec(u);
+      if (m && rel[m[1]] !== undefined) return send(200, rel[m[1]]);
+      send(404, 'no');
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const ext = path.join(base, 'devpanel');
+    for (const f of Object.keys(rel)) touch(path.join(ext, ...f.split('/')), rel[f]);
+    const L = await mk(null);
+    L.extPath = ext; L.version = '2.0.0';
+    L.settings.updateRepo = 'o/r';
+    L._updHosts = { api: 'http://127.0.0.1:' + port + '/api/', raw: 'http://127.0.0.1:' + port + '/raw/' };
+    // a normal panel: the release, never the dev repo – and switched on without a token, still nothing
+    let r = await L.checkUpdate();
+    assert.strictEqual(r.newer, false);
+    assert.strictEqual(L.setDevChannel(true), false, 'no token, no dev channel');
+    L.settings.devChannel = true; L.saveSettings();                       // even forced in settings.json
+    r = await L.checkUpdate();
+    assert.strictEqual(r.dev, undefined);
+    assert.ok(!hits.some(h => h.indexOf(D) === 0), 'a panel without a token asked for the dev repo');
+    // a wrong token: GitHub says no
+    L.setDevChannel(true, 'github_pat_wrong');
+    await assert.rejects(L.checkUpdate(), /token is wrong or expired/);
+    // the right one: the newest dev commit
+    assert.strictEqual(L.setDevChannel(true, TOKEN), true);
+    r = await L.checkUpdate();
+    assert.strictEqual(r.newer, true);
+    assert.strictEqual(r.version, 'dev aaaaaaa');
+    assert.strictEqual(r.notes, 'Faster scan');
+    assert.deepStrictEqual(r.info.files.map(f => f.path).sort(), ['CSXS/manifest.xml', 'index.html', 'js/app.js', 'js/new.js'], '.debug is never installed');
+    // a file that doesn't match git's hash: nothing is put in place
+    lie = true;
+    await assert.rejects(L.installUpdate(r), /Checksum mismatch: js\/app\.js/);
+    assert.strictEqual(fs.readFileSync(path.join(ext, 'js', 'app.js'), 'utf8'), 'app 2.0.0');
+    lie = false; hits.length = 0;
+    await L.installUpdate(r);
+    assert.strictEqual(fs.readFileSync(path.join(ext, 'js', 'app.js'), 'utf8'), 'app dev 1');
+    assert.strictEqual(fs.readFileSync(path.join(ext, 'js', 'new.js'), 'utf8'), 'new');
+    assert.ok(!fs.existsSync(path.join(ext, '.debug')));
+    assert.strictEqual(L.settings.devCommit, devSha);
+    assert.strictEqual(hits.filter(h => /\/git\/blobs\//.test(h)).length, 2, 'only the two changed files are downloaded');
+    r = await L.checkUpdate();
+    assert.strictEqual(r.newer, false, 'the installed dev version counts as up to date');
+    // the panel was repaired back to the release (boot.js): on its own it doesn't load the same dev commit again …
+    fs.writeFileSync(path.join(ext, 'js', 'app.js'), 'app 2.0.0');
+    r = await L.checkUpdate();
+    assert.strictEqual(r.newer, false);
+    // … asked for, it does; and a new dev commit always does
+    r = await L.checkUpdate({ manual: true });
+    assert.strictEqual(r.newer, true);
+    devSha = 'b'.repeat(40); dev = Object.assign({}, dev, { 'js/app.js': 'app dev 2' });
+    r = await L.checkUpdate();
+    assert.strictEqual(r.newer, true);
+    await L.installUpdate(r);
+    assert.strictEqual(fs.readFileSync(path.join(ext, 'js', 'app.js'), 'utf8'), 'app dev 2');
+    // back to the release: same version number, other files -> the release is installed exactly
+    L.setDevChannel(false);
+    assert.strictEqual(L.settings.devToken, TOKEN, 'the token is kept for next time');
+    r = await L.checkUpdate();
+    assert.strictEqual(r.newer, false, 'by version number nothing is newer');
+    r = await L.checkUpdate({ exact: true });
+    assert.strictEqual(r.newer, true);
+    await L.installUpdate(r);
+    for (const f of Object.keys(rel)) assert.strictEqual(fs.readFileSync(path.join(ext, ...f.split('/')), 'utf8'), rel[f]);
+    assert.ok(!fs.existsSync(path.join(ext, 'js', 'new.js')), 'a file only the dev version had is gone');
+    assert.strictEqual(L.settings.devCommit, '');
+    // the token only ever went to GitHub's API, never to the release downloads
+    assert.ok(auths.length && auths.every(a => /^Bearer /.test(a) || a === ''), 'odd auth header');
+    srv.close();
+    stop(L);
+  });
+
+  await check('a token is never sent on to another host by a redirect', async () => {
+    const got = [];
+    const b2 = http.createServer((q, res) => { got.push(q.headers.authorization || ''); res.writeHead(200); res.end('ok'); });
+    await new Promise(r => b2.listen(0, '127.0.0.1', r));
+    const a1 = http.createServer((q, res) => {
+      got.push(q.headers.authorization || '');
+      if (q.url === '/same') { res.writeHead(302, { Location: '/end' }); return res.end(); }
+      if (q.url === '/other') { res.writeHead(302, { Location: 'http://localhost:' + b2.address().port + '/x' }); return res.end(); }
+      res.writeHead(200); res.end('ok');
+    });
+    await new Promise(r => a1.listen(0, '127.0.0.1', r));
+    const L = await mk(null);
+    L.settings.devToken = 'secret';
+    L._updHosts = { api: 'http://127.0.0.1:' + a1.address().port + '/', raw: '' };
+    await L._devGet('http://127.0.0.1:' + a1.address().port + '/same');
+    assert.deepStrictEqual(got, ['Bearer secret', 'Bearer secret']);
+    got.length = 0;
+    await L._devGet('http://127.0.0.1:' + a1.address().port + '/other');
+    assert.deepStrictEqual(got, ['Bearer secret', '']);
+    a1.close(); b2.close();
+    stop(L);
+  });
+
   await check('boot.js: a panel that does not start can load the newest release again (checked file by file)', async () => {
     const vm = require('vm'), crypto = require('crypto');
     const bootSrc = fs.readFileSync(path.join(path.dirname(require.resolve(path.resolve(process.argv[2] || path.join(__dirname, '..', '..', 'tfrog.library', 'js', 'core.js')))), 'boot.js'), 'utf8');

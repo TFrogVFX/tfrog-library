@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.18.2
+- **Updates download less:** files the panel already has, byte for byte, are not downloaded again.
+- For development only: the developer's own panel can load unreleased test versions from a private repository (needs his GitHub token). Nothing changes for anyone else.
+
 ## 1.18.1
 - **Hide clips:** right-click one or more clips › *Hide*, or press `H`. Hidden clips are left out of the grid, the folder counts, search and AI results – the file stays where it is. *“N hidden”* in the status bar (or right-click an empty spot in the grid) shows them dimmed for a while; right-click › *Show again* (or `H`) brings them back. Hidden is kept with the clip like its tags: it follows moved and renamed files and is part of *Save to a file*. A whole folder added to a scene pack leaves its hidden clips out.
 - **AI search – the grid no longer jumps while scrolling:** a clip that came twice in the results (the same file in two AI indexes) shared one card, so the cards after it moved one place back and forth while scrolling. Every clip is in the list once now. A change in another folder no longer draws the AI results again.
