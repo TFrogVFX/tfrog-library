@@ -2154,7 +2154,7 @@
      files stay small, and a library folder that gets another path takes everything along.
        library-settings.json  the settings and the state of the panel (small, written on every change)
        library-lists.json     favorites, recently used, My folders, scene packs, clips shown in another folder
-       library-tags.json      tags, rating, label, picked audio track / EXR layer, In/Out – per clip
+       library-tags.json      tags, rating, label, picked audio track / EXR layer, In/Out, hidden – per clip
      Before 1.18 it was settings.json (settings and lists in one) and library-meta.json (full paths). Both are read
      once, at the first start of 1.18, and never written again – an older version of the panel still finds
      everything as it left it. */
@@ -3585,9 +3585,17 @@
     }
     info(a) {
       const x = this._metaStore().items[a.key];
-      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: labelId(x && x.c), io: x && Array.isArray(x.io) && x.io.length === 2 ? x.io : null };
+      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: labelId(x && x.c), io: x && Array.isArray(x.io) && x.io.length === 2 ? x.io : null, hidden: !!(x && x.h) };
     }
-    // patch: { rating } | { label } | { addTags: [...] } | { removeTags: [...] } | { io: [in, out] seconds, or null }
+    // hidden clips: not shown in the panel (the file stays where it is) – kept with the clip like its tags
+    isHidden(a) { const x = a && this._metaStore().items[a.key]; return !!(x && x.h); }
+    hiddenCount() {
+      const items = this._metaStore().items;
+      let n = 0;
+      for (const a of this.assets) { const x = items[a.key]; if (x && x.h) n++; }
+      return n;
+    }
+    // patch: { rating } | { label } | { addTags: [...] } | { removeTags: [...] } | { io: [in, out] seconds, or null } | { hidden }
     setInfo(list, patch) {
       const items = this._metaStore().items;
       for (const a of list) {
@@ -3604,8 +3612,10 @@
           const io = patch.io, a0 = io && Math.max(0, +io[0] || 0), b0 = io && +io[1];
           if (io && b0 > a0) x.io = [Math.round(a0 * 1000) / 1000, Math.round(b0 * 1000) / 1000]; else delete x.io;
         }
+        if (patch.hidden !== undefined) { if (patch.hidden) x.h = 1; else delete x.h; }
         if (Object.keys(x).length) items[a.key] = x; else delete items[a.key];
       }
+      if (patch.hidden !== undefined) this.hiddenV = (this.hiddenV || 0) + 1;
       this._tagCache = null;
       clearTimeout(this._mT);
       this._mT = setTimeout(() => this.flushMeta(), 400);
@@ -3729,7 +3739,7 @@
       let n = 0, st = false;
       const items = this._metaStore().items;
       m.forEach((nk, ok) => { if (items[ok] && !items[nk]) { items[nk] = items[ok]; delete items[ok]; n++; } });
-      if (n) { this._tagCache = null; clearTimeout(this._mT); this._mT = setTimeout(() => this.flushMeta(), 400); }
+      if (n) { this._tagCache = null; this.hiddenV = (this.hiddenV || 0) + 1; clearTimeout(this._mT); this._mT = setTimeout(() => this.flushMeta(), 400); }
       const s = this.settings;
       const swap = list => {
         if (!Array.isArray(list)) return null;
@@ -3879,8 +3889,8 @@
       };
       Object.keys(items).forEach(k => {
         const x = items[k];
-        if (!x || !(x.t || x.r || x.c || x.io)) return;
-        put(k, o => { if (x.t && x.t.length) o.tags = x.t.slice(); if (x.r) o.rating = x.r; if (x.c) o.label = x.c; if (x.io) o.inOut = x.io.slice(); n++; });
+        if (!x || !(x.t || x.r || x.c || x.io || x.h)) return;
+        put(k, o => { if (x.t && x.t.length) o.tags = x.t.slice(); if (x.r) o.rating = x.r; if (x.c) o.label = x.c; if (x.io) o.inOut = x.io.slice(); if (x.h) o.hidden = true; n++; });
       });
       fav.forEach(k => put(k, o => { if (!Object.keys(o).length) n++; o.favorite = true; }));
       const out = { format: 'library-clip-info', v: 1, app: APP_NAME + ' ' + this.version, exported: new Date().toISOString(), folders: folders.filter(f => Object.keys(f.clips).length) };
@@ -3914,6 +3924,7 @@
           if (o.rating > 0 && o.rating <= 5) x.r = Math.round(o.rating);
           if (labelId(o.label)) x.c = labelId(o.label);
           if (Array.isArray(o.inOut) && o.inOut.length === 2 && +o.inOut[1] > +o.inOut[0] && +o.inOut[0] >= 0) x.io = [+o.inOut[0], +o.inOut[1]];
+          if (o.hidden === true) x.h = 1;
           if (Object.keys(x).length) items[key] = x;
           if (o.favorite === true && !favs.has(key)) { favs.add(key); favCh = true; }
           res.clips++;
@@ -3922,6 +3933,7 @@
       }
       if (favCh) { this.settings.favorites = Array.from(favs); this.saveSettings(); }
       this._tagCache = null;
+      this.hiddenV = (this.hiddenV || 0) + 1;
       this.flushMeta();
       this.emit('info', []);
       return res;

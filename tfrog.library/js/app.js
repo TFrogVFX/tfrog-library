@@ -13,6 +13,7 @@
   let L = null;
   const S = {
     view: { kind: 'all' }, q: '', type: 'all',
+    showHidden: false, nHidden: 0,   // hidden clips: shown (dimmed) only while this is on – S.nHidden: how many the view has
     sel: new Set(), anchor: null, list: [], cards: new Map(),
     hover: null, pd: null, ghost: null, swallowClick: false,
     fsel: new Set(), // folders selected in the left bar (Ctrl/Shift-click)
@@ -382,6 +383,7 @@
     $('#btnTools').addEventListener('click', e => { e.stopPropagation(); showMenu(e.currentTarget, toolMenuItems(null)); });
     $('#btnAdd').addEventListener('click', e => { e.stopPropagation(); showMenu(e.currentTarget, addMenuItems()); });
     $('#stRight').addEventListener('click', () => { if (L.update) openUpdate(L.update); else if (!L.ff) ffmpegDialog(); });
+    $('#stLeft').addEventListener('click', e => { if (e.target.closest('[data-act="hidTog"]')) setShowHidden(!S.showHidden); });
 
     const rz = $('#resizer');
     rz.addEventListener('mousedown', e => {
@@ -579,6 +581,7 @@
     if (S.aiMode) { S.aiMode = false; document.body.classList.remove('ai-mode'); $('#q').placeholder = 'Search …'; renderAiButton(); }
     $('#q').value = ''; S.q = ''; $('.search').classList.remove('has');
     S.fsel = new Set();
+    if (L.isHidden(a)) S.showHidden = true;
     setView({ kind: 'folder', rootPath: aRoot(a), rel: aRel(a) });
     let i = S.list.findIndex(x => x.key === a.key);
     if (i < 0 && S.type !== 'all') {
@@ -706,12 +709,12 @@
     return out.sort((a, b) => lbl(a).localeCompare(lbl(b), undefined, { numeric: true, sensitivity: 'base' }));
   }
   // clips per library folder, counted where they are shown (dragged into another folder: there)
-  const FC = { a: null, v: -1, m: null };
+  const FC = { a: null, v: -1, h: -1, sh: false, m: null };
   function folderCounts() {
-    if (FC.a === L.assets && FC.v === L.placedV) return FC.m;
+    if (FC.a === L.assets && FC.v === L.placedV && FC.h === L.hiddenV && FC.sh === S.showHidden) return FC.m;
     const m = new Map();
-    for (const a of L.assets) { const k = fk(aRoot(a), aRel(a)); m.set(k, (m.get(k) || 0) + 1); }
-    FC.a = L.assets; FC.v = L.placedV; FC.m = m;
+    for (const a of L.assets) { if (!shown(a)) continue; const k = fk(aRoot(a), aRel(a)); m.set(k, (m.get(k) || 0) + 1); }
+    FC.a = L.assets; FC.v = L.placedV; FC.h = L.hiddenV; FC.sh = S.showHidden; FC.m = m;
     return m;
   }
   function vTotal(k, memo) {
@@ -744,7 +747,7 @@
     let h = '';
     const special = (kind, label, ic, n) =>
       '<div class="tn' + (v.kind === kind ? ' on' : '') + '" data-v="' + kind + '" style="padding-left:8px"><span class="tw"></span><span class="ic">' + ic + '</span><span class="nm">' + label + '</span><span class="ct" data-ct="' + kind + '">' + n + '</span></div>';
-    h += special('all', 'All', '◆', L.assets.length);
+    h += special('all', 'All', '◆', S.showHidden ? L.assets.length : L.assets.length - L.hiddenCount());
     h += special('fav', 'Favorites', '★', countKeys(L.settings.favorites));
     h += special('recent', 'Recently used', '↺', countKeys(L.settings.recent));
     // the two add rows stay up here – what they make is listed below with the other folders
@@ -855,7 +858,7 @@
     const r = L.roots.find(x => x.path === root);
     return (r ? r.name : root) + (rel ? ' / ' + rel.split('/').join(' / ') : '');
   }
-  function countKeys(keys) { let n = 0; for (const k of keys) if (L.get(k)) n++; return n; }
+  function countKeys(keys) { let n = 0; for (const k of keys) { const a = L.get(k); if (a && shown(a)) n++; } return n; }
   function renderTreeCounts() {
     const f = $('[data-ct="fav"]'), r = $('[data-ct="recent"]');
     if (f) f.textContent = countKeys(L.settings.favorites);
@@ -877,7 +880,17 @@
     }
     return out.join(' ');
   }
+  // what the grid shows: hidden clips only while "show hidden" is on (S.nHidden counts them for the status bar)
   function viewAssets() {
+    const all = viewAll();
+    let n = 0;
+    const out = [];
+    for (const a of all) { if (L.isHidden(a)) { n++; if (S.showHidden) out.push(a); } else out.push(a); }
+    S.nHidden = n;
+    return n ? out : all;
+  }
+  const shown = a => S.showHidden || !L.isHidden(a);
+  function viewAll() {
     const v = S.view;
     let base;
     if (S.ai) {
@@ -1018,7 +1031,7 @@
     c.draggable = false;
     c.innerHTML = '<div class="th"><div class="ph">' + esc(phLabel(a)) + '</div><img alt="" draggable="false">' +
       '<span class="b b-type">' + esc(typeLabel(a)) + '</span><span class="b b-dur"></span>' +
-      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-trk"></span><span class="b b-xl"></span><span class="b b-ae">AE</span><span class="b b-rate"></span><span class="b b-dup"></span></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
+      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-trk"></span><span class="b b-xl"></span><span class="b b-ae">AE</span><span class="b b-rate"></span><span class="b b-dup"></span><span class="b b-hid">hidden</span></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
       '<button class="pbtn" tabindex="-1">▶</button><div class="aprog"><i></i></div></div>' +
       '<div class="nm">' + esc(a.name) + '</div>';
     c._img = c.querySelector('img');
@@ -1057,6 +1070,7 @@
     if (xl !== null) c.querySelector('.b-xl').textContent = L.exrLayerName(xl).split('.').pop();
     c.classList.toggle('fav', L.isFav(a));
     const inf = L.info(a), lc = labelColor(inf.label);
+    c.classList.toggle('hid', inf.hidden);
     c.querySelector('.b-rate').textContent = inf.rating ? '★'.repeat(inf.rating) : '';
     c.classList.toggle('lab', !!lc);
     if (lc) c.style.setProperty('--lbl', lc);
@@ -1158,7 +1172,8 @@
     } else if (L.scanning && !L.assets.length) {
       h = 'Scanning …';
     } else if (!S.list.length) {
-      if (S.q) h = 'Nothing found for <b>“' + esc(S.q) + '”</b>.';
+      if (S.nHidden && !S.showHidden && S.view.kind !== 'packs') h = (S.q ? 'Nothing found for <b>“' + esc(S.q) + '”</b> – ' : '') + plural(S.nHidden, 'clip') + ' here ' + (S.nHidden === 1 ? 'is' : 'are') + ' hidden.<br><button class="btn" data-act="showHidden">Show hidden clips</button>';
+      else if (S.q) h = 'Nothing found for <b>“' + esc(S.q) + '”</b>.';
       else if (S.view.kind === 'fav') h = 'No favorites yet.<br>Right-click an asset → <b>Add to favorites</b> (or press F).';
       else if (S.view.kind === 'recent') h = 'Nothing used yet.';
       else if (S.filt.size) h = 'Nothing matches the filter buttons that are on.';
@@ -1183,7 +1198,11 @@
       l = S.view.kind === 'packs' && !S.ai ? plural(packs().length, 'scene pack') : plural(S.list.length, 'asset');
       if (S.sel.size) l += ' · ' + S.sel.size + ' selected';
     }
-    $('#stLeft').textContent = l;
+    // hidden clips in this view: a click shows them (dimmed) or hides them again
+    const nh = L.scanning || (S.view.kind === 'packs' && !S.ai) ? 0 : S.nHidden;
+    $('#stLeft').innerHTML = esc(l) + (nh ? ' · <span class="hidlnk' + (S.showHidden ? ' on' : '') + '" data-act="hidTog"' +
+      TIP(S.showHidden ? 'Hidden clips are shown dimmed – click to hide them again. Right-click one › Show again to bring it back for good.' : 'Clips you hid here (right-click › Hide, or H) – click to show them') + '>' +
+      (S.showHidden ? nh + ' hidden shown' : nh + ' hidden') + '</span>' : '');
     const p = L.progress();
     renderProgress(p);
     const right = $('#stRight');
@@ -1817,7 +1836,7 @@
       { label: 'Open in Explorer', act: () => L.openFolder(dir) },
       { label: 'New subfolder …', act: () => newFolder(dir) },
       { label: 'Add files …', act: () => addFiles(dir) },
-      { label: 'Add to scene pack …', act: () => packMenu(e, folderAssetsOnDisk(root, rel), { base: dir, name: folderLabel(root, rel, diskName(root, rel)) }) },
+      { label: 'Add to scene pack …', act: () => packMenu(e, folderAssetsOnDisk(root, rel).filter(shown), { base: dir, name: folderLabel(root, rel, diskName(root, rel)) }) },
       { label: 'Import scene pack …', hint: 'into this folder', act: () => pickPackFile(dir) },
       { sep: true },
       { label: 'Folder settings …', hint: 'blend / fit', act: () => folderSettings(root, rel) },
@@ -1855,6 +1874,7 @@
         { label: 'New folder …', act: () => newFolder(dir), dis: !dir },
         { label: 'Open folder in Explorer', act: () => L.openFolder(dir), dis: !dir },
         { sep: true },
+        { label: S.showHidden ? 'Don’t show hidden clips' : 'Show hidden clips', hint: S.nHidden ? String(S.nHidden) : '', act: () => setShowHidden(!S.showHidden), dis: !S.nHidden && !S.showHidden },
         { label: 'Rescan', hint: 'F5', act: rescan }
       ]);
       return;
@@ -1906,6 +1926,8 @@
     if (!inFolder) items.push({ sep: true }, { label: 'Show in its folder', hint: 'scenes around it', act: () => revealAsset(a), dis: n !== 1 });
     items.push({ sep: true });
     items.push({ label: allFav ? 'Remove from favorites' : 'Add to favorites', hint: 'F', act: () => toggleFav(list) });
+    const allHid = list.every(x => L.isHidden(x));
+    items.push({ label: allHid ? 'Show again' + (n > 1 ? ' (' + n + ')' : '') : 'Hide' + (n > 1 ? ' ' + n + ' clips' : ''), hint: 'H', act: () => setHidden(list, !allHid) });
     const inf0 = L.info(a);
     items.push({ label: 'Rating', row: [1, 2, 3, 4, 5].map(i => ({ t: '★', on: inf0.rating >= i, tip: plural(i, 'star') + ' (key ' + i + ')', act: () => setRating(list, n === 1 && inf0.rating === i ? 0 : i) })).concat([{ t: '✕', tip: 'No rating (key 0)', act: () => setRating(list, 0) }]) });
     const ldot = l => ({ cls: 'dot', color: l[2], on: inf0.label === l[0], tip: l[1] + ' (AE label ' + l[0] + ')', act: () => setLabel(list, n === 1 && inf0.label === l[0] ? 0 : l[0]) });
@@ -2507,6 +2529,21 @@
     };
   }
 
+  /* ---- Hidden clips: not shown in the grid, the counts, search and AI results – the file stays where it is.
+     "N hidden" in the status bar shows them dimmed for a while, to bring one back (Show again). ---- */
+  function setHidden(list, on) {
+    if (!list.length) return;
+    L.setInfo(list, { hidden: on });
+    if (on && !S.showHidden) list.forEach(a => S.sel.delete(a.key));
+    renderTree();
+    renderGrid(true);
+    toast(on ? plural(list.length, 'clip') + ' hidden' + (S.showHidden ? '' : ' – “hidden” in the status bar shows ' + (list.length === 1 ? 'it' : 'them')) : plural(list.length, 'clip') + ' shown again');
+  }
+  function setShowHidden(on) {
+    S.showHidden = !!on;
+    renderTree();
+    renderGrid(true);
+  }
   function toggleFav(list) {
     L.toggleFav(list);
     list.forEach(a => refreshCard(a.key));
@@ -2531,6 +2568,7 @@
     else if (act === 'newVf') newVfAsk(null);
     else if (act === 'addFiles') addFiles(dir);
     else if (act === 'openFolder' && dir) L.openFolder(dir);
+    else if (act === 'showHidden') setShowHidden(true);
   }
 
   /* ================= Menu ================= */
@@ -4372,6 +4410,7 @@
     if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); S.list.forEach(a => S.sel.add(a.key)); paintSel(); status(); return; }
     if (e.key === 'Enter') { e.preventDefault(); const l = selected(); if (l.length) insert(l, l.length === 1 && l[0].type === 'project' ? 'import' : 'insert', undefined, e.ctrlKey || e.metaKey); return; }
     if (e.key.toLowerCase() === 'f' && !mod) { const l = selected(); if (l.length) toggleFav(l); return; }
+    if (e.key.toLowerCase() === 'h' && !mod && !e.altKey) { const l = selected(); if (l.length) setHidden(l, !l.every(x => L.isHidden(x))); return; }
     if (/^[0-5]$/.test(e.key) && !mod && !e.altKey) { const l = selected(); if (l.length) { setRating(l, +e.key); toast(+e.key ? '★'.repeat(+e.key) + ' · ' + plural(l.length, 'asset') : 'Rating removed'); } return; }
     if (e.key.toLowerCase() === 't' && !mod) { const l = selected(); if (l.length) tagsDialog(l); return; }
     if (e.key === ' ') {
