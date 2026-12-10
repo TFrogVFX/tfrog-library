@@ -742,7 +742,18 @@
     b.height = (window.innerHeight / UZ.z) + 'px';
   }
   function applyZoom(force) {
-    const m = monitorInfo(), z = zoomFor(m);
+    const m = monitorInfo();
+    // minimized (After Effects in the taskbar): no size, and the monitor it reports is not a real one – nothing changes
+    if (!force && (window.innerWidth < 40 || window.innerHeight < 40 || document.hidden || !(m.sw > 0))) return;
+    /* another monitor: only when it stays so for a moment. Restoring After Effects from the taskbar reports another
+       monitor for about a second – the panel jumped to that size (e.g. 200 %) and back. */
+    if (!force && UZ.sig && m.sig !== UZ.sig) {
+      if (UZ.wait !== m.sig) { UZ.wait = m.sig; clearTimeout(UZ.waitT); UZ.waitT = setTimeout(() => { UZ.wait = ''; const n = monitorInfo(); if (n.sig === m.sig) applyZoom(true); else sizeBody(); }, 1200); }
+      sizeBody();
+      return;
+    }
+    UZ.wait = ''; clearTimeout(UZ.waitT);
+    const z = zoomFor(m);
     UZ.m = m;
     if (!force && z === UZ.z && m.sig === UZ.sig) { sizeBody(); return; }
     UZ.z = z; UZ.sig = m.sig;
@@ -765,6 +776,7 @@
     window.addEventListener('resize', () => applyZoom());
     // moved to another monitor: no event for that – look every 1.5 s (cheap)
     setInterval(() => { const m = monitorInfo(); if (!UZ.m || m.sig !== UZ.m.sig || m.dpr !== UZ.m.dpr) applyZoom(); }, 1500);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) applyZoom(); });
   }
 
   /* ================= Rendering ================= */

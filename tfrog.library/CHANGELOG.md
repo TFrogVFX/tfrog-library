@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.1
+- **Fix:** after After Effects came back from the taskbar the panel jumped to another size (e.g. 200 %) for a second. A change of monitor now counts only when it stays for a moment; while After Effects is minimized nothing changes.
+
 ## 1.1.0
 - **Drop-down lists open right under their field:** in After Effects a list (e.g. *Panel size*) could open somewhere else on the screen – at the top of the window. Every list in the panel is now the panel's own: under the field (above it near the bottom), with groups, arrow keys, `Enter`, `Esc` and typing the first letters.
 - **Panel size starts at 100 %** – *Automatic* (as big on a 4K monitor as on a Full HD one) is still in Settings › General › *Panel size*.
