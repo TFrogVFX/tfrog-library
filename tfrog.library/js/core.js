@@ -29,41 +29,6 @@
   const APP_NAME = 'Library for After Effects';
   const EXT_DIR = APP_NAME;                       // the panel in Adobe\CEP\extensions
   const OLD_EXT_DIR = 'tfrog.library';            // before 1.14
-  /* AI tags: words compared with the picture of every clip (SigLIP, the AI search's model). A clip gets the ones it
-     clearly shows – compared with the whole library, so a tag nothing shows is not given out. In a group (time of day,
-     inside / outside, shot size) only the clearest one. Kept apart from your own tags. A new list: tagged again. */
-  const AUTO_TAG_V = 1;
-  const AUTO_TAGS = [
-    ['day', 'time', ['an anime scene in bright daylight', 'a sunny day outside']],
-    ['evening', 'time', ['an anime scene at sunset with an orange sky', 'dusk, golden hour light']],
-    ['night', 'time', ['an anime scene at night, dark', 'a city at night with lights']],
-    ['indoors', 'place', ['an anime scene inside a room', 'indoors, walls and furniture']],
-    ['outdoors', 'place', ['an anime scene outside', 'outdoors under the open sky']],
-    ['close-up', 'shot', ['an extreme close-up of an anime face', 'a close-up of eyes']],
-    ['wide shot', 'shot', ['a wide establishing shot of a landscape', 'a wide shot of a city from far away']],
-    ['rain', null, ['rain falling, raindrops', 'a rainy day with umbrellas']],
-    ['snow', null, ['snow falling', 'a snowy landscape']],
-    ['sky', null, ['a blue sky with white clouds']],
-    ['sea', null, ['the sea with ocean waves', 'a beach by the sea']],
-    ['fire', null, ['fire and flames burning']],
-    ['explosion', null, ['a big explosion with smoke']],
-    ['flowers', null, ['flowers and cherry blossoms', 'falling flower petals']],
-    ['city', null, ['a city street with buildings']],
-    ['school', null, ['a school classroom with desks', 'students in school uniforms']],
-    ['train', null, ['a train at a train station', 'inside a train']],
-    ['car', null, ['a car on a road', 'inside a car']],
-    ['crowd', null, ['a crowd of many people']],
-    ['crying', null, ['a girl crying with tears', 'tears running down a face']],
-    ['smiling', null, ['a happy smiling face']],
-    ['running', null, ['a person running fast']],
-    ['fight', null, ['a fight scene with swords', 'two characters fighting, action']],
-    ['hug', null, ['two people hugging']],
-    ['stars', null, ['a night sky full of stars']],
-    ['forest', null, ['a forest with trees', 'green grass and trees']],
-    ['water', null, ['a river or a lake', 'underwater']],
-    ['music', null, ['playing a musical instrument, piano, violin', 'a concert on a stage']],
-    ['text', null, ['text on screen, a title card', 'end credits with names']]
-  ].map(t => ({ name: t[0], group: t[1], prompts: t[2] }));
   const DEV_REPO = 'TFrogVFX/tfrog-library-dev';   // dev channel: unreleased versions in a PRIVATE repo (needs a token)
   const DEV_BRANCH = 'main';
   const REPO_PANEL_DIR = 'tfrog.library';          // the panel's folder in the repo
@@ -2538,6 +2503,7 @@
       ['rootOpts', 'subView'].forEach(k => { if (!this.settings[k] || typeof this.settings[k] !== 'object') this.settings[k] = {}; });
       if (!Array.isArray(this.settings.aiScope)) this.settings.aiScope = [];
       delete this.settings.theme; // 1.15.2: always AE's look (the dark + lime one is gone)
+      ['autoTags', 'autoTagV', 'autoTagAt'].forEach(k => { delete this.settings[k]; }); // 1.1.1: AI tags are gone
       // settings from 1.3 and older
       if (s.importPattern === undefined && (s.projectFolder !== undefined || s.mirrorFolders !== undefined)) {
         let pf = String(s.projectFolder === undefined ? 'tfrog Library' : s.projectFolder).trim();
@@ -3945,9 +3911,11 @@
           if (Object.keys(this._ms.items).length) { clearTimeout(this._mT); this._mT = setTimeout(() => this.flushMeta(), 400); }
         }
         // 1.15: colors are AE's labels (numbers) – the 7 old colors move to the closest label once
+        // 1.1.1: AI tags are gone – the ones a clip got (x.a) are removed
         let changed = false;
         Object.keys(this._ms.items).forEach(k => {
           const x = this._ms.items[k];
+          if (x && x.a !== undefined) { delete x.a; changed = true; if (!Object.keys(x).length) { delete this._ms.items[k]; return; } }
           if (x && x.c !== undefined && typeof x.c !== 'number') { const n = labelId(x.c); if (n) x.c = n; else delete x.c; changed = true; if (!Object.keys(x).length) delete this._ms.items[k]; }
         });
         if (changed) { clearTimeout(this._mT); this._mT = setTimeout(() => this.flushMeta(), 400); }
@@ -3956,7 +3924,7 @@
     }
     info(a) {
       const x = this._metaStore().items[a.key];
-      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: labelId(x && x.c), io: x && Array.isArray(x.io) && x.io.length === 2 ? x.io : null, hidden: !!(x && x.h), atags: (x && x.a) || [] };
+      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: labelId(x && x.c), io: x && Array.isArray(x.io) && x.io.length === 2 ? x.io : null, hidden: !!(x && x.h) };
     }
     // hidden clips: not shown in the panel (the file stays where it is) – kept with the clip like its tags
     isHidden(a) { const x = a && this._metaStore().items[a.key]; return !!(x && x.h); }
@@ -5684,7 +5652,7 @@
     }
     _aiPartIdle(part) {
       if (!this.ai || !this.ai.running || this.aiParts[part] !== 'ready') return;
-      if (this._aiIndexing || this._aiTagging) { this._aiPartUsed(part); return; }
+      if (this._aiIndexing) { this._aiPartUsed(part); return; }
       const other = part === 'text' ? 'vision' : 'text';
       // the last part: the whole worker goes – with torch loaded it keeps about 1 GB even without the model
       if (this.aiParts[other] === 'ready' || this.aiParts[other] === 'loading') this.ai.request('unload', { parts: [part] }, 60000).catch(() => {});
@@ -5845,10 +5813,6 @@
           }
           await this.ai.request('save', { index: j.dir }, 120000);
         }
-        const added = jobs.reduce((n, j) => n + j.todo.length, 0);
-        if (this.settings.autoTags !== false && (added || this.autoTagsDue())) {
-          try { await this.aiAutoTag(); } catch (e) { this.emit('error', new Error('AI tags: ' + e.message)); }
-        }
       } finally {
         this._aiIndexing = false;
         this.aiLeft = 0;
@@ -5903,40 +5867,6 @@
       const out = raw.map(x => ({ a: x.a, score: x.score, dupOf: x.lead >= 0 && raw[x.lead] && raw[x.lead].a ? raw[x.lead].a.key : null }));
       return out.filter(x => x.a && !(query.like && x.a.key === query.like.key));
     }
-    get autoTagNames() { return AUTO_TAGS.map(t => t.name); }
-    // AI tags for every clip in the AI index (replaces the ones from before); -> how many clips got some
-    async aiAutoTag() {
-      if (this._aiTagging) return this._aiTagging;
-      const run = (async () => {
-        await this.aiStart();
-        const roots = this.roots.filter(r => !r.error);
-        const res = await this.ai.request('autotag', { indexes: roots.map(r => this.aiIndexDir(r.path)), tags: AUTO_TAGS }, 10 * 60000);
-        if (this.aiParts.text === 'ready') this._aiPartUsed('text');
-        const items = this._metaStore().items;
-        let n = 0;
-        roots.forEach((r, i) => {
-          const got = (res.tags && res.tags[i]) || {};
-          for (const a of r.assets) {
-            const t = got[a.ck], x = items[a.key];
-            if (t && t.length) { items[a.key] = Object.assign({}, x || {}, { a: t }); n++; }
-            else if (x && x.a) { const y = Object.assign({}, x); delete y.a; if (Object.keys(y).length) items[a.key] = y; else delete items[a.key]; }
-          }
-        });
-        this.settings.autoTagV = AUTO_TAG_V;
-        this.settings.autoTagAt = Date.now();
-        this.saveSettings();
-        this._tagCache = null;
-        clearTimeout(this._mT);
-        this._mT = setTimeout(() => this.flushMeta(), 400);
-        this._aiTouch();
-        this.emit('info', null);
-        this.emit('autotags', n);
-        return n;
-      })();
-      this._aiTagging = run;
-      try { return await run; } finally { this._aiTagging = null; }
-    }
-    autoTagsDue() { return this.settings.autoTags !== false && (this.settings.autoTagV || 0) < AUTO_TAG_V; }
     // a picture pasted/dropped for "search by picture" (the AI worker reads files)
     saveTempImage(buf, ext) {
       const p = path.join(os.tmpdir(), 'aelib-ai-query-' + Date.now() + '.' + (String(ext || 'png').replace(/[^a-z0-9]/gi, '') || 'png'));

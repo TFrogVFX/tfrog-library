@@ -501,10 +501,6 @@
     }));
     $('#rec').addEventListener('change', e => setSubOn(e.target.checked));
     $('#sortBtn').addEventListener('click', e => { e.stopPropagation(); sortMenu(e.currentTarget); });
-    S.atags = S.atags || new Set();
-    $('#aTagBtn').addEventListener('click', e => { e.stopPropagation(); atagMenu(e.currentTarget); });
-    L.on('autotags', () => renderAtagBtn());
-    renderAtagBtn();
     renderSortBtn();
     $('#btnView').addEventListener('click', () => setViewMode(L.settings.viewMode === 'list' ? 'grid' : 'list'));
     $('#lhead').addEventListener('click', e => {
@@ -1223,11 +1219,11 @@
     if (S.ai) {
       // AI results: the folders were picked in "in: …" – only the type chips filter here
       const byType = a => S.type === 'all' || (S.type === 'other' ? (a.type === 'project' || a.type === 'preset') : a.type === S.type);
-      const fp0 = filterPred(), at0 = atagPred();
+      const fp0 = filterPred();
       const keys = [];
       S.ai.order.forEach(k => { keys.push(k); const d = S.ai.dups && S.ai.dups.get(k); if (d && (S.ai.all || S.ai.open.has(k))) keys.push.apply(keys, d); });
-      if (S.ai.char) return charList(keys).filter(a => byType(a) && (!fp0 || fp0(a)) && (!at0 || at0(a)));
-      return keys.map(k => L.get(k)).filter(a => a && byType(a) && (!fp0 || fp0(a)) && (!at0 || at0(a)));
+      if (S.ai.char) return charList(keys).filter(a => byType(a) && (!fp0 || fp0(a)));
+      return keys.map(k => L.get(k)).filter(a => a && byType(a) && (!fp0 || fp0(a)));
     }
     if (v.kind === 'fav') base = L.settings.favorites.map(k => L.get(k)).filter(Boolean);
     else if (v.kind === 'coll') base = vfKeys(v.id).map(k => L.get(k)).filter(Boolean);
@@ -1259,20 +1255,12 @@
         const inf = L.info(a);
         const h = a._h || (a._h = norm(a.name + ' ' + aRel(a) + ' ' + a.file + ' ' + a.type + ' ' + aliasPath(a) + ' ' + inf.tags.join(' ')));
         if (!toks.every(t => h.indexOf(t) >= 0)) return false;
-        return !tags.length || tags.every(t => inf.tags.some(g => norm(g).indexOf(t) === 0) || inf.atags.some(g => norm(g).indexOf(t) === 0));
+        return !tags.length || tags.every(t => inf.tags.some(g => norm(g).indexOf(t) === 0));
       });
     }
     const fp = filterPred();
     if (fp) base = base.filter(fp);
-    const at = atagPred();
-    if (at) base = base.filter(at);
     return sortList(base);
-  }
-  // AI tags picked in the filter bar (✦ Tags): a clip needs all of them
-  function atagPred() {
-    if (!S.atags || !S.atags.size) return null;
-    const want = Array.from(S.atags);
-    return a => { const t = L.info(a).atags; return want.every(g => t.indexOf(g) >= 0); };
   }
   /* ---- Sort (the bar under the header): folder & name (as on disk), name, length, newest, rating, size, random ---- */
   const SORTS = [['path', 'Folder & name'], ['name', 'Name'], ['dur', 'Length'], ['new', 'Newest'], ['rating', 'Rating'], ['size', 'Size'], ['random', 'Random']];
@@ -1669,7 +1657,7 @@
     const dt = a.mtime ? new Date(a.mtime) : null;
     q('date').textContent = dt ? dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0') + ' ' + String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0') : '';
     q('rate').textContent = inf.rating ? '★'.repeat(inf.rating) : '';
-    q('tags').textContent = (inf.tags.length ? '#' + inf.tags.join(' #') : '') + (inf.atags.length ? (inf.tags.length ? '  ' : '') + '✦ ' + inf.atags.join(', ') : '');
+    q('tags').textContent = inf.tags.length ? '#' + inf.tags.join(' #') : '';
     const lc = labelColor(inf.label);
     c.classList.toggle('lab', !!lc);
     if (lc) c.style.setProperty('--lbl', lc);
@@ -1717,8 +1705,6 @@
     if (m.codec) tech.push(m.codec + (m.alpha ? ' + alpha' : ''));
     if (a.type !== 'sequence') tech.push(fmtSize(a.size));
     if (tech.length) t.push(tech.join(' · '));
-    const at = L.info(a).atags;
-    if (at.length) t.push('✦ AI tags: ' + at.join(', '));
     const tr = a.type === 'video' ? L.tracksOf(a) : null;
     if (tr && tr.length > 1) {
       const ti = L.trackOf(a);
@@ -5980,44 +5966,6 @@
     return true;
   }
 
-  /* ================= AI tags in the filter bar (✦ Tags) ================= */
-  function renderAtagBtn() {
-    const b = $('#aTagBtn');
-    if (!b) return;
-    const any = L.settings.autoTagAt || (S.atags && S.atags.size);
-    b.style.display = any || L.settings.aiEnabled ? '' : 'none';
-    const on = S.atags && S.atags.size;
-    b.classList.toggle('on', !!on);
-    b.querySelector('span').textContent = on ? Array.from(S.atags).join(' · ') : 'Tags';
-  }
-  function atagMenu(at) {
-    // how many clips of what is shown (without the AI tag filter itself) have each tag
-    const keep = S.atags; S.atags = new Set();
-    const base = viewAssets();
-    S.atags = keep;
-    const cnt = new Map();
-    for (const a of base) for (const g of L.info(a).atags) cnt.set(g, (cnt.get(g) || 0) + 1);
-    const names = L.autoTagNames.filter(g => cnt.has(g) || S.atags.has(g));
-    const toggle = g => { if (S.atags.has(g)) S.atags.delete(g); else S.atags.add(g); renderAtagBtn(); renderGrid(); };
-    const items = [{ head: '✦ AI tags · here' }];
-    if (!names.length) items.push({ label: L.settings.autoTagAt ? 'No AI tags in this view' : 'No AI tags yet', dis: true });
-    names.forEach(g => items.push({ label: (S.atags.has(g) ? '✓ ' : '\u2003') + g, hint: String(cnt.get(g) || 0), act: () => toggle(g) }));
-    if (S.atags.size) items.push({ label: 'Clear', act: () => { S.atags = new Set(); renderAtagBtn(); renderGrid(); } });
-    items.push({ sep: true });
-    items.push({ label: L._aiTagging ? 'Tagging …' : 'Tag all clips now', hint: 'AI', dis: !!L._aiTagging, act: () => runAutoTag() });
-    items.push({ label: (L.settings.autoTags !== false ? '✓ ' : '\u2003') + 'Tag new clips by themselves', act: () => { L.settings.autoTags = L.settings.autoTags === false; L.saveSettings(); } });
-    showMenu(at, items);
-  }
-  async function runAutoTag() {
-    if (!L.aiEnv()) { aiSetupDialog(); return; }
-    toast('AI tags: looking at every clip in the AI index …');
-    try {
-      const n = await L.aiAutoTag();
-      renderAtagBtn();
-      toast('AI tags: ' + plural(n, 'clip') + ' tagged' + (L.aiLeft ? ' – ' + L.aiLeft + ' clips are still being indexed' : ''));
-    } catch (e) { toast('AI tags failed: ' + e.message, true); }
-  }
-
   /* ================= Characters: a few clips that show someone → every scene with them (AI) ================= */
   const chars = () => L.settings.chars || (L.settings.chars = []);
   async function charNew(list) {
@@ -6182,7 +6130,6 @@
     add('Go to', 'Recently used', () => setView({ kind: 'recent' }));
     add('Go to', 'Scene packs', () => setView({ kind: 'packs' }));
     chars().forEach(c => add('Character', c.name, () => charOpen(c.id), { hint: '☺ ' + c.refs.length }));
-    add('Action', 'AI tags: tag all clips now', runAutoTag);
     vfs().forEach(c => add('My folder', vfChain(c.id).map(x => x.name).join(' › '), () => setView({ kind: 'coll', id: c.id })));
     eachFolder((r, n) => { const ch = vChain(r.path, n.rel).map(x => folderLabel(x.root, x.rel, diskName(x.root, x.rel))).join(' › '); add('Folder', ch, () => setView({ kind: 'folder', rootPath: r.path, rel: n.rel })); });
     [['upscale', 'Upscale'], ['depth', 'Depth map'], ['scenes', 'Scene cut'], ['slowmo', 'Slow motion'], ['sound', 'Sound in space']].forEach(t => add('Tool', t[1], () => { window.TFTools.open(t[0]); markTools(t[0]); }));
@@ -6461,7 +6408,7 @@
   function undoWhat(a, b) {
     const out = [];
     if (a.i !== b.i) {
-      const x = JSON.parse(a.i), y = JSON.parse(b.i), f = { r: 0, c: 0, t: 0, h: 0, io: 0, a: 0 };
+      const x = JSON.parse(a.i), y = JSON.parse(b.i), f = { r: 0, c: 0, t: 0, h: 0, io: 0 };
       let n = 0;
       new Set(Object.keys(x).concat(Object.keys(y))).forEach(k => {
         const p = x[k] || {}, q = y[k] || {};
@@ -6469,7 +6416,7 @@
         for (const g in f) if (JSON.stringify(p[g]) !== JSON.stringify(q[g])) { f[g]++; ch = true; }
         if (ch) n++;
       });
-      const names = { r: 'rating', c: 'label', t: 'tags', h: 'hide / show', io: 'In / Out', a: 'AI tags' };
+      const names = { r: 'rating', c: 'label', t: 'tags', h: 'hide / show', io: 'In / Out' };
       const what = Object.keys(f).filter(g => f[g]).map(g => names[g]);
       if (what.length) out.push(what.join(', ') + ' · ' + plural(n, 'clip'));
     }
