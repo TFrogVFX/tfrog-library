@@ -1030,7 +1030,13 @@ body.listv .cols { opacity: .45; }
 .keys h3:first-child { margin-top: 0; }
 .keys .kr { display: grid; grid-template-columns: 150px 1fr; gap: 8px; padding: 2px 0; align-items: center; }
 
-/* characters in the left bar */
+/* AI tags button in the filter bar, characters in the left bar */
+#chips .atg, body.t-ae #chips .atg { display: flex; align-items: center; gap: 4px; margin-left: 6px; border: 1px dashed var(--line2); background: transparent; color: var(--mut); border-radius: var(--r2); padding: 1px 7px; font-weight: 400; max-width: 300px; }
+#chips .atg b { color: var(--acc); font-weight: 400; }
+#chips .atg span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#chips .atg i { font-style: normal; font-size: 8px; }
+#chips .atg:hover { color: var(--tx); border-color: var(--mut); }
+#chips .atg.on { color: var(--tx); border-style: solid; border-color: var(--acc); background: var(--acc2); }
 .tn[data-v="chars"] .ic { color: var(--acc); }
 
 .webpbox .row { margin: 4px 0 0; align-items: center; gap: 8px; }

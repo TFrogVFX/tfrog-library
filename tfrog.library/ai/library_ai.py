@@ -19,6 +19,8 @@ and talks to it with one JSON line per request on stdin / one JSON line per repl
   {"id":8,"cmd":"search","indexes":["...",...],"text":"girl crying in the rain","limit":500}
                                                                -> {"hits":[[indexNo,"<ck>",score],...]}
   {"id":9,"cmd":"search","indexes":[...],"likes":[{"index","ck"},...]}   (a character: several clips that show it)
+  {"id":10,"cmd":"autotag","indexes":[...],"tags":[{"name","group","prompts":[...]}]}
+                                                               -> {"tags":[{"<ck>":["night","rain"]},...]} per index
 Every reply carries the request id and "ok". Events have no id:
   {"ev":"part","part":"text","state":"loading|ready|off|error","secs":3.1}
 One index per library folder: index.json + vectors.f16 (float16). The vectors are read through a memory map:
@@ -886,6 +888,58 @@ def _logit():
     return STATE["scale"], STATE["bias"]
 
 
+def autotag(folders, tags, z_min=2.0):
+    """Tags from words, for every clip of the indexes. A tag's text is compared with every clip (its best frame);
+    how much a clip stands out from the whole library decides (z-score), and with SigLIP's own probability as a
+    floor, a tag nothing in the library shows is not given out. Tags of one group (day / evening / night …): only
+    the clearest one, if it is clear enough."""
+    prompts, owner = [], []
+    for i, t in enumerate(tags):
+        for p in t.get("prompts") or [t["name"]]:
+            prompts.append(p)
+            owner.append(i)
+    pv = text_vectors(prompts)  # prompts x dim
+    owner = np.array(owner)
+    tv = np.stack([pv[owner == i].mean(axis=0) for i in range(len(tags))])
+    tv = tv / np.maximum(np.linalg.norm(tv, axis=1, keepdims=True), 1e-6)
+    blocks = []
+    for folder in folders:
+        mat, cks, starts = get_index(folder).matrix()
+        if mat is None:
+            blocks.append(([], None))
+            continue
+        blocks.append((cks, _best(mat, starts, tv)))  # clips x tags
+    allv = [b for _, b in blocks if b is not None]
+    out = [{} for _ in folders]
+    if not allv:
+        return out
+    every = np.concatenate(allv)
+    mu, sd = every.mean(axis=0), np.maximum(every.std(axis=0), 1e-6)
+    scale, bias = _logit()
+    groups = {}
+    for i, t in enumerate(tags):
+        if t.get("group"):
+            groups.setdefault(t["group"], []).append(i)
+    solo = [i for i, t in enumerate(tags) if not t.get("group")]
+    for no, (cks, sims) in enumerate(blocks):
+        if sims is None:
+            continue
+        z = (sims - mu) / sd
+        prob = 1.0 / (1.0 + np.exp(-(sims * scale + bias))) if scale is not None else None
+        for r, ck in enumerate(cks):
+            got = []
+            for i in solo:
+                if z[r, i] >= z_min and (prob is None or prob[r, i] >= 0.02):
+                    got.append(tags[i]["name"])
+            for ids in groups.values():
+                zz = sorted(((z[r, i], i) for i in ids), reverse=True)
+                if zz[0][0] >= 0.5 and (len(zz) < 2 or zz[0][0] - zz[1][0] >= 0.35):
+                    got.append(tags[zz[0][1]]["name"])
+            if got:
+                out[no][ck] = got
+    return out
+
+
 # ---------------------------------------------------------------- loop
 
 def handle(req):
@@ -917,6 +971,8 @@ def handle(req):
     if cmd == "search":
         return {"hits": search(req.get("indexes") or [], str(req.get("text") or ""), req.get("limit") or 500, req.get("only"),
                                req.get("like"), req.get("images"), req.get("dedupe") or 0, req.get("likes"))}
+    if cmd == "autotag":
+        return {"tags": autotag(req.get("indexes") or [], req.get("tags") or [], float(req.get("z") or 2.0))}
     raise RuntimeError("unknown command: %s" % cmd)
 
 
