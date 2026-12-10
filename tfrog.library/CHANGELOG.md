@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2
+- **Scene cut goes on where it stopped:** if a cut stops – *Stop*, an error, After Effects closed or crashed – the next *Start* of the same video with the same settings goes on from there. The cuts it found are kept (no new search) and so is every finished clip; only the clip that was being written is made again. The row says so (*⏸ Stopped at 47 % – Start goes on from there*); *Start over* throws the unfinished cut away. Other settings for the clips (method, sensitivity, exact / fast …) start again. The unfinished cut waits in a hidden folder next to the clips and is gone when the cut is done.
+- **AI tags are gone:** the *✦ Tags* button in the filter bar and the tagging while the AI index is built. AI tags clips got before are removed; your own tags stay.
+
 ## 1.1.1
 - **Fix:** after After Effects came back from the taskbar the panel jumped to another size (e.g. 200 %) for a second. A change of monitor now counts only when it stays for a moment; while After Effects is minimized nothing changes.
 

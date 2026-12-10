@@ -214,6 +214,12 @@
     if (uq) { if (uq.dataset.unq) unqueue(+uq.dataset.unq); return; }
     const rm = t.closest('[data-rm]');
     if (rm) { removeItem(+rm.closest('.tl-it').dataset.id); return; }
+    const fr = t.closest('[data-fresh]');
+    if (fr) {
+      const it = findItem(+fr.closest('.tl-it').dataset.id);
+      if (it && window.confirm('Start “' + it.src.name + '” over? What was cut so far is deleted.')) { L.sceneDiscard(it.src.path, scDir(it.src, itemO(it))); T.rv = (T.rv || 0) + 1; drawItems(); }
+      return;
+    }
     const op = t.closest('[data-open]');
     if (op) { const it = findItem(+op.closest('.tl-it').dataset.id); if (it && it.out) L.reveal(it.out); return; }
     const row = t.closest('.tl-it');
@@ -460,6 +466,9 @@
       else if (it.state === 'done') st = '<small class="ok">✓ ' + esc(it.doneMsg || 'Done') + '</small>' + (it.out ? '<button class="lnk" data-open>Show</button>' : '');
       else if (it.state === 'err') st = '<small class="err" title="' + esc(it.msg) + '">✕ ' + esc(it.msg) + '</small>';
       else if (it.state === 'stop') st = '<small>Stopped</small>';
+      // an unfinished cut: Start goes on there
+      const rs = T.tab === 'scenes' && it.state !== 'run' ? scResume(it) : null;
+      if (rs && it.state !== 'queue') st = (it.state === 'err' ? st + '<br>' : '') + '<small class="tl-rs">⏸ Stopped at ' + Math.floor(rs.pct) + ' % – Start goes on from there</small><button class="lnk" data-fresh>Start over</button>';
       else if (it.state === 'queue') { const j = jobOf(it), n = j ? T.queue.indexOf(j) + 1 : 0; st = '<small>In the queue' + (n ? ' · ' + n + '.' : '') + ' → ' + esc(whereInfo(it)) + '</small><button class="lnk" data-unq="' + (j ? j.id : '') + '">Take out</button>'; }
       else if (T.busy && !it.job && it.state !== 'done') st = '<small>New – “Add to the queue” below</small>';
       return '<div class="tl-it' + (T.sel[T.tab] === it.id ? ' on' : '') + ' s-' + it.state + '" data-id="' + it.id + '"><span class="tl-th">' + th + '</span>' +
@@ -808,6 +817,18 @@
   }
   /* ---- scene cut ---- */
   // the scenes to keep from the cut frames (1-frame scenes out, short ones joined)
+  /* A cut that stopped goes on where it stopped (Core: sceneResume): the same video with the same settings for the
+     pieces – where the clips go and what happens in AE don't count. */
+  const scKey = c => { const k = {}; Object.keys(c).sort().forEach(x => { if (['where', 'dir', 'flat', 'ae', 'out'].indexOf(x) < 0) k[x] = c[x]; }); return JSON.stringify(k); };
+  // an unfinished cut of a video in the list (for its row) – looked up again after every run
+  function scResume(it) {
+    if (T.tab !== 'scenes' && !T.items.scenes.includes(it)) return null;
+    const o = itemO(it), c = o.sc;
+    if (c.out !== 'clips' || it.state === 'run' || it.state === 'done' || it.state === 'queue') return null;
+    const k = scDir(it.src, o) + '|' + scKey(c) + '|' + (T.rv || 0);
+    if (it._rk !== k) { it._rk = k; try { it._rs = L.sceneResume ? L.sceneResume(it.src.path, scDir(it.src, o), scKey(c)) : null; } catch (e) { it._rs = null; } }
+    return it._rs;
+  }
   function scenePlan(d, c) {
     return Core.planScenes(d.cutFrames, d.total, d.fps, +c.min, c.one !== 'keep');
   }
@@ -827,9 +848,11 @@
     const P = it.prog;
     if (!P) return;
     const step = ev.phase === 'check' ? 'cut' : ev.phase;
-    if (step && step !== P.step && P.steps.indexOf(step) >= 0) { P.step = step; P.ts = Date.now(); P.sp = 0; P.done = 0; P.total = 0; }
+    if (step && step !== P.step && P.steps.indexOf(step) >= 0) { P.step = step; P.ts = Date.now(); P.sp = 0; P.done = 0; P.total = 0; P.sp0 = null; P.d0 = null; }
     if (ev.pct != null) P.sp = Math.max(0, Math.min(100, ev.pct));
     ['done', 'total', 'found', 'clip', 'clips'].forEach(k => { if (ev[k] != null) P[k] = ev[k]; });
+    if (P.sp0 == null && ev.pct != null) P.sp0 = P.sp;
+    if (P.d0 == null && ev.done != null) P.d0 = P.done;
     P.msg = ev.phase === 'check' ? 'Checking the clips' : ev.msg && !/^(Finding cuts|Cutting|Done)$/.test(ev.msg) ? ev.msg : '';
     let acc = 0;
     for (const k of P.steps) { if (k === P.step) { acc += P.w[k] * P.sp / 100; break; } acc += P.w[k]; }
@@ -841,13 +864,14 @@
     const fps = (it.src.fps > 0 ? it.src.fps : 0) || P.fps || 24;
     const meta = [];
     if (P.total) meta.push('Frame ' + fmtN(P.done) + ' of ' + fmtN(P.total) + ' (' + fmtClock(P.done / fps) + ' of ' + fmtClock(P.total / fps) + ')');
-    if (P.done && el > 1.5) meta.push((P.done / el / fps).toFixed(1) + '× real time');
+    if (P.done > (P.d0 || 0) && el > 1.5) meta.push(((P.done - (P.d0 || 0)) / el / fps).toFixed(1) + '× real time');
     let what = SC_STEP[P.step] || '';
     if (P.step === 'detect' && P.found) what += ' · ' + P.found + ' so far';
     if (P.step === 'cut' && P.clips) what += ' · clip ' + fmtN(P.clip) + ' of ' + fmtN(P.clips);
     if (P.msg) what += ' · ' + P.msg;
     let left = '';
-    if (P.sp >= 1.5 && P.sp < 100 && el >= 2) left = 'about ' + fmtClock(el * (100 - P.sp) / P.sp) + ' left' + (P.step === 'detect' && P.steps.indexOf('cut') >= 0 ? ' for this step' : '');
+    const sp = P.sp - (P.sp0 || 0);
+    if (sp >= 1.5 && P.sp < 100 && el >= 2) left = 'about ' + fmtClock(el * (100 - P.sp) / sp) + ' left' + (P.step === 'detect' && P.steps.indexOf('cut') >= 0 ? ' for this step' : '');
     return { what, meta, left, el: (now - P.t0) / 1000, n: P.steps.indexOf(P.step) + 1 };
   }
   function progRow(it) {
@@ -910,28 +934,35 @@
         const o = oOf(it), c = o.sc, clips = c.out === 'clips', exact = c.cut !== 'fast';
         const aeStep = clips ? (c.ae !== 'none' && A.CEP.available) : true;
         run.item = it;
+        // stopped before with these settings: the cuts it found are kept – no new search, the cut goes on
+        const key = scKey(c), rs = clips && L.sceneResume ? L.sceneResume(it.src.path, scDir(it.src, o), key) : null;
         it.state = 'run';
-        progStart(it, ['detect'].concat(clips ? ['cut'] : [], aeStep ? ['ae'] : []));
+        progStart(it, (rs ? [] : ['detect']).concat(clips ? ['cut'] : [], aeStep ? ['ae'] : []));
         redraw(tab);
         try {
-          const det = L.sceneDetect(it.src.path, { method: c.method, threshold: +c.th, fps: it.src.fps }, ev => progEv(it, ev));
-          run.cancel = det.cancel;
-          const d = await det.promise;
-          if (!d.fps && it.src.fps) d.fps = it.src.fps;
-          it.prog.fps = d.fps;
-          const plan = scenePlan(d, c);
+          let d, plan;
+          if (rs) { d = { fps: rs.fps, total: rs.total }; plan = rs.plan; it.prog.fps = d.fps; }
+          else {
+            const det = L.sceneDetect(it.src.path, { method: c.method, threshold: +c.th, fps: it.src.fps }, ev => progEv(it, ev));
+            run.cancel = det.cancel;
+            d = await det.promise;
+            if (!d.fps && it.src.fps) d.fps = it.src.fps;
+            it.prog.fps = d.fps;
+            plan = scenePlan(d, c);
+          }
           if (run.stop) throw Object.assign(new Error('Stopped'), { stopped: true });
           const extra = [];
           if (plan.dropped) extra.push(A.plural(plan.dropped, 'single-frame scene') + ' deleted');
           if (clips) {
             const name = Core.path.basename(it.src.path).replace(/\.[^.]+$/, '');
             const dir = scDir(it.src, o);
-            progEv(it, { phase: 'cut', pct: 0, clips: plan.ranges.length, clip: 0 });
-            const job = L.cutScenes(it.src.path, plan, { dir, name, exact, fps: d.fps, drop1: c.one !== 'keep' }, ev => progEv(it, ev));
+            progEv(it, { phase: 'cut', pct: rs ? rs.pct : 0, done: rs ? rs.frame : 0, total: rs ? rs.total : 0, clips: plan.ranges.length, clip: 0 });
+            const job = L.cutScenes(it.src.path, plan, { dir, name, exact, fps: d.fps, drop1: c.one !== 'keep', key }, ev => progEv(it, ev));
             run.cancel = job.cancel;
             const res = await job.promise;
             if (!exact && res.removed) extra.push(res.removed + ' single-frame piece' + (res.removed > 1 ? 's' : '') + ' deleted');
             it.out = res.files[0] || dir;
+            if (res.resumed) extra.push('went on at ' + Math.floor(res.resumed / Math.max(1, plan.total) * 100) + ' %');
             it.doneMsg = A.plural(res.files.length, 'clip') + (extra.length ? ' · ' + extra.join(' · ') : '');
             if (aeStep && res.files.length) {
               progEv(it, { phase: 'ae', pct: 10 });
@@ -978,6 +1009,7 @@
         redraw(tab);
       }
     } finally { clearInterval(tick); }
+    T.rv = (T.rv || 0) + 1;   // the rows look again for unfinished cuts
     endRun(run);
     redraw(tab);
     A.toast('Scene cut: ' + A.plural(run.ok, 'video') + ' done' + (run.fail ? ' · ' + run.fail + ' failed' : '') + (run.stop ? ' · stopped' : ''), !!run.fail && !run.ok);

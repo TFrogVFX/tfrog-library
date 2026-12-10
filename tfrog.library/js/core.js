@@ -29,41 +29,6 @@
   const APP_NAME = 'Library for After Effects';
   const EXT_DIR = APP_NAME;                       // the panel in Adobe\CEP\extensions
   const OLD_EXT_DIR = 'tfrog.library';            // before 1.14
-  /* AI tags: words compared with the picture of every clip (SigLIP, the AI search's model). A clip gets the ones it
-     clearly shows – compared with the whole library, so a tag nothing shows is not given out. In a group (time of day,
-     inside / outside, shot size) only the clearest one. Kept apart from your own tags. A new list: tagged again. */
-  const AUTO_TAG_V = 1;
-  const AUTO_TAGS = [
-    ['day', 'time', ['an anime scene in bright daylight', 'a sunny day outside']],
-    ['evening', 'time', ['an anime scene at sunset with an orange sky', 'dusk, golden hour light']],
-    ['night', 'time', ['an anime scene at night, dark', 'a city at night with lights']],
-    ['indoors', 'place', ['an anime scene inside a room', 'indoors, walls and furniture']],
-    ['outdoors', 'place', ['an anime scene outside', 'outdoors under the open sky']],
-    ['close-up', 'shot', ['an extreme close-up of an anime face', 'a close-up of eyes']],
-    ['wide shot', 'shot', ['a wide establishing shot of a landscape', 'a wide shot of a city from far away']],
-    ['rain', null, ['rain falling, raindrops', 'a rainy day with umbrellas']],
-    ['snow', null, ['snow falling', 'a snowy landscape']],
-    ['sky', null, ['a blue sky with white clouds']],
-    ['sea', null, ['the sea with ocean waves', 'a beach by the sea']],
-    ['fire', null, ['fire and flames burning']],
-    ['explosion', null, ['a big explosion with smoke']],
-    ['flowers', null, ['flowers and cherry blossoms', 'falling flower petals']],
-    ['city', null, ['a city street with buildings']],
-    ['school', null, ['a school classroom with desks', 'students in school uniforms']],
-    ['train', null, ['a train at a train station', 'inside a train']],
-    ['car', null, ['a car on a road', 'inside a car']],
-    ['crowd', null, ['a crowd of many people']],
-    ['crying', null, ['a girl crying with tears', 'tears running down a face']],
-    ['smiling', null, ['a happy smiling face']],
-    ['running', null, ['a person running fast']],
-    ['fight', null, ['a fight scene with swords', 'two characters fighting, action']],
-    ['hug', null, ['two people hugging']],
-    ['stars', null, ['a night sky full of stars']],
-    ['forest', null, ['a forest with trees', 'green grass and trees']],
-    ['water', null, ['a river or a lake', 'underwater']],
-    ['music', null, ['playing a musical instrument, piano, violin', 'a concert on a stage']],
-    ['text', null, ['text on screen, a title card', 'end credits with names']]
-  ].map(t => ({ name: t[0], group: t[1], prompts: t[2] }));
   const DEV_REPO = 'TFrogVFX/tfrog-library-dev';   // dev channel: unreleased versions in a PRIVATE repo (needs a token)
   const DEV_BRANCH = 'main';
   const REPO_PANEL_DIR = 'tfrog.library';          // the panel's folder in the repo
@@ -268,6 +233,14 @@
     if (/^\/[A-Za-z]:/.test(s)) s = s.slice(1);
     else if (s[0] !== '/') s = '//' + s; // UNC
     return path.normalize(s);
+  }
+  // the frames where a scene cut's pieces start: exact – every scene's start and end (dropped frames are pieces of their own)
+  function cutBounds(plan, exact) {
+    const ranges = ((plan && plan.ranges) || []).filter(r => r[1] > r[0]);
+    const total = (plan && plan.total) || (ranges.length ? ranges[ranges.length - 1][1] : 0);
+    const B = Array.from(new Set(exact ? [].concat.apply([], ranges.map(r => [r[0], r[1]])) : ranges.map(r => r[0])))
+      .filter(f => f > 0 && f < total).sort((x, y) => x - y);
+    return { ranges, total, B, starts: [0].concat(B) };
   }
   const safeName = n => String(n).replace(/[\\/:*?"<>|]/g, '_').replace(/^\s+|\s+$/g, '').replace(/[. ]+$/, '');
 
@@ -2538,6 +2511,7 @@
       ['rootOpts', 'subView'].forEach(k => { if (!this.settings[k] || typeof this.settings[k] !== 'object') this.settings[k] = {}; });
       if (!Array.isArray(this.settings.aiScope)) this.settings.aiScope = [];
       delete this.settings.theme; // 1.15.2: always AE's look (the dark + lime one is gone)
+      ['autoTags', 'autoTagV', 'autoTagAt'].forEach(k => { delete this.settings[k]; }); // 1.1.2: AI tags are gone
       // settings from 1.3 and older
       if (s.importPattern === undefined && (s.projectFolder !== undefined || s.mirrorFolders !== undefined)) {
         let pf = String(s.projectFolder === undefined ? 'tfrog Library' : s.projectFolder).trim();
@@ -3945,9 +3919,11 @@
           if (Object.keys(this._ms.items).length) { clearTimeout(this._mT); this._mT = setTimeout(() => this.flushMeta(), 400); }
         }
         // 1.15: colors are AE's labels (numbers) – the 7 old colors move to the closest label once
+        // 1.1.2: AI tags are gone – the ones a clip got (x.a) are removed
         let changed = false;
         Object.keys(this._ms.items).forEach(k => {
           const x = this._ms.items[k];
+          if (x && x.a !== undefined) { delete x.a; changed = true; if (!Object.keys(x).length) { delete this._ms.items[k]; return; } }
           if (x && x.c !== undefined && typeof x.c !== 'number') { const n = labelId(x.c); if (n) x.c = n; else delete x.c; changed = true; if (!Object.keys(x).length) delete this._ms.items[k]; }
         });
         if (changed) { clearTimeout(this._mT); this._mT = setTimeout(() => this.flushMeta(), 400); }
@@ -3956,7 +3932,7 @@
     }
     info(a) {
       const x = this._metaStore().items[a.key];
-      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: labelId(x && x.c), io: x && Array.isArray(x.io) && x.io.length === 2 ? x.io : null, hidden: !!(x && x.h), atags: (x && x.a) || [] };
+      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: labelId(x && x.c), io: x && Array.isArray(x.io) && x.io.length === 2 ? x.io : null, hidden: !!(x && x.h) };
     }
     // hidden clips: not shown in the panel (the file stays where it is) – kept with the clip like its tags
     isHidden(a) { const x = a && this._metaStore().items[a.key]; return !!(x && x.h); }
@@ -5085,6 +5061,49 @@
         return isNaN(n) ? paths.filter(p => !exists(p)).length : n;
       } finally { try { fs.unlinkSync(list); } catch (e) { /* ignore */ } }
     }
+    /* A scene cut that stopped (Stop, an error, After Effects closed) continues where it stopped. It works in a
+       folder next to the clips (.library-cut-<name>-<id>, hidden) that keeps the cuts it found and every finished
+       piece; the next run with the same video and settings cuts on from the first piece that isn't finished –
+       pieces ffmpeg is still writing are not in its list yet. Other settings, or another file: it starts again. */
+    sceneWorkDir(file, dir) {
+      return path.join(dir, '.library-cut-' + safeName(stem(path.basename(file))).slice(0, 40) + '-' + crypto.createHash('sha1').update(normKey(file)).digest('hex').slice(0, 8));
+    }
+    _cutState(w, file, key) {
+      let st = null, f = null;
+      try { st = JSON.parse(fs.readFileSync(path.join(w, 'state.json'), 'utf8')); f = fs.statSync(file); } catch (e) { return null; }
+      if (!st || st.v !== 1 || st.key !== key || st.size !== f.size || Math.round(st.mtime) !== Math.round(f.mtimeMs) || !st.plan || !Array.isArray(st.runs)) return null;
+      return st;
+    }
+    _cutSave(w, st) { fs.writeFileSync(path.join(w, 'state.json'), JSON.stringify(st)); }
+    // how far the runs before got: the pieces 1 … n are there -> { n, frame } (frame: where the next run starts)
+    _cutDone(w, st, starts, total) {
+      const have = new Set();
+      st.runs.forEach(r => {
+        let t = '';
+        try { t = fs.readFileSync(path.join(w, r.list), 'utf8'); } catch (e) { return; }
+        t.split(/\r?\n/).forEach(l => { const m = /(?:^|[\\/])p_(\d+)\.[^,]*,/.exec(l); if (m) have.add(+m[1]); });
+      });
+      let n = 0;
+      const size = k => { try { return fs.statSync(path.join(w, 'p_' + String(k).padStart(5, '0') + st.ext)).size; } catch (e) { return 0; } };
+      while (n < starts.length && have.has(n + 1) && size(n + 1) > 0) n++;
+      /* the last one can be cut short: an ffmpeg that is asked to stop (not killed) closes the piece it writes and
+         lists it – it is made again unless it has all its frames */
+      for (let k = 0; k < 2 && n > 0; k++) {
+        const want = (n < starts.length ? starts[n] : total) - starts[n - 1], got = videoFrameCount(path.join(w, 'p_' + String(n).padStart(5, '0') + st.ext));
+        if (got === want) break;
+        n--;
+      }
+      return { n, frame: n < starts.length ? starts[n] : total };
+    }
+    // an unfinished cut of this video with these settings -> { plan, fps, frame, total, pct } or null
+    sceneResume(file, dir, key) {
+      const w = this.sceneWorkDir(file, dir), st = this._cutState(w, file, key);
+      if (!st) return null;
+      const b = cutBounds(st.plan, st.exact), d = st.exact ? this._cutDone(w, st, b.starts, b.total) : { n: 0, frame: 0 };
+      return { plan: st.plan, fps: st.fps, frame: d.frame, total: b.total, pct: b.total ? Math.min(99, d.frame / b.total * 100) : 0 };
+    }
+    // start over: the unfinished cut goes
+    sceneDiscard(file, dir) { try { rmrf(this.sceneWorkDir(file, dir)); } catch (e) { /* not there */ } }
     // clips already there from an earlier cut of this video (name_0001.mp4 …)
     sceneClipsIn(dir, name, exact, file) {
       const ext = exact === false ? (path.extname(file || '') || '.mp4') : '.mp4';
@@ -5102,18 +5121,31 @@
       let job = null, stopped = false;
       const promise = (async () => {
         if (!this.ff) throw new Error('ffmpeg is needed');
-        const ranges = (plan.ranges || []).filter(r => r[1] > r[0]);
-        const total = plan.total || (ranges.length ? ranges[ranges.length - 1][1] : 0);
         const exact = opts.exact !== false;
         const fps = opts.fps || 24;
-        const B = Array.from(new Set(exact ? [].concat.apply([], ranges.map(r => [r[0], r[1]])) : ranges.map(r => r[0])))
-          .filter(f => f > 0 && f < total).sort((x, y) => x - y);
+        const { ranges, total, B, starts } = cutBounds(plan, exact);
         await fsp.mkdir(opts.dir, { recursive: true });
         const ext = exact ? '.mp4' : (path.extname(file) || '.mp4');
         const base = safeName(opts.name || stem(path.basename(file)));
-        const tmp = await fsp.mkdtemp(path.join(opts.dir, '.library-cut-'));
+        /* with opts.key: the work folder stays when the cut stops, and a run with the same key goes on from there
+           (stream copy can't start on a cut – it only keeps the cuts it found) */
+        let tmp, st = null, from = 0, ok = false;
+        if (opts.key) {
+          tmp = this.sceneWorkDir(file, opts.dir);
+          st = this._cutState(tmp, file, opts.key);
+          if (st && (!exact || !st.exact || JSON.stringify(st.plan.ranges) !== JSON.stringify(plan.ranges))) st = null;
+          if (st) from = this._cutDone(tmp, st, starts, total).frame;
+          else {
+            rmrf(tmp);
+            await fsp.mkdir(tmp, { recursive: true });
+            setHidden(tmp, true);
+            const f = fs.statSync(file);
+            st = { v: 1, key: opts.key, size: f.size, mtime: f.mtimeMs, fps, exact, ext, plan, runs: [] };
+            this._cutSave(tmp, st);
+          }
+        } else tmp = await fsp.mkdtemp(path.join(opts.dir, '.library-cut-'));
+        if (from && onEv) onEv({ phase: 'cut', pct: total ? Math.min(99, from / total * 100) : 0, msg: 'Continuing where it stopped', done: from, total, resumed: from });
         try {
-          const starts = [0].concat(B);
           /* A video longer than an hour is cut in parts of at most about an hour (a 2-hour film: 2 × 1 hour), each
              starting exactly on a cut – decoded from the keyframe before, so it stays frame-exact – and numbering its
              pieces on from the part before. A part with very many cuts is split further: Windows allows a command
@@ -5140,19 +5172,19 @@
           };
           const cmdLen = a => a.reduce((t, x) => t + String(x).length + 3, 0);
           const HOUR = Math.round(3600 * fps);
-          let bounds = [0];
+          let bounds = [from];
           // stream copy can't start a part exactly on a cut – it stays one run
-          if (exact && total > HOUR && B.length) {
-            const n = Math.ceil(total / HOUR);
+          if (exact && total - from > HOUR && B.length) {
+            const n = Math.ceil((total - from) / HOUR);
             for (let k = 1; k < n; k++) {
-              const t = Math.round(total * k / n), prev = bounds[bounds.length - 1];
+              const t = from + Math.round((total - from) * k / n), prev = bounds[bounds.length - 1];
               let best = null;   // the cut nearest to it, so every scene stays whole
               for (const f of B) if (f > prev && (best === null || Math.abs(f - t) < Math.abs(best - t))) best = f;
               if (best !== null) bounds.push(best);
             }
           }
           bounds = Array.from(new Set(bounds)).sort((x, y) => x - y);
-          let parts = bounds.map((b, i) => ({ s: b, e: i + 1 < bounds.length ? bounds[i + 1] : total }));
+          let parts = from >= total ? [] : bounds.map((b, i) => ({ s: b, e: i + 1 < bounds.length ? bounds[i + 1] : total }));
           if (exact) {
             // a part whose list of cuts would make the command too long: in pieces of a few hundred cuts
             const fine = [];
@@ -5166,7 +5198,8 @@
             parts = fine;
           }
           // the pieces of each part are numbered on from the part before
-          parts.forEach((pt, i) => { pt.no = starts.indexOf(pt.s) + 1; pt.list = path.join(tmp, parts.length > 1 ? 'list_' + i + '.csv' : 'list.csv'); });
+          const run0 = st ? st.runs.length : 0;
+          parts.forEach((pt, i) => { pt.no = starts.indexOf(pt.s) + 1; pt.list = path.join(tmp, st ? 'list_' + (run0 + i) + '.csv' : parts.length > 1 ? 'list_' + i + '.csv' : 'list.csv'); });
           let last = 0;
           const go = (vs, part, kfMode) => {
             job = runLines(this.ff.path, runArgs(vs, part, kfMode).args, {}, (l, st) => {
@@ -5185,6 +5218,8 @@
           let vs = exact ? ['-fps_mode', 'passthrough'] : [], kfMode = '';
           for (const part of parts) {
             if (stopped) throw Object.assign(new Error('Stopped'), { stopped: true });
+            // noted before it starts: what it finished counts for the next run, even if this one is cut off
+            if (st) { st.runs.push({ s: part.s, no: part.no, list: path.basename(part.list) }); this._cutSave(tmp, st); }
             let r = await go(vs, part, kfMode);
             if (r.code !== 0 && exact && /fps_mode/.test(r.tail)) { vs = ['-vsync', 'passthrough']; r = await go(vs, part, kfMode); } // ffmpeg before 5.1
             // an ffmpeg that doesn't take the expression: the list of times
@@ -5194,7 +5229,10 @@
           if (onEv) onEv({ phase: 'check', pct: 100, msg: 'Checking the clips', done: total, total });
           // the pieces, in order, with their length (times of a later run count from where it started)
           let segs = [];
-          try {
+          if (st && exact) {
+            // a cut that can go on over several runs: piece n is the scene (or dropped frames) from starts[n-1]
+            starts.forEach((s0, i) => { const name = 'p_' + String(i + 1).padStart(5, '0') + ext; if (exists(path.join(tmp, name))) segs.push({ name, s: s0, e: i + 1 < starts.length ? starts[i + 1] : total, len: (i + 1 < starts.length ? starts[i + 1] : total) - s0 }); });
+          } else try {
             for (const part of parts) {
               segs = segs.concat(fs.readFileSync(part.list, 'utf8').split(/\r?\n/).filter(Boolean).map(l => {
                 const c = l.split(','), e = parseFloat(c.pop()), s = parseFloat(c.pop());
@@ -5224,9 +5262,11 @@
             fs.renameSync(k.p, dst);
             clips.push({ path: dst, s: k.s, e: k.e });
           });
-          return { files: clips.map(c => c.path), clips, removed: gone.length };
+          ok = true;
+          return { files: clips.map(c => c.path), clips, removed: gone.length, resumed: from };
         } finally {
-          try { rmrf(tmp); } catch (e) { /* ignore */ }
+          // stopped or failed with a key: everything stays for the next run
+          if (ok || !opts.key) { try { rmrf(tmp); } catch (e) { /* ignore */ } }
         }
       })();
       return { promise, cancel: () => { stopped = true; if (job) job.cancel(); } };
@@ -5684,7 +5724,7 @@
     }
     _aiPartIdle(part) {
       if (!this.ai || !this.ai.running || this.aiParts[part] !== 'ready') return;
-      if (this._aiIndexing || this._aiTagging) { this._aiPartUsed(part); return; }
+      if (this._aiIndexing) { this._aiPartUsed(part); return; }
       const other = part === 'text' ? 'vision' : 'text';
       // the last part: the whole worker goes – with torch loaded it keeps about 1 GB even without the model
       if (this.aiParts[other] === 'ready' || this.aiParts[other] === 'loading') this.ai.request('unload', { parts: [part] }, 60000).catch(() => {});
@@ -5845,10 +5885,6 @@
           }
           await this.ai.request('save', { index: j.dir }, 120000);
         }
-        const added = jobs.reduce((n, j) => n + j.todo.length, 0);
-        if (this.settings.autoTags !== false && (added || this.autoTagsDue())) {
-          try { await this.aiAutoTag(); } catch (e) { this.emit('error', new Error('AI tags: ' + e.message)); }
-        }
       } finally {
         this._aiIndexing = false;
         this.aiLeft = 0;
@@ -5903,40 +5939,6 @@
       const out = raw.map(x => ({ a: x.a, score: x.score, dupOf: x.lead >= 0 && raw[x.lead] && raw[x.lead].a ? raw[x.lead].a.key : null }));
       return out.filter(x => x.a && !(query.like && x.a.key === query.like.key));
     }
-    get autoTagNames() { return AUTO_TAGS.map(t => t.name); }
-    // AI tags for every clip in the AI index (replaces the ones from before); -> how many clips got some
-    async aiAutoTag() {
-      if (this._aiTagging) return this._aiTagging;
-      const run = (async () => {
-        await this.aiStart();
-        const roots = this.roots.filter(r => !r.error);
-        const res = await this.ai.request('autotag', { indexes: roots.map(r => this.aiIndexDir(r.path)), tags: AUTO_TAGS }, 10 * 60000);
-        if (this.aiParts.text === 'ready') this._aiPartUsed('text');
-        const items = this._metaStore().items;
-        let n = 0;
-        roots.forEach((r, i) => {
-          const got = (res.tags && res.tags[i]) || {};
-          for (const a of r.assets) {
-            const t = got[a.ck], x = items[a.key];
-            if (t && t.length) { items[a.key] = Object.assign({}, x || {}, { a: t }); n++; }
-            else if (x && x.a) { const y = Object.assign({}, x); delete y.a; if (Object.keys(y).length) items[a.key] = y; else delete items[a.key]; }
-          }
-        });
-        this.settings.autoTagV = AUTO_TAG_V;
-        this.settings.autoTagAt = Date.now();
-        this.saveSettings();
-        this._tagCache = null;
-        clearTimeout(this._mT);
-        this._mT = setTimeout(() => this.flushMeta(), 400);
-        this._aiTouch();
-        this.emit('info', null);
-        this.emit('autotags', n);
-        return n;
-      })();
-      this._aiTagging = run;
-      try { return await run; } finally { this._aiTagging = null; }
-    }
-    autoTagsDue() { return this.settings.autoTags !== false && (this.settings.autoTagV || 0) < AUTO_TAG_V; }
     // a picture pasted/dropped for "search by picture" (the AI worker reads files)
     saveTempImage(buf, ext) {
       const p = path.join(os.tmpdir(), 'aelib-ai-query-' + Date.now() + '.' + (String(ext || 'png').replace(/[^a-z0-9]/gi, '') || 'png'));

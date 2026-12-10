@@ -1,27 +1,27 @@
 {
-  "version": "1.20.1",
-  "shown": "1.1.1",
-  "notes": "Fix: the panel no longer jumps to another size when After Effects comes back from the taskbar",
+  "version": "1.20.2",
+  "shown": "1.1.2",
+  "notes": "Scene cut goes on where it stopped; AI tags removed",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "e77d2b01e93d84fee75d7854e7376d20c4cb7291bac9f3c6a4c16e1101b94320",
-      "size": 15814
+      "sha256": "232c988ac08001d399daff4a09431f06142ec5c0fcaf86840a60c1d81d23d7bb",
+      "size": 16603
     },
     {
       "path": "index.html",
-      "sha256": "94b1bd7de8fe859b5589151d20dfe621e27b0ed542725451a976cbd1c4bf36b8",
-      "size": 7439
+      "sha256": "c8d991dc58065f076304927f41d265e12e184adb1a7d0303cae399bdd300f5ee",
+      "size": 7279
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "5965eaed225f62f9e9a5be048ae4f826a7d88096265c8824330a7352e36490f9",
+      "sha256": "1d49a8d0b849d59ca5ebad5fc89b95cfe4d97f6305668dfeeccbf2a8fbf13021",
       "size": 1851
     },
     {
       "path": "ai/library_ai.py",
-      "sha256": "9388526b424b9e4bc5cd154425f1f16474078228c1b5fcc2a2aa5c856bd10e11",
-      "size": 38882
+      "sha256": "6dc5842e41ef4ba823af0b8b23135aeecf1ab7a33223da387256b392bb4d6820",
+      "size": 36282
     },
     {
       "path": "ai/library_interp.py",
@@ -40,8 +40,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "b22185afe6d5e9bb012f7a8402f7e052e2f09b4322e1d3cfcf86bb784922f6c1",
-      "size": 86272
+      "sha256": "3d3b65bdd7eafcfcafbd8bdcc6a31474cff0b9492275d5df2087171f397bafd5",
+      "size": 85609
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -60,8 +60,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "332596af109bbc468867ebcc3ec0d57a668c95ce0a660c9dee60a4afc3e6b694",
-      "size": 432918
+      "sha256": "b3e07c439f34187b117d62fdc7eb69b05cbd9742c722d5f00e44b4c82ba985b1",
+      "size": 429751
     },
     {
       "path": "js/boot.js",
@@ -75,8 +75,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "1fa74989dcb18387d2b733efe469f84db3a3624d0141a3c6d110bee88271d57f",
-      "size": 360355
+      "sha256": "3a4688307b6e9bc80bc12c682cbe27086f3154599397cd2f3f8f751ce5ebaea5",
+      "size": 361431
     },
     {
       "path": "js/exr.js",
@@ -95,12 +95,12 @@
     },
     {
       "path": "js/tools.js",
-      "sha256": "11e403f86309b78b391216514c1b0b801b847d42bc21a4d602c8ead64966c0bb",
-      "size": 187425
+      "sha256": "4871173feb375ca3333b02875984ee4968ac02d10991a343048da601d2d4b9f2",
+      "size": 189946
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "6cb886661cabc358bfa883dec0d644906e35bf30b3edcbfd9b1d6d85d0ba1b59",
+      "sha256": "5a4f1de69f99a13f1765386999ff70492c0659a78eb5e25dffa8835265cacba6",
       "size": 64456
     }
   ]

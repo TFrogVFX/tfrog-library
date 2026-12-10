@@ -225,7 +225,7 @@ function makeZip(file, entries, lie) {
     assert.strictEqual(fs.readFileSync(c.abs(e.thumb), 'utf8'), 'T' + a0.file);
     assert.ok(!fs.existsSync(path.join(c.dir, 'thumbs', a0.ck + '.jpg')), 'the old thumbnail is still there');
     assert.strictEqual(L._needs(b0).thumb, false, 'it would be made again');
-    assert.deepStrictEqual(L.info(b0), { tags: ['fight', 'night'], rating: 4, label: 0, io: null, hidden: false, atags: [] });
+    assert.deepStrictEqual(L.info(b0), { tags: ['fight', 'night'], rating: 4, label: 0, io: null, hidden: false });
     assert.deepStrictEqual(L.info(b1).io, [1.5, 3.25]);
     assert.strictEqual(L.info(b1).label, 5);
     assert.ok(L.isHidden(b1) && !L.isHidden(b0), 'a hidden clip shows up again after its folder was renamed');
@@ -261,7 +261,7 @@ function makeZip(file, entries, lie) {
     assert.deepStrictEqual(M.settings.roots, [lib]);
     await M.scanAll();
     const m0 = M.get(b0.key);
-    assert.deepStrictEqual(M.info(m0), { tags: ['fight', 'night'], rating: 4, label: 0, io: null, hidden: false, atags: [] });
+    assert.deepStrictEqual(M.info(m0), { tags: ['fight', 'night'], rating: 4, label: 0, io: null, hidden: false });
     assert.ok(M.isHidden(M.get(b1.key)), 'hidden is not read back');
     assert.ok(M.isFav(m0));
     assert.deepStrictEqual(M.settings.collections[0].keys, [b0.key, b1.key]);
@@ -334,7 +334,7 @@ function makeZip(file, entries, lie) {
     assert.deepStrictEqual(L.settings.roots, [dst, lib]);
     const b = L.assets.find(x => x.file === 'clip2.mp4'), solo2 = L.assets.find(x => x.file === 'solo.wav');
     assert.strictEqual(b.root, dst);
-    assert.deepStrictEqual(L.info(b), { tags: ['keep me'], rating: 2, label: 0, io: null, hidden: false, atags: [] });
+    assert.deepStrictEqual(L.info(b), { tags: ['keep me'], rating: 2, label: 0, io: null, hidden: false });
     assert.deepStrictEqual(L.info(L.get(keep.key)).tags, ['other folder']);
     assert.ok(L.isFav(b) && L.isFav(solo2));
     assert.strictEqual(L.settings.favorites.length, 2);
@@ -383,7 +383,7 @@ function makeZip(file, entries, lie) {
     fs.writeFileSync(file, JSON.stringify(j));
     const r = B.importInfo(file);
     assert.deepStrictEqual(r, { clips: 3, found: 3, folders: 1, skipped: ['Unknown folder'] });
-    assert.deepStrictEqual(B.info(g(B, 'a.mp4')), { tags: ['mine', 'one', 'two'], rating: 5, label: 3, io: null, hidden: false, atags: [] });
+    assert.deepStrictEqual(B.info(g(B, 'a.mp4')), { tags: ['mine', 'one', 'two'], rating: 5, label: 3, io: null, hidden: false });
     assert.deepStrictEqual(B.info(g(B, 'b.mp4')).io, [2, 4]);
     assert.ok(B.isHidden(g(B, 'b.mp4')) && B.hiddenCount() === 1, 'hidden did not come along');
     B.setInfo([g(B, 'b.mp4')], { hidden: false, io: null });
