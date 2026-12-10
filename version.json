@@ -1,6 +1,7 @@
 {
-  "version": "1.18.2",
-  "notes": "Updates download only the files that changed",
+  "version": "1.19.0",
+  "shown": "1.0.0",
+  "notes": "New numbering: the Library starts again at 1.0.0 – the same panel as 1.18.2",
   "files": [
     {
       "path": "index.html",
@@ -9,7 +10,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "fc8cf1bb574087486be6dee80bca4b67f2c0b0aee365e529f36928353284a7d3",
+      "sha256": "3334dfc90c699acd674a80af4d1bf0ffc181d40d6bc301ae574e1b28be1a9d2c",
       "size": 1851
     },
     {
@@ -54,13 +55,13 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "be24abd4d28f088b19f2d46c6997f99b0fc687dd309ccafd340a1181d73600d8",
-      "size": 300409
+      "sha256": "1b2e909f4ea5c84d83f2d0072eecfe16338ad216f5652b7e22512200fa49b457",
+      "size": 300641
     },
     {
       "path": "js/boot.js",
-      "sha256": "de0ee94092081eca5e900aaae2e7dafea3a5eb066f83291e75bf45d9795bedd0",
-      "size": 10423
+      "sha256": "406b61b08fc905c9f2074d5679d01691e6123dfba9ae90fbb735e0374bcc7359",
+      "size": 10492
     },
     {
       "path": "js/cep.js",
@@ -69,8 +70,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "a3fa2db0c7857fb1a9c3535a0ad46716f50c76c547fb8e1813f50a1e09a3fe05",
-      "size": 322258
+      "sha256": "1b2a9db594bb3af856d7d0468b7a79973b3b4294c91c8821d207dabd306bdfeb",
+      "size": 322976
     },
     {
       "path": "js/exr.js",
@@ -94,7 +95,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "9bb14b5005e0789f775d06a821d7012e7d12e46875ee8e9f8f979c622960f8d3",
+      "sha256": "4f58f6f944fb1a2c3c7ef150a7c27f2804503b7afe5b79a7f8b8d42b03d90a34",
       "size": 64206
     }
   ]

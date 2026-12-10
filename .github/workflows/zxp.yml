@@ -56,7 +56,10 @@ jobs:
         run: |
           $j = Get-Content version.json -Raw | ConvertFrom-Json
           "version=$($j.version)" >> $env:GITHUB_OUTPUT
-          $notes = if ($j.notes) { $j.notes } else { 'Library ' + $j.version }
+          # the number people see (since 1.0.0: 1.0.0 = 1.19.0 inside, the tag keeps the inside number)
+          $shown = if ($j.shown) { $j.shown } else { $j.version }
+          "shown=$shown" >> $env:GITHUB_OUTPUT
+          $notes = if ($j.notes) { $j.notes } else { 'Library ' + $shown }
           "notes<<EOF`n$notes`nEOF" >> $env:GITHUB_OUTPUT
 
       - name: Get ZXPSignCmd (Adobe, pinned)
@@ -98,7 +101,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.v.outputs.version }}
-          name: Library ${{ steps.v.outputs.version }}
+          name: Library ${{ steps.v.outputs.shown }}
           body: |
             ${{ steps.v.outputs.notes }}
 

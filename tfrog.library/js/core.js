@@ -1933,6 +1933,15 @@
     return m ? m[1] : null;
   }
   function readText(p) { try { return fs.readFileSync(p, 'utf8'); } catch (e) { return ''; } }
+  /* The shown version starts again at 1.0.0 (that is what 1.18.2 was). Inside – manifest, version.json, release tags –
+     the number counts on from 1.18.2: After Effects loads the higher of two installed copies (e.g. an old one from the
+     ZXP Installer), and panels only update to a higher number. So 1.19.x is shown as 1.0.x, 1.20.x as 1.1.x …;
+     up to 1.18.x a number is shown as it is (the old numbering). */
+  const VER_SHIFT = 19;
+  function shownVer(v) {
+    const t = String(v == null ? '' : v).replace(/^v/, ''), m = /^1\.(\d+)\.(\d+)$/.exec(t);
+    return m && +m[1] >= VER_SHIFT ? '1.' + (+m[1] - VER_SHIFT) + '.' + m[2] : t;
+  }
   // manifest without its version numbers: if that changed, AE has to restart
   const manifestCore = s => String(s).replace(/ExtensionBundleVersion="[^"]*"/, '').replace(/(<Extension\s+Id="[^"]*"\s+Version=)"[^"]*"/, '$1""');
   function userExtRoot() {
@@ -5571,7 +5580,7 @@
       this.settings.lastUpdateCheck = Date.now();
       this.saveSettings();
       const newer = o && o.exact ? this._changedFiles(info.files).length > 0 : cmpVer(info.version, this.version) > 0;
-      const r = { version: String(info.version), notes: String(info.notes || ''), newer, base, info };
+      const r = { version: String(info.version), shown: String(info.shown || shownVer(info.version)), notes: String(info.notes || ''), newer, base, info };
       this.update = r.newer ? r : null;
       this.emit('update', this.update);
       return r;
@@ -5774,7 +5783,7 @@
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
     AE_LABELS, labelId, nearestLabel, exrLayersOfFile, exrInfo, exrForFF, matchExrLayer, splitNames,
     PACK_EXT, PACK_NOTE, zipList, zipRead, ZipOut, crc32,
-    Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, path,
+    Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, shownVer, path,
     keyCodec, pathMapper, matchMoved, seqInput, zipExtract
   };
 });

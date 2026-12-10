@@ -117,7 +117,8 @@
         fs.copyFileSync(path.join.apply(path, [stage].concat(f.rel.split('/'))), out);
       });
       rmrf(stage);
-      return { version: String(info.version), files: files.length };
+      // the number people see (1.0.0 = 1.19.0 inside)
+      return { version: String(info.shown || info.version), files: files.length };
     }, function (e) { rmrf(stage); throw e; });
   }
 

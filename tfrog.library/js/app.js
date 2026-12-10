@@ -59,7 +59,7 @@
       }
       BB.fs.writeFileSync(f, '');
       BB.file = f;
-      blog('=== Library ' + L.version + ' · ' + new Date().toString() + ' · ' + L.assets.length + ' assets in ' + L.settings.roots.length + ' library folders · hover ' + (L.settings.hoverMode || 'scrub') + ' · AI ' + (L.settings.aiEnabled === false ? 'off' : 'on'));
+      blog('=== Library ' + verLabel(L.version) + ' (' + L.version + ') · ' + new Date().toString() + ' · ' + L.assets.length + ' assets in ' + L.settings.roots.length + ' library folders · hover ' + (L.settings.hoverMode || 'scrub') + ' · AI ' + (L.settings.aiEnabled === false ? 'off' : 'on'));
       if (last && !/panel closed/.test(last)) blog('!! the session before did not end normally (no "panel closed") – its last line: ' + last);
       BB.buf.forEach(l => { try { BB.fs.appendFileSync(f, l + '\n'); } catch (e) { /* ignore */ } });
       BB.buf = [];
@@ -1285,15 +1285,15 @@
       right.classList.add('upd');
       right.title = 'The update is installed. It is active after restarting After Effects.';
     } else if (L.update) {
-      right.textContent = '⬆ Update ' + L.update.version + (r ? '  ·  ' + r : '');
+      right.textContent = '⬆ Update ' + verLabel(L.update.version) + (r ? '  ·  ' + r : '');
       right.classList.add('upd');
       right.title = 'Click to install ' + verLabel(L.update.version);
     } else if (!L.ff) {
-      right.textContent = '⚠ No ffmpeg – click to install  ·  v' + L.version + dev;
+      right.textContent = '⚠ No ffmpeg – click to install  ·  ' + verLabel(L.version) + dev;
       right.classList.add('warn');
       right.title = 'ffmpeg makes the thumbnails and hover previews – click to download it';
     } else {
-      right.textContent = (r ? r + '  ·  ' : '') + 'v' + L.version + dev;
+      right.textContent = (r ? r + '  ·  ' : '') + verLabel(L.version) + dev;
       right.title = (dev ? 'Dev channel: updates come from the dev branch (Settings › About)\n' : '') + 'ffmpeg ' + L.ff.version + ' · ' + L.ff.path;
     }
   }
@@ -3287,7 +3287,7 @@
             'One clip: the panel copies the clip once with the picked track as its first track (picture and sound copied, not re-encoded – takes a few seconds and the clip\'s size on disk). In After Effects it is one normal layer. MOV and MP4; other files get the WAV. The clip + a WAV: the track as a WAV right under the clip, the clip\'s own sound muted – saves disk space with long episodes. Both are kept in one folder – ⚙ › Thumbnails › Audio track copies (open it, move it, or delete them to free space).'))],
       ['updates', 'Updates',
         sgroup('Updates',
-          '<p class="hint">Installed: <b>v' + esc(L.version) + '</b> · updates come from GitHub (see About)</p>' +
+          '<p class="hint">Installed: <b>' + esc(verLabel(L.version)) + '</b> · updates come from GitHub (see About)</p>' +
           srow('New versions', '<select id="sUpdMode">' + opt([['auto', 'Install automatically'], ['notify', 'Only show a notice'], ['off', 'Don\'t check']], updMode) + '</select>', 'Install automatically: when the panel opens it checks GitHub (at most once an hour), installs a new version and reloads itself – no new installation, settings and library stay.') +
           '<div class="row"><button class="btn sm" id="sUpd">Check now</button></div><div id="sUpdState"></div>' +
           '<p class="hint">' + (kind === 'dev' ? 'This copy runs from a git checkout – update it with git pull.'
@@ -3301,7 +3301,7 @@
           '<div class="row"><button class="btn sm" id="sReload"' + TIP('Reloads the panel (like closing and opening it).') + '>Reload panel</button><button class="btn sm" id="sCfg"' + TIP('Opens the folder with the settings, the tags and the downloaded ffmpeg.') + '>Settings folder</button><button class="btn sm" id="sLog"' + TIP('The panel keeps a small log of what it did last (library-log.txt) and of the session before (library-log-previous.txt). If the panel went white or stopped, send library-log-previous.txt to the developer.') + '>Show log</button></div>')],
       ['about', 'About',
         sgroup(esc(Core.APP_NAME),
-          '<p>Version <b id="sVer">' + esc(L.version) + '</b>' + (L.devChannel ? ' <span class="hint mono">· dev ' + esc(String(s.devCommit || '').slice(0, 7) || '…') + '</span>' : '') + '</p>' +
+          '<p>Version <b id="sVer">' + esc(Core.shownVer(L.version)) + '</b>' + (L.devChannel ? ' <span class="hint mono">· dev ' + esc(String(s.devCommit || '').slice(0, 7) || '…') + '</span>' : '') + '</p>' +
           '<p>Made by <b>tfrog</b> – <a href="#" data-url="https://tfrog.de">tfrog.de</a></p>' +
           '<p>Source code and updates: <a href="#" data-url="https://github.com/' + esc(L.updateRepo) + '">github.com/' + esc(L.updateRepo) + '</a></p>' +
           '<p class="hint">Free to use. Built with ffmpeg; the AI tools use AMVerge\'s open AI tools, SigLIP 2, TransNetV2 and Depth Anything V2. Fonts: Space Grotesk and JetBrains Mono (SIL Open Font License).</p>') +
@@ -3499,7 +3499,7 @@
           const r = await L.checkUpdate({ manual: true });
           if (r.newer) { closeModal(true); openUpdate(r); }
           else if (r.dev) st.innerHTML = '<span class="hint ok">✓ Newest dev version is installed (' + esc(r.version) + ')</span>';
-          else st.innerHTML = r.pending ? '<span class="hint ok">✓ Up to date (the next version is not released yet)</span>' : '<span class="hint ok">✓ Up to date (newest release on GitHub: v' + esc(r.version) + ')</span>';
+          else st.innerHTML = r.pending ? '<span class="hint ok">✓ Up to date (the next version is not released yet)</span>' : '<span class="hint ok">✓ Up to date (newest release on GitHub: ' + esc(verLabel(r.version)) + ')</span>';
         } catch (e) { st.innerHTML = '<span class="hint bad">Couldn\'t check: ' + esc(e.message) + '</span>'; }
         status();
       });
@@ -4415,7 +4415,7 @@
     L.checkUpdate().then(r => {
       if (!r.newer) return;
       if (mode === 'auto' && L.installKind() !== 'dev') installQuietly(r);
-      else toast('Update ' + r.version + ' available – click the update badge at the bottom right.');
+      else toast('Update ' + verLabel(r.version) + ' available – click the update badge at the bottom right.');
     }).catch(() => { /* offline: try again next time */ });
   }
   // the dev channel needs a GitHub token that may read the private dev repo – without it GitHub gives nothing
@@ -4432,7 +4432,8 @@
     status();
     devUpdate(true);
   }
-  function verLabel(v) { return /^\d/.test(String(v)) ? 'v' + v : String(v); }
+  // a version as people see it: v1.0.0 (inside it is 1.19.0 – see Core.shownVer), dev versions as they are
+  function verLabel(v) { return /^v?\d/.test(String(v)) ? 'v' + Core.shownVer(v) : String(v); }
   // switched to the dev channel (on) or back to releases (off): load that version right away
   async function devUpdate(on) {
     toast(on ? 'Dev channel on – loading the newest dev version …' : 'Dev channel off – loading the newest release …');
@@ -4477,7 +4478,7 @@
     const kind = L.installKind();
     const dev = kind === 'dev';
     const body =
-      '<p>Installed: <b>v' + esc(L.version) + '</b> → new: <b>' + esc(verLabel(upd.version)) + '</b></p>' +
+      '<p>Installed: <b>' + esc(verLabel(L.version)) + '</b> → new: <b>' + esc(verLabel(upd.version)) + '</b></p>' +
       (upd.notes ? '<p class="hint">' + esc(upd.notes) + '</p>' : '') +
       (dev ? '<p class="hint bad">This panel runs from a git checkout / linked folder. Update it with <span class="mono">git pull</span>.</p>' : '') +
       (kind === 'readonly' ? '<p class="hint">This copy was installed with the ZXP Installer into a write-protected folder. The update goes into your user folder instead – After Effects uses the newer one, and from then on updates install themselves. Restart After Effects afterwards.</p>' : '') +

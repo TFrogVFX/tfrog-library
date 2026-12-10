@@ -3,6 +3,12 @@
 
     python tools/release.py 1.2.0 "What changed"
 
+Version numbers: the number people see started again at 1.0.0 (that was 1.18.2). Inside – manifest, version.json,
+the release tag – it counts on from there: shown 1.x.y is 1.(x+19).y inside (1.0.0 -> 1.19.0, 1.1.0 -> 1.20.0),
+because After Effects loads the higher of two installed copies and panels only update to a higher number. Give this
+script the shown number; version.json gets both ("version" inside, "shown"). The panel's CHANGELOG.md
+(tfrog.library/CHANGELOG.md, shown in Settings › What's new) needs a "## <shown number>" section.
+
 Checks the panel first (every script is read by Node, host.jsx is checked for things ExtendScript doesn't know,
 the tests in tools/tests run), then sets the version in tfrog.library/CSXS/manifest.xml and writes version.json
 (version, notes, every panel file with its sha256). Then commit and push to main:
@@ -111,6 +117,24 @@ def check_panel(tests=True):
     print("Checks passed.")
 
 
+VER_SHIFT = 19  # like shownVer() in js/core.js
+
+
+def internal_version(shown):
+    """The shown number -> the number inside (manifest, version.json, tag)."""
+    a, b, c = (int(x) for x in shown.split("."))
+    return f"1.{b + VER_SHIFT}.{c}" if a == 1 else shown
+
+
+def shown_version(ver):
+    a, b, c = (int(x) for x in ver.split("."))
+    return f"1.{b - VER_SHIFT}.{c}" if a == 1 and b >= VER_SHIFT else ver
+
+
+def vtuple(v):
+    return tuple(int(x) for x in v.split("."))
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
@@ -120,10 +144,20 @@ def main():
     if len(args) < 1:
         print(__doc__)
         sys.exit(1)
-    ver = args[0].lstrip("vV")
+    shown = args[0].lstrip("vV")
     notes = args[1] if len(args) > 1 else ""
-    if not re.fullmatch(r"\d+\.\d+\.\d+", ver):
+    if not re.fullmatch(r"\d+\.\d+\.\d+", shown):
         sys.exit("Version must look like 1.2.3")
+    ver = internal_version(shown)
+    with open(MANIFEST, encoding="utf-8") as f:
+        now = re.search(r'ExtensionBundleVersion="([^"]*)"', f.read())
+    if now and re.fullmatch(r"\d+\.\d+\.\d+", now.group(1)) and vtuple(ver) < vtuple(now.group(1)):
+        sys.exit(f"{shown} is {ver} inside - lower than the panel's {now.group(1)} (shown {shown_version(now.group(1))}). Give the shown number, e.g. 1.0.1.")
+    log = os.path.join(EXT, "CHANGELOG.md")
+    if os.path.isfile(log):
+        with open(log, encoding="utf-8") as f:
+            if not re.search(r"^##\s+v?" + re.escape(shown) + r"\b", f.read(), re.M):
+                sys.exit(f'tfrog.library/CHANGELOG.md has no "## {shown}" section - Settings › What\'s new shows it')
 
     check_panel(tests="--no-tests" not in flags)
 
@@ -158,13 +192,13 @@ def main():
             rel = os.path.relpath(p, EXT).replace(os.sep, "/")
             files.append({"path": rel, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)})
 
-    out = {"version": ver, "notes": notes, "files": files}
+    out = {"version": ver, "shown": shown, "notes": notes, "files": files}
     with open(os.path.join(ROOT, "version.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(out, f, indent=2, ensure_ascii=False)
         f.write("\n")
 
-    print(f"Library {old.group(1) if old else '?'} -> {ver}  ({len(files)} files)")
-    print(f'Next: git add -A && git commit -m "v{ver}" && git push')
+    print(f"Library {shown_version(old.group(1)) if old else '?'} -> {shown}  (inside {ver}, {len(files)} files)")
+    print(f'Next: git add -A && git commit -m "v{shown}" && git push')
 
 
 if __name__ == "__main__":

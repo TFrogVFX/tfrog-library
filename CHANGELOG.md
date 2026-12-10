@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0
+- **New numbering:** the Library starts again at **1.0.0** – the same panel as 1.18.2, nothing else changed. Updates keep coming by themselves. (Inside – e.g. in the ZXP Installer or the release tag v1.19.0 – it is called 1.19.0, so that After Effects and the update always take the newest copy.)
+
+# Before 1.0.0
+
 ## 1.18.2
 - **Updates download less:** files the panel already has, byte for byte, are not downloaded again.
 - For development only: the developer's own panel can load unreleased test versions from a private repository (needs his GitHub token). Nothing changes for anyone else.

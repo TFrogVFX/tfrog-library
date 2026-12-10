@@ -35,7 +35,9 @@ $base = if ($tag) { $raw + $tag + '/' } else { $raw + 'main/' }
 
 $info = Invoke-RestMethod -Uri ($base + 'version.json') -Headers $ua
 if (-not $info.version -or -not $info.files) { throw 'version.json on GitHub is invalid.' }
-Write-Host "  Version $($info.version)  ->  $dst"
+# the number people see (since 1.0.0 it differs from the one inside, e.g. 1.0.0 = 1.19.0)
+$shown = if ($info.shown) { [string]$info.shown } else { [string]$info.version }
+Write-Host "  Version $shown  ->  $dst"
 
 if (Test-Path $dst) {
     $item = Get-Item $dst -Force
@@ -53,7 +55,7 @@ try {
         $i++
         $rel = [string]$f.path
         if ($rel -match '\.\.' -or $rel -match '^[\\/]' -or $rel -match ':') { throw "Bad path in version.json: $rel" }
-        Write-Progress -Activity "Library $($info.version)" -Status $rel -PercentComplete ([int]($i * 100 / $files.Count))
+        Write-Progress -Activity "Library $shown" -Status $rel -PercentComplete ([int]($i * 100 / $files.Count))
         $out = Join-Path $tmp ($rel -replace '/', '\')
         New-Item -ItemType Directory -Force -Path (Split-Path $out -Parent) | Out-Null
         $enc = ($rel -split '/' | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
@@ -63,7 +65,7 @@ try {
             if ($h -ne [string]$f.sha256) { throw "Checksum mismatch: $rel - try again in a minute." }
         }
     }
-    Write-Progress -Activity "Library $($info.version)" -Completed
+    Write-Progress -Activity "Library $shown" -Completed
 
     if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
     New-Item -ItemType Directory -Force -Path (Split-Path $dst -Parent) | Out-Null
@@ -102,7 +104,7 @@ foreach ($v in 9..16) {
 }
 
 Write-Host ''
-Write-Host "  Done - Library $($info.version) is installed." -ForegroundColor Green
+Write-Host "  Done - Library $shown is installed." -ForegroundColor Green
 Write-Host '  (Re)start After Effects > Window > Extensions > Library'
 Write-Host '  Updates install themselves from GitHub when the panel opens (Settings > Updates).'
 Write-Host ''
