@@ -35,6 +35,11 @@ Options
 
 stderr: PROGRESS|<percent>|<message>, FRAMES|<done>|<total>, PREVIEW_FRAME|0|<jpg>|<n>
 stdout: the result as the last line - {"ok": true, ...}
+
+  python library_interp.py --serve
+One job after another, the model stays loaded in between (a queue of clips, test runs): a job per line on stdin
+{"id": 1, "args": ["<input>", "<output>", "--ffmpeg", ...]}, its result on stdout {"id": 1, "ok": true, ...}
+(progress on stderr as above). {"cmd": "quit"} or the end of stdin ends it.
 """
 import bisect
 import json
@@ -50,6 +55,8 @@ import numpy as np
 
 PKG = "vsgmfss_fortuna"
 STATE = {"t": 0.0}
+SERVE = {"on": False, "tn": None}   # --serve: the TransNetV2 model is kept too
+ENGINES = {}                         # --serve: the interpolation model of the last job
 
 
 def out(pct, msg):
@@ -250,18 +257,23 @@ def transnet_cuts(frames, device):
         out(8, "Finding scene cuts (TransNetV2)")
         old = sys.stdout
         sys.stdout = sys.stderr  # it prints - stdout is for the result
+        m = None
         try:
-            m = TransNetV2(device="cuda" if device == "cuda" else "cpu")
-            m.eval()
+            dev = "cuda" if device == "cuda" else "cpu"
+            if SERVE["on"] and SERVE["tn"] and SERVE["tn"][0] == dev:
+                m = SERVE["tn"][1]
+            else:
+                m = TransNetV2(device=dev)
+                m.eval()
+                if SERVE["on"]:
+                    SERVE["tn"] = (dev, m)
             with torch.no_grad():
                 pred, _ = m.predict_frames(torch.from_numpy(frames).to(m.device), quiet=True)
             p = pred.float().cpu().numpy()
         finally:
             sys.stdout = old
-            try:
-                del m
-            except Exception:  # noqa: BLE001
-                pass
+            if not SERVE["on"]:
+                m = None
             torch.use_deterministic_algorithms(False)
             torch.backends.cudnn.deterministic = False
             torch.backends.cudnn.benchmark = True
@@ -490,8 +502,69 @@ def gmfss_at(net, img0, img1, timestep, reuse):
 
 
 # ------------------------------------------------------------------ main
+def engine(kind, models, device, fp16, scale):
+    """the interpolation model - with --serve the one of the last job again when it is the same"""
+    key = (kind, os.path.normpath(models or ""), device, bool(fp16), float(scale))
+    eng = ENGINES.get(key)
+    if eng is None:
+        if ENGINES:
+            ENGINES.clear()  # one model on the graphics card at a time
+            free_gpu()
+        eng = Engine(kind, models, device, fp16, scale)
+        if SERVE["on"]:
+            ENGINES[key] = eng
+    else:
+        log("%s still loaded - no loading" % kind)
+    eng._reuse = None
+    return eng
+
+
+def free_gpu():
+    try:
+        import gc
+        gc.collect()
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main():
-    a = sys.argv[1:]
+    if "--serve" in sys.argv[1:]:
+        serve()
+        return
+    res = run_job(sys.argv[1:])
+    sys.stdout.write(json.dumps(res) + "\n")
+    sys.stdout.flush()
+
+
+def serve():
+    SERVE["on"] = True
+    reply = sys.stdout
+    sys.stdout = sys.stderr  # stray prints must not break the replies
+    stdin = sys.stdin.buffer
+    while True:
+        line = stdin.readline()
+        if not line:
+            break
+        try:
+            req = json.loads(line.decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        if req.get("cmd") == "quit":
+            break
+        STATE["t"] = 0.0
+        res = run_job([str(x) for x in req.get("args") or []])
+        res["id"] = req.get("id")
+        for eng in ENGINES.values():
+            eng._reuse = None  # the model stays, the pictures of the job go
+        free_gpu()
+        reply.write(json.dumps(res) + "\n")
+        reply.flush()
+
+
+def run_job(a):
     src, dst = a[0], a[1]
     ffmpeg = arg(a, "--ffmpeg", "ffmpeg")
     ffprobe = arg(a, "--ffprobe", "")
@@ -579,7 +652,7 @@ def main():
         enc = subprocess.Popen(ocmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=10 ** 8)
 
         out(10, "Loading %s" % ("GMFSS Fortuna" if model == "gmfss" else "RIFE"))
-        eng = Engine(model, models, device, fp16, scale)
+        eng = engine(model, models, device, fp16, scale)
         if device != "cuda":
             log("no CUDA graphics card - this runs on the CPU and is very slow")
 
@@ -677,8 +750,7 @@ def main():
                 os.remove(dst)
         except OSError:
             pass
-    sys.stdout.write(json.dumps(res) + "\n")
-    sys.stdout.flush()
+    return res
 
 
 if __name__ == "__main__":

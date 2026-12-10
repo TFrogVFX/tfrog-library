@@ -55,10 +55,22 @@
   const SC_AE = [['none', 'Nothing'], ['import', 'Import into the project'], ['place', 'Put them where the scenes are']];
   const SC_STEP = { detect: 'Finding cuts', cut: 'Cutting clips', ae: 'Into After Effects' };
 
-  const T = { open: false, tab: 'upscale', items: { upscale: [], depth: [], scenes: [], slowmo: [] }, sel: { upscale: null, depth: null, scenes: null, slowmo: null }, run: null, check: null, nid: 1 };
+  const T = { open: false, tab: 'upscale', items: { upscale: [], depth: [], scenes: [], slowmo: [] }, sel: { upscale: null, depth: null, scenes: null, slowmo: null }, run: null, check: null, nid: 1, busy: null, queue: [], recent: [] };
 
+  /* The tools' settings: OS() the ones for all clips (saved), O() the ones the right column shows and changes – the
+     selected clip's own settings (“Only this one”), or, when it waits in the queue / works, the ones it goes with. */
+  function OS() { const s = L.settings; return normO(s.tools && typeof s.tools === 'object' ? s.tools : (s.tools = {}), true); }
+  const itemTabs = { upscale: 1, depth: 1, scenes: 1, slowmo: 1 };
+  const selItem = () => itemTabs[T.tab] ? T.items[T.tab].find(x => x.id === T.sel[T.tab]) || null : null;
   function O() {
-    const s = L.settings;
+    const it = selItem();
+    if (it && it.jo) return it.jo;
+    if (it && it.o) return normO(it.o);
+    return OS();
+  }
+  // a clip's own settings: only what the tools use (not the folder list, sound presets …)
+  const pickO = o => JSON.parse(JSON.stringify({ up: o.up, depth: o.depth, sc: o.sc, sm: o.sm, where: o.where, dir: o.dir, ae: o.ae }));
+  function normO(o, shared) {
     const d = {
       up: { model: 'fallin_soft', scale: '2', preset: 'high', fit: '' },
       depth: { model: 'vits', look: 'gray', cmap: 'inferno', size: '518' },
@@ -66,7 +78,6 @@
       sm: { model: 'gmfss', mode: 'slow', factor: '4', fps: '60', dup: '3', codec: 'prores', scale: '1' },
       where: 'sub', dir: '', ae: { upscale: 'replace', depth: 'add', sound: 'add', slowmo: 'replace' }
     };
-    const o = s.tools && typeof s.tools === 'object' ? s.tools : (s.tools = {});
     // filled up in place: the objects stay the same, so a reference kept across an await still works
     ['up', 'depth', 'sc', 'sm', 'ae'].forEach(k => {
       if (!o[k] || typeof o[k] !== 'object') o[k] = {};
@@ -74,7 +85,7 @@
     });
     if (!o.where) o.where = d.where;
     if (!o.dir) o.dir = '';
-    if (!Array.isArray(o.dirs)) o.dirs = o.dir ? [o.dir] : [];
+    if (shared && !Array.isArray(o.dirs)) o.dirs = o.dir ? [o.dir] : [];
     // 1.11: one chosen folder for everything
     if (o.sc.where === 'custom') { o.sc.where = o.dir ? 'dir' : 'sub'; o.sc.dir = o.dir; }
     if (o.sc.where === 'dir' && !o.sc.dir) o.sc.where = 'sub';
@@ -82,46 +93,75 @@
   }
   // folders chosen before – picked again from the list, no dialog
   function addRecent(p) {
-    const o = O();
+    const o = OS();
     o.dirs = [p].concat(o.dirs.filter(x => Core.normKey(x) !== Core.normKey(p))).slice(0, 6);
   }
-  const dirOpts = () => O().dirs.map((d, i) => ['dir:' + i, 'Folder: ' + (Core.path.basename(d) || d)]);
+  // a folder used before: its name, then where it is (shortened)
+  const dirLabel = d => { const n = Core.path.basename(d) || d, up = Core.path.dirname(d); return n + '   ·   ' + (up.length > 42 ? '…' + up.slice(-40) : up); };
+  const dirOpts = () => OS().dirs.map((d, i) => ['dir:' + i, dirLabel(d)]);
+  // the options of “Save to” in groups: next to the file · folders used before · choose another
+  const whereGroups = first => [[null, first]].concat(OS().dirs.length ? [['Folders used before', dirOpts()]] : [], [[null, [['pick', 'Choose a folder …']].concat(OS().dirs.length ? [['forget', 'Forget the folders used before']] : [])]]);
   function scWhereOpts() {
-    return [['sub', 'Folder “<name> scenes” next to the file'], ['next', 'Next to the file']].concat(dirOpts(), [['pick', 'Choose a folder …']]);
+    return whereGroups([['sub', 'Folder “<name> scenes” next to the file'], ['next', 'Next to the file']]);
   }
   function scWhereVal() {
     const o = O(), c = o.sc;
     if (c.where !== 'dir') return c.where;
-    const i = o.dirs.findIndex(x => Core.normKey(x) === Core.normKey(c.dir));
+    const i = OS().dirs.findIndex(x => Core.normKey(x) === Core.normKey(c.dir));
     return i >= 0 ? 'dir:' + i : 'sub';
   }
   // where the clips of a video go
-  function scDir(src) {
-    const c = O().sc, name = Core.path.basename(src.path).replace(/\.[^.]+$/, '');
+  function scDir(src, o) {
+    const c = (o || O()).sc, name = Core.path.basename(src.path).replace(/\.[^.]+$/, '');
     if (c.where === 'dir' && c.dir) return c.flat === 'flat' ? c.dir : Core.path.join(c.dir, name + ' scenes');
     if (c.where === 'next') return Core.path.dirname(src.path);
     return Core.path.join(Core.path.dirname(src.path), name + ' scenes');
   }
-  const sel = (id, list, v, attrs) => '<select id="' + id + '"' + (attrs || '') + '>' + list.map(o => '<option value="' + esc(o[0]) + '"' + (String(v) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
+  const opt1 = (o, v) => '<option value="' + esc(o[0]) + '"' + (String(v) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+  // list: [value, text] options – or groups [label | null, [options]] (a label: an own group, set apart)
+  const sel = (id, list, v, attrs) => '<select id="' + id + '"' + (attrs || '') + '>' + list.map(o => Array.isArray(o[1])
+    ? (o[0] ? '<optgroup label="' + esc(o[0]) + '">' + o[1].map(x => opt1(x, v)).join('') + '</optgroup>' : o[1].map(x => opt1(x, v)).join('') + (o[1].length ? '<option disabled>──────────</option>' : ''))
+    : opt1(o, v)).join('').replace(/<option disabled>──────────<\/option>(?=<\/select>|$)/, '') + '</select>';
   const field = (label, ctl, tip) => '<label class="tf"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><span>' + esc(label) + '</span>' + ctl + '</label>';
   const fmtT = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return m + ':' + (s % 60).toFixed(1).padStart(4, '0'); };
 
   /* ================= Overlay ================= */
+  /* The tools open in the main area, where the clips are – the header and the folders stay (like scene packs).
+     The header's tool buttons switch between them, a folder on the left goes back to the clips. */
+  const TITLE = {
+    upscale: [ICON.up, 'Upscale', 'AI · 2× or 4× with anime models'],
+    depth: [ICON.depth, 'Depth map', 'AI · for fog, depth of field and 3D camera moves'],
+    scenes: [ICON.cut, 'Scene cut', 'AI · one clip per scene of an episode'],
+    slowmo: [ICON.slow, 'Slow motion', 'AI frame interpolation for anime'],
+    sound: [ICON.snd, 'Sound in space', 'devices, rooms and where the sound is']
+  };
   function build() {
     if ($('#tools')) return;
     const el = document.createElement('div');
     el.id = 'tools';
-    el.innerHTML = '<div class="tl-head"><div class="tl-tabs">' +
-      '<button data-tab="upscale">' + ICON.up + 'Upscale</button>' +
-      '<button data-tab="depth">' + ICON.depth + 'Depth map</button>' +
-      '<button data-tab="scenes">' + ICON.cut + 'Scene cut</button>' +
-      '<button data-tab="slowmo">' + ICON.slow + 'Slow motion</button>' +
-      '<button data-tab="sound">' + ICON.snd + 'Sound in space</button></div>' +
-      '<button class="ib tl-x" data-tip="Close (Esc)">✕</button></div><div class="tl-body" id="tlBody"></div>';
-    document.body.appendChild(el);
+    el.innerHTML = '<div class="tl-head"><span class="tl-ttl" id="tlTtl"></span><span class="sp"></span>' +
+      '<button class="ib tl-x" data-tip="Back to the clips (Esc)">✕</button></div><div class="tl-body" id="tlBody"></div>';
+    const main = $('#main');
+    (main || document.body).appendChild(el);
+    if (main) {
+      el.classList.add('docked');
+      const ro = new ResizeObserver(dock);
+      ro.observe(main); if ($('#gridwrap')) ro.observe($('#gridwrap'));
+    }
     el.addEventListener('click', onClick);
     el.addEventListener('change', onChange);
-    el.addEventListener('contextmenu', e => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
+    // right-click in a tool never reaches the clip grid's menu
+    el.addEventListener('contextmenu', e => { e.stopPropagation(); if (!e.target.closest('input, textarea')) e.preventDefault(); });
+    el.addEventListener('wheel', e => e.stopPropagation(), { passive: true });
+  }
+  // over the clips, exactly (the folder bar can be resized or hidden) – and its width decides the layout
+  function dock() {
+    const el = $('#tools'), g = $('#gridwrap');
+    if (!el || !T.open) return;
+    if (el.classList.contains('docked') && g) el.style.left = g.offsetLeft + 'px';
+    const w = el.clientWidth;
+    el.classList.toggle('w-md', w < 860);
+    el.classList.toggle('w-sm', w < 620);
   }
   function open(tab, sources) {
     build();
@@ -129,6 +169,7 @@
     T.open = true;
     $('#tools').classList.add('on');
     if (tab) T.tab = tab;
+    dock();
     render();
     if (sources && sources.length) addSources(sources, T.tab);
   }
@@ -138,9 +179,13 @@
     T.open = false;
     const el = $('#tools');
     if (el) el.classList.remove('on');
+    if (A.toolShown) A.toolShown(null);
   }
   function render() {
-    $$('#tools .tl-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === T.tab));
+    const tt = TITLE[T.tab];
+    if (tt && $('#tlTtl')) $('#tlTtl').innerHTML = tt[0] + '<b>' + esc(tt[1]) + '</b><span>' + esc(tt[2]) + '</span>';
+    if (A.toolShown) A.toolShown(T.tab);
+    seen(T.tab);
     if (T.tab === 'sound') { renderSound(); return; }
     if (SND.playing) sndPause();
     if (T.tab !== 'slowmo') smVideoOff();
@@ -153,14 +198,26 @@
     if (tb) { T.tab = tb.dataset.tab; render(); return; }
     if (t.closest('.tl-x')) { close(); return; }
     if (T.tab === 'sound') { sndClick(e); return; }
+    const eg = t.closest('.eg[data-atw]');
+    if (eg) {
+      const k = T.tab + '.' + eg.dataset.atw, shut = aiTw().filter(Boolean), i = shut.indexOf(k);
+      if (i >= 0) shut.splice(i, 1); else shut.push(k);
+      OS().aiTw = shut.join('|');
+      eg.classList.toggle('open', i >= 0);
+      eg.nextElementSibling.classList.toggle('on', i >= 0);
+      L.saveSettings();
+      return;
+    }
     const act = t.closest('[data-act]');
     if (act) { aiAct(act.dataset.act, act, e); return; }
+    const uq = t.closest('[data-unq]');
+    if (uq) { if (uq.dataset.unq) unqueue(+uq.dataset.unq); return; }
     const rm = t.closest('[data-rm]');
     if (rm) { removeItem(+rm.closest('.tl-it').dataset.id); return; }
     const op = t.closest('[data-open]');
     if (op) { const it = findItem(+op.closest('.tl-it').dataset.id); if (it && it.out) L.reveal(it.out); return; }
     const row = t.closest('.tl-it');
-    if (row) { if (T.sel[T.tab] !== +row.dataset.id) { T.sel[T.tab] = +row.dataset.id; drawItems(); drawPreview(); } }
+    if (row) { if (T.sel[T.tab] !== +row.dataset.id) { T.sel[T.tab] = +row.dataset.id; drawItems(); drawPreview(); drawEc(); } }
   }
   function onChange(e) {
     if (T.tab === 'sound') { sndChange(e); return; }
@@ -169,10 +226,17 @@
       tScMethod: ['sc', 'method'], tScTh: ['sc', 'th'], tScMin: ['sc', 'min'], tScOne: ['sc', 'one'], tScOut: ['sc', 'out'], tScCut: ['sc', 'cut'], tScFlat: ['sc', 'flat'], tScAe: ['sc', 'ae'],
       tSmModel: ['sm', 'model'], tSmMode: ['sm', 'mode'], tSmFactor: ['sm', 'factor'], tSmFps: ['sm', 'fps'], tSmDup: ['sm', 'dup'], tSmCodec: ['sm', 'codec'], tSmScale: ['sm', 'scale'] };
     if (id === 'smInT' || id === 'smOutT') { smTyped(id, v); return; }
+    if ((id === 'tScWhere' || id === 'tWhere') && v === 'forget') {
+      OS().dirs = [];
+      if (o.where === 'custom') { o.where = 'sub'; o.dir = ''; }
+      if (o.sc.where === 'dir') { o.sc.where = 'sub'; o.sc.dir = ''; }
+      L.saveSettings(); render(); A.toast('The folders used before are forgotten');
+      return;
+    }
     if (id === 'tScWhere') {
       const c = o.sc;
       if (v === 'pick') { chooseDir().then(p => { if (p) { c.where = 'dir'; c.dir = p; } L.saveSettings(); render(); }); return; }
-      if (v.indexOf('dir:') === 0) { c.where = 'dir'; c.dir = o.dirs[+v.slice(4)] || ''; if (!c.dir) c.where = 'sub'; }
+      if (v.indexOf('dir:') === 0) { c.where = 'dir'; c.dir = OS().dirs[+v.slice(4)] || ''; if (!c.dir) c.where = 'sub'; }
       else c.where = v;
       L.saveSettings();
       render();
@@ -190,7 +254,7 @@
     }
     else if (id === 'tWhere') {
       if (v === 'pick') { chooseDir().then(p => { if (p) { o.dir = p; o.where = 'custom'; } L.saveSettings(); render(); }); return; }
-      if (v.indexOf('dir:') === 0) { o.dir = o.dirs[+v.slice(4)] || ''; o.where = o.dir ? 'custom' : 'sub'; L.saveSettings(); render(); return; }
+      if (v.indexOf('dir:') === 0) { o.dir = OS().dirs[+v.slice(4)] || ''; o.where = o.dir ? 'custom' : 'sub'; L.saveSettings(); render(); return; }
       o.where = v;
     }
     else if (id === 'tAe') o.ae[T.tab] = v;
@@ -203,56 +267,80 @@
     return p || '';
   }
   function whereOpts() {
-    return WHERE.filter(w => w[0] !== 'custom').concat(dirOpts(), [['pick', 'Choose a folder …']]);
+    return whereGroups(WHERE.filter(w => w[0] !== 'custom'));
   }
   function whereVal() {
     const o = O();
     if (o.where !== 'custom') return o.where;
-    const i = o.dirs.findIndex(x => Core.normKey(x) === Core.normKey(o.dir));
+    const i = OS().dirs.findIndex(x => Core.normKey(x) === Core.normKey(o.dir));
     return i >= 0 ? 'dir:' + i : 'sub';
   }
 
   /* ================= Upscale / Depth map ================= */
-  async function renderAi() {
+  /* Laid out like After Effects: sources left (Project), the picture in the middle (Composition),
+     the settings right (Effect Controls, twirl-down groups) – the start button under them. */
+  const ln = (lbl, ctl, tip, off) => '<div class="ep' + (off ? ' off' : '') + '"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><span class="ep-s"></span><span class="ep-l">' + esc(lbl) + '</span><span class="ep-v">' + ctl + '</span></div>';
+  const aiTw = () => { const o = OS(); if (typeof o.aiTw !== 'string') o.aiTw = ''; return o.aiTw.split('|'); };
+  const tw = (key, title, body) => { const shut = aiTw().indexOf(T.tab + '.' + key) >= 0; return '<div class="eg' + (shut ? '' : ' open') + '" data-atw="' + key + '"><i class="tw">▶</i><span>' + esc(title) + '</span></div><div class="eg-b' + (shut ? '' : ' on') + '">' + body + '</div>'; };
+  function aiGroups() {
+    T.ecSrc = O();
     const o = O(), tab = T.tab, up = tab === 'upscale', sc = tab === 'scenes', sm = tab === 'slowmo';
-    const bar = sm
-      ? field('Model', sel('tSmModel', smModelOpts(), o.sm.model), 'GMFSS Fortuna: made for anime – the cleanest lines and the fewest warped faces, slower. RIFE 4.6: fast, good for most shots. Both come in one download (≈ 100 MB) the first time.') +
-        field('Make', sel('tSmMode', SM_MODE, o.sm.mode), 'Slow motion: the clip gets 2–8× the frames. In After Effects it is stretched (Time Stretch) so it runs that much slower – without stutter. Smoother: same speed, more frames per second (24 → 60) – the comp needs that frame rate too.') +
-        (o.sm.mode === 'fps' ? field('Frame rate', sel('tSmFps', SM_FPS, o.sm.fps), 'A 23.976 fps video becomes 59.94 (not 60) and so on – the NTSC rates stay NTSC. The sound stays in the file.')
-          : field('Speed', sel('tSmFactor', SM_FACTOR, o.sm.factor), 'How much slower. The file has the same length, with 2–8× the frames – After Effects stretches the layer (Time Stretch 200–800 %).')) +
-        field('Repeated drawings', sel('tSmDup', SM_DUP, o.sm.dup), 'Anime is mostly drawn “on twos or threes”: a drawing stays for 2–3 frames. Interpolating that as it is keeps the stutter – so repeated drawings are found and only the real changes are interpolated. A drawing that stays longer is a hold and stays still. Grainy video: for film grain or noise that changes every frame.') +
-        field('Motion detail', sel('tSmScale', SM_SCALE, o.sm.scale), 'How fine the motion is measured. Lower: for 4K, or if the graphics card runs out of memory.') +
-        field('File', sel('tSmCodec', SM_CODEC, o.sm.codec), 'ProRes 422 HQ: best for editing in After Effects (big files). H.264: small files.')
-      : sc
-      ? field('Find cuts with', sel('tScMethod', SC_METHOD, o.sc.method), 'AI: TransNetV2, the scene detection AMVerge uses – sees real cuts, ignores flashes and camera moves. Simple: ffmpeg compares the pictures – no AI needed, but misses soft cuts and splits at flashes.') +
-        field('Sensitivity', sel('tScTh', SC_TH, o.sc.th), 'More cuts: also finds cuts in dark or similar-looking scenes. Fewer: only clear cuts.') +
-        field('1-frame scenes', sel('tScOne', SC_ONE, o.sc.one), 'Scenes that are only one frame long (flashes, a frame left over at a cut): Delete – no clip / the piece is removed from the layer. Keep – they stay as their own scene.') +
-        field('Very short scenes', sel('tScMin', SC_MIN, o.sc.min), 'Scenes shorter than this are added to the scene they touch (the one before).') +
-        field('Result', sel('tScOut', SC_OUT, o.sc.out), 'Clips: one video per scene (named like AMVerge: name_0001.mp4 …) – in a library folder they show up in the library. Split the layer: the AE layer is cut at every scene change (like Ctrl+Shift+D). Markers: one marker per cut on the layer.') +
-        field('Clips', sel('tScCut', SC_CUT, o.sc.cut, o.sc.out !== 'clips' ? ' disabled' : ''), 'Exact: frame-exact, new high-quality H.264 (slower). Fast: copies the video as it is – very fast, but each clip starts at the nearest keyframe.') +
-        field('Save clips to', sel('tScWhere', scWhereOpts(), scWhereVal(), o.sc.out !== 'clips' ? ' disabled' : ''), o.sc.where === 'dir' && o.sc.dir ? 'Now: ' + o.sc.dir + ' – folders you chose stay in this list.' : 'Folders you choose stay in this list – pick them again without searching.') +
-        field('In that folder', sel('tScFlat', SC_FLAT, o.sc.flat, o.sc.out !== 'clips' || o.sc.where !== 'dir' ? ' disabled' : ''), 'For a folder you chose: one subfolder per video, or all clips straight into it.') +
-        field('Then in After Effects', sel('tScAe', SC_AE, o.sc.ae, o.sc.out !== 'clips' ? ' disabled' : ''), 'Import: the clips go into the project (in their library folder, or a bin “<name> scenes”). Put them where the scenes are: for a layer from AE every clip lands exactly where its scene is (the original layer is switched off); for a library video they go one after another from the playhead.')
-      : up
-      ? field('Model', sel('tUpModel', modelOpts('Upscale', UP_MODELS, 'upscale:'), o.up.model), 'Anime upscalers – ✓ = downloaded. Fallin Soft is the safe choice (no oversharpening, removes compression artifacts); Fallin Strong is sharper; ShuffleCUGAN for everything else. All of AMVerge’s upscalers are listed; one that is not downloaded yet is downloaded the first time (⚙ › Updates).') +
-        field('Scale', sel('tUpScale', scaleOpts(), upScale())) +
-        field('File quality', sel('tUpQ', QUALITY, o.up.preset), 'H.264 quality of the result (Archival = biggest files).') +
-        field('Size limit', sel('tUpFit', FIT, o.up.fit), 'Scales the result down if it would be bigger.')
-      : field('Model', sel('tDpModel', modelOpts('Depth map', DEPTH_MODELS, 'depth:'), o.depth.model), 'Depth Anything V2 – ✓ = downloaded. Small is fast, Large has the most detail (1.3 GB download the first time).') +
-        field('Look', sel('tDpLook', LOOKS, o.depth.look), 'Grayscale: white = near, black = far – what effects like Displacement Map or Camera Lens Blur expect.') +
-        field('Colors', sel('tDpCmap', CMAPS, o.depth.cmap, o.depth.look !== 'color' ? ' disabled' : '')) +
-        field('Detail', sel('tDpSize', DETAIL, o.depth.size), 'Size the model looks at. Higher = finer edges, slower.');
-    const common = sc ? '' : field('Save to', sel('tWhere', whereOpts(), whereVal()), 'Subfolder: "' + (up ? 'Upscaled' : sm ? 'Slow motion' : 'Depth maps') + '" next to each file. Folders you choose stay in the list. Results in a library folder show up in the library too.' + (o.where === 'custom' && o.dir ? ' Now: ' + o.dir : '')) +
-      field('Then in After Effects', sel('tAe', AE_DO[tab], o.ae[tab]), up ? 'Replace: the layer you picked in AE gets the upscaled file – scaled so it stays the same size in the comp, with its anchor point in the middle of the clip and the clip in the middle of the comp.'
-        : sm ? 'Replace: the layer gets the new clip – it starts where the layer starts, on the same frame, and runs on as slow motion (Time Stretch). Only the part of the layer you see in the comp is rendered. Add: the same, as a new layer above (same label).'
-          : 'Add: the depth map goes right above the layer, same timing and position.');
+    const out = (first) => tw('out', 'Output', (first || '') +
+      (sc ? '' : ln('Save to', sel('tWhere', whereOpts(), whereVal()), 'Subfolder: "' + (up ? 'Upscaled' : sm ? 'Slow motion' : 'Depth maps') + '" next to each file. Folders you choose stay in the list. Results in a library folder show up in the library too.' + (o.where === 'custom' && o.dir ? ' Now: ' + o.dir : '')) +
+        ln('Then in AE', sel('tAe', AE_DO[tab], o.ae[tab]), up ? 'Replace: the layer you picked in AE gets the upscaled file – scaled so it stays the same size in the comp, with its anchor point in the middle of the clip and the clip in the middle of the comp.'
+          : sm ? 'Replace: the layer gets the new clip – it starts where the layer starts, on the same frame, and runs on as slow motion (Time Stretch). Only the part of the layer you see in the comp is rendered. Add: the same, as a new layer above (same label).'
+            : 'Add: the depth map goes right above the layer, same timing and position.')));
+    if (sm) return tw('m', 'Interpolation',
+      ln('Model', sel('tSmModel', smModelOpts(), o.sm.model), 'GMFSS Fortuna: made for anime – the cleanest lines and the fewest warped faces, slower. RIFE 4.6: fast, good for most shots. Both come in one download (≈ 100 MB) the first time.') +
+      ln('Make', sel('tSmMode', SM_MODE, o.sm.mode), 'Slow motion: the clip gets 2–8× the frames. In After Effects it is stretched (Time Stretch) so it runs that much slower – without stutter. Smoother: same speed, more frames per second (24 → 60) – the comp needs that frame rate too.') +
+      (o.sm.mode === 'fps' ? ln('Frame rate', sel('tSmFps', SM_FPS, o.sm.fps), 'A 23.976 fps video becomes 59.94 (not 60) and so on – the NTSC rates stay NTSC. The sound stays in the file.')
+        : ln('Speed', sel('tSmFactor', SM_FACTOR, o.sm.factor), 'How much slower. The file has the same length, with 2–8× the frames – After Effects stretches the layer (Time Stretch 200–800 %).')) +
+      ln('Repeated drawings', sel('tSmDup', SM_DUP, o.sm.dup), 'Anime is mostly drawn “on twos or threes”: a drawing stays for 2–3 frames. Interpolating that as it is keeps the stutter – so repeated drawings are found and only the real changes are interpolated. A drawing that stays longer is a hold and stays still. Grainy video: for film grain or noise that changes every frame.') +
+      ln('Motion detail', sel('tSmScale', SM_SCALE, o.sm.scale), 'How fine the motion is measured. Lower: for 4K, or if the graphics card runs out of memory.')) +
+      out(ln('File', sel('tSmCodec', SM_CODEC, o.sm.codec), 'ProRes 422 HQ: best for editing in After Effects (big files). H.264: small files.'));
+    if (sc) {
+      const nc = o.sc.out !== 'clips';
+      return tw('d', 'Detection',
+        ln('Find cuts with', sel('tScMethod', SC_METHOD, o.sc.method), 'AI: TransNetV2, the scene detection AMVerge uses – sees real cuts, ignores flashes and camera moves. Simple: ffmpeg compares the pictures – no AI needed, but misses soft cuts and splits at flashes.') +
+        ln('Sensitivity', sel('tScTh', SC_TH, o.sc.th), 'More cuts: also finds cuts in dark or similar-looking scenes. Fewer: only clear cuts.') +
+        ln('1-frame scenes', sel('tScOne', SC_ONE, o.sc.one), 'Scenes that are only one frame long (flashes, a frame left over at a cut): Delete – no clip / the piece is removed from the layer. Keep – they stay as their own scene.') +
+        ln('Very short scenes', sel('tScMin', SC_MIN, o.sc.min), 'Scenes shorter than this are added to the scene they touch (the one before).')) +
+        tw('r', 'Result',
+          ln('Result', sel('tScOut', SC_OUT, o.sc.out), 'Clips: one video per scene (named like AMVerge: name_0001.mp4 …) – in a library folder they show up in the library. Split the layer: the AE layer is cut at every scene change (like Ctrl+Shift+D). Markers: one marker per cut on the layer.') +
+          ln('Clips', sel('tScCut', SC_CUT, o.sc.cut, nc ? ' disabled' : ''), 'Exact: frame-exact, new high-quality H.264 (slower). Fast: copies the video as it is – very fast, but each clip starts at the nearest keyframe.', nc) +
+          ln('Save clips to', sel('tScWhere', scWhereOpts(), scWhereVal(), nc ? ' disabled' : ''), o.sc.where === 'dir' && o.sc.dir ? 'Now: ' + o.sc.dir + ' – folders you chose stay in this list.' : 'Folders you choose stay in this list – pick them again without searching.', nc) +
+          ln('In that folder', sel('tScFlat', SC_FLAT, o.sc.flat, nc || o.sc.where !== 'dir' ? ' disabled' : ''), 'For a folder you chose: one subfolder per video, or all clips straight into it.', nc || o.sc.where !== 'dir') +
+          ln('Then in AE', sel('tScAe', SC_AE, o.sc.ae, nc ? ' disabled' : ''), 'Import: the clips go into the project (in their library folder, or a bin “<name> scenes”). Put them where the scenes are: for a layer from AE every clip lands exactly where its scene is (the original layer is switched off); for a library video they go one after another from the playhead.', nc));
+    }
+    if (up) return tw('m', 'Upscale',
+      ln('Model', sel('tUpModel', modelOpts('Upscale', UP_MODELS, 'upscale:'), o.up.model), 'Anime upscalers – ✓ = downloaded. Fallin Soft is the safe choice (no oversharpening, removes compression artifacts); Fallin Strong is sharper; ShuffleCUGAN for everything else. All of AMVerge’s upscalers are listed; one that is not downloaded yet is downloaded the first time (⚙ › AI).') +
+      ln('Scale', sel('tUpScale', scaleOpts(), upScale())) +
+      ln('Size limit', sel('tUpFit', FIT, o.up.fit), 'Scales the result down if it would be bigger.')) +
+      out(ln('File quality', sel('tUpQ', QUALITY, o.up.preset), 'H.264 quality of the result (Archival = biggest files).'));
+    return tw('m', 'Depth map',
+      ln('Model', sel('tDpModel', modelOpts('Depth map', DEPTH_MODELS, 'depth:'), o.depth.model), 'Depth Anything V2 – ✓ = downloaded. Small is fast, Large has the most detail (1.3 GB download the first time).') +
+      ln('Detail', sel('tDpSize', DETAIL, o.depth.size), 'Size the model looks at. Higher = finer edges, slower.')) +
+      tw('l', 'Look',
+        ln('Look', sel('tDpLook', LOOKS, o.depth.look), 'Grayscale: white = near, black = far – what effects like Displacement Map or Camera Lens Blur expect.') +
+        ln('Colors', sel('tDpCmap', CMAPS, o.depth.cmap, o.depth.look !== 'color' ? ' disabled' : ''), '', o.depth.look !== 'color')) +
+      out();
+  }
+  async function renderAi() {
+    const tab = T.tab, sc = tab === 'scenes', sm = tab === 'slowmo';
+    const tt = TITLE[tab];
     $('#tlBody').innerHTML =
-      '<div class="tl-main"><div class="tl-prev" id="tlPrev"></div><div class="tl-list" id="tlList"></div></div>' +
-      '<div class="tl-note" id="tlNote"></div>' +
-      '<div class="tl-bar"><div class="tl-fields">' + bar + common + '</div>' +
-      '<div class="tl-go"><span class="tl-stat" id="tlStat"></span>' +
-      '<button class="btn" data-act="add">Add …</button>' +
-      '<button class="btn pri" data-act="start" id="tlStart">' + startLabel() + '</button></div></div>';
+      '<div class="ai-main">' +
+      '<div class="sn-col ai-src"><div class="col-h">Sources<span class="ai-n" id="tlCount"></span><span class="sp"></span>' +
+      '<button class="ib sm" data-act="add" data-tip="Add clips: library selection, layers selected in After Effects, files – or drop them here">＋</button></div>' +
+      '<div class="tl-list" id="tlList"></div></div>' +
+      '<div class="sn-col ai-pv"><div class="col-h"><span class="ai-pvn" id="tlPvn">Preview</span></div>' +
+      '<div class="tl-prev" id="tlPrev"></div><div class="tl-note" id="tlNote"></div></div>' +
+      '<div class="sn-col ai-ec"><div class="col-h"><span class="ai-fx">fx</span>' + esc(tt ? tt[1] : '') + '<span class="sp"></span>' +
+      '<button class="lnk" data-act="aiReset" data-tip="These settings back to the start">Reset</button></div>' +
+      '<div class="ai-scope" id="tlScope">' + scopeHtml() + '</div>' +
+      '<div class="ec-b' + (scopeLocked() ? ' locked' : '') + '" id="tlEc">' + aiGroups() + '</div>' +
+      '<div class="ai-go"><span class="tl-stat" id="tlStat"></span><button class="btn" data-act="queue" id="tlQueue" hidden data-tip="These clips go into the queue with the settings and folder as they are now – they start by themselves after the ones before">Add to the queue</button><button class="btn pri" data-act="start" id="tlStart">' + startLabel() + '</button></div></div>' +
+      '</div>';
     drawItems();
     drawPreview();
     drawStart();
@@ -286,14 +374,15 @@
     const tail = !m ? '' : m.installed ? '' : m.missing ? ' – needs ' + m.missing : ' (downloads first)';
     return SM_MODEL.map(x => [x[0], (m && m.installed ? '✓ ' : '') + x[1] + tail]);
   }
-  function modelInfo(tab) {
+  function modelInfo(tab, o) {
     if (tab === 'slowmo') return (T.models || []).find(m => m.id === 'vfi:gmfss') || null;
-    const o = O(), id = tab === 'upscale' ? 'upscale:' + o.up.model : 'depth:' + o.depth.model;
+    o = o || O();
+    const id = tab === 'upscale' ? 'upscale:' + o.up.model : 'depth:' + o.depth.model;
     return (T.models || []).find(m => m.id === id) || null;
   }
-  const upScale = () => { const o = O(), l = scaleOpts(); return l.some(x => x[0] === String(o.up.scale)) ? String(o.up.scale) : l[0][0]; };
-  function scaleOpts() {
-    const m = modelInfo('upscale');
+  const upScale = o => { o = o || O(); const l = scaleOpts(o); return l.some(x => x[0] === String(o.up.scale)) ? String(o.up.scale) : l[0][0]; };
+  function scaleOpts(o) {
+    const m = modelInfo('upscale', o);
     const sc = m && m.scales && m.scales.length ? m.scales.map(String) : null;
     return sc ? SCALES.filter(x => sc.indexOf(x[0]) >= 0) : SCALES;
   }
@@ -306,20 +395,8 @@
     const el = $('#tlNote');
     if (!el) return;
     const tab = T.tab;
-    if (tab === 'scenes' && O().sc.method === 'ffmpeg') { el.className = 'tl-note'; el.innerHTML = 'Simple mode works with ffmpeg alone – no AI needed.'; return; }
-    if (tab === 'slowmo' && st && st.torch) {
-      const m = modelInfo('slowmo');
-      el.className = 'tl-note ok';
-      el.innerHTML = 'Runs with ' + (st.source === 'amverge' ? 'AMVerge\'s AI (PyTorch)' : st.source === 'own' ? 'the panel\'s own AI' : 'your Python') + ' on the graphics card · ' +
-        (m && m.installed ? 'GMFSS Fortuna + RIFE 4.6 are there' : 'GMFSS Fortuna + RIFE 4.6 are downloaded the first time (≈ 100 MB)') +
-        ' · never across a scene cut · fast moves, smears and impact frames can show artifacts – <b>Test ' + SM_TEST + ' s</b> first.';
-      return;
-    }
-    if (st && st.ok && st[tab]) {
-      el.className = 'tl-note ok';
-      el.innerHTML = 'Runs with ' + (st.source === 'amverge' ? 'AMVerge\'s AI tools' : st.source === 'own' ? 'the panel\'s own AI' : 'amverge ' + esc(st.amverge || '')) + ' on your graphics card · models are downloaded the first time' + (st.source === 'own' ? ' (⚙ › Updates).' : ' and shared with AMVerge.');
-      return;
-    }
+    // all fine: no note (it is only there when something is missing – with what to do)
+    if ((tab === 'scenes' && O().sc.method === 'ffmpeg') || (tab === 'slowmo' && st && st.torch) || (st && st.ok && st[tab])) { el.className = 'tl-note'; el.innerHTML = ''; return; }
     el.className = 'tl-note warn';
     if (!st || st.error === 'nopython') {
       el.innerHTML = '<b>Needs the AI.</b> <button class="btn sm pri" data-act="installai">Install AI …</button> puts everything into one folder (≈ 8 GB, independent of AMVerge). With AMVerge 2 the panel uses its AI tools instead. ' +
@@ -340,52 +417,96 @@
     if (s.ae) p.push('AE layer “' + s.ae.layerName + '”');
     return p.join(' · ');
   }
+  // the settings a clip goes with: its job's (working or in the queue), else the ones shown now
+  const jobOf = it => it && it.job ? (T.cur && T.cur.id === it.job ? T.cur : T.queue.find(j => j.id === it.job)) || null : null;
+  const itemO = it => it && it.jo ? it.jo : it && it.o ? normO(it.o) : OS();
+  // where the result of a clip goes – shown for clips that wait in the queue (each job has its own folder)
+  function whereInfo(it) {
+    const o = itemO(it);
+    if (T.tab === 'scenes') { const c = o.sc; return c.out !== 'clips' ? '' : c.where === 'dir' && c.dir ? Core.path.basename(c.dir) : c.where === 'next' ? 'next to the file' : '“… scenes” next to the file'; }
+    return o.where === 'custom' && o.dir ? Core.path.basename(o.dir) : o.where === 'next' ? 'next to the file' : 'subfolder next to the file';
+  }
   function outInfo(s, it) {
-    const o = O();
+    const o = itemO(it);
     if (T.tab === 'slowmo') {
       const r = it && it.rng;
       const part = r ? ' · part ' + fmtT(r.a) + '–' + fmtT(r.b) : '';
       return part + (o.sm.mode === 'fps' ? ' → ' + o.sm.fps + ' fps' : ' → ' + o.sm.factor + '× slower');
     }
     if (T.tab !== 'upscale' || !s.w) return '';
-    let w = s.w * +upScale(), h = s.h * +upScale();
+    let w = s.w * +upScale(o), h = s.h * +upScale(o);
     if (o.up.fit) { const f = o.up.fit.split('x').map(Number); const k = Math.min(1, f[0] / w, f[1] / h); w = Math.round(w * k); h = Math.round(h * k); }
     return ' → ' + w + '×' + h;
   }
+  const tabIcon = () => T.tab === 'upscale' ? ICON.up : T.tab === 'scenes' ? ICON.cut : T.tab === 'slowmo' ? ICON.slow : ICON.depth;
   function drawItems() {
     const el = $('#tlList');
     if (!el) return;
     const list = T.items[T.tab];
     const nSel = A.selected().filter(a => /^(video|image|sequence)$/.test(a.type)).length;
+    const cnt = $('#tlCount');
+    if (cnt) cnt.textContent = list.length ? String(list.length) : '';
     if (!list.length) {
-      el.innerHTML = '<div class="tl-drop"><div class="tl-dic">' + (T.tab === 'upscale' ? ICON.up : T.tab === 'scenes' ? ICON.cut : T.tab === 'slowmo' ? ICON.slow : ICON.depth) + '</div><b>' + (T.tab === 'scenes' ? 'Drop videos (episodes) here' : T.tab === 'slowmo' ? 'Drop clips here' : 'Drop videos or pictures here') + '</b>' +
-        '<span>or take them from</span><div class="tl-src">' +
-        '<button class="btn" data-act="fromLib"' + (nSel ? '' : ' disabled') + '>Library selection' + (nSel ? ' (' + nSel + ')' : '') + '</button>' +
-        '<button class="btn" data-act="fromAe"' + (A.CEP.available ? '' : ' disabled') + '>Selected in After Effects</button>' +
-        '<button class="btn" data-act="files">Choose files …</button></div></div>';
+      el.innerHTML = '<div class="tl-drop"><span>' + (T.tab === 'scenes' ? 'Drop episodes here' : 'Drop clips here') + ', or take them from</span>' +
+        '<button class="btn sm" data-act="fromLib"' + (nSel ? '' : ' disabled') + '>Library selection' + (nSel ? ' (' + nSel + ')' : '') + '</button>' +
+        '<button class="btn sm" data-act="fromAe"' + (A.CEP.available ? '' : ' disabled') + '>Selected in After Effects</button>' +
+        '<button class="btn sm" data-act="files">Files …</button></div>';
       return;
     }
     el.innerHTML = list.map(it => {
       const s = it.src, th = it.thumb ? '<img src="' + esc(it.thumb) + '" alt="">' : '<i>' + esc((s.type === 'sequence' ? 'SEQ' : (Core.path.basename(s.path).split('.').pop() || '').toUpperCase())) + '</i>';
       let st = '';
       if (it.state === 'run') st = it.prog ? progRow(it) : '<span class="tl-pg"><i style="width:' + (it.pct || 0) + '%"></i></span><small>' + esc(it.msg || '') + '</small>';
-      else if (it.state === 'done') st = '<small class="ok">✓ ' + esc(it.doneMsg || 'Done') + '</small>' + (it.out ? ' <button class="btn sm" data-open>Show</button>' : '');
+      else if (it.state === 'done') st = '<small class="ok">✓ ' + esc(it.doneMsg || 'Done') + '</small>' + (it.out ? '<button class="lnk" data-open>Show</button>' : '');
       else if (it.state === 'err') st = '<small class="err" title="' + esc(it.msg) + '">✕ ' + esc(it.msg) + '</small>';
       else if (it.state === 'stop') st = '<small>Stopped</small>';
-      else st = '<small>Waiting</small>';
+      else if (it.state === 'queue') { const j = jobOf(it), n = j ? T.queue.indexOf(j) + 1 : 0; st = '<small>In the queue' + (n ? ' · ' + n + '.' : '') + ' → ' + esc(whereInfo(it)) + '</small><button class="lnk" data-unq="' + (j ? j.id : '') + '">Take out</button>'; }
+      else if (T.busy && !it.job && it.state !== 'done') st = '<small>New – “Add to the queue” below</small>';
       return '<div class="tl-it' + (T.sel[T.tab] === it.id ? ' on' : '') + ' s-' + it.state + '" data-id="' + it.id + '"><span class="tl-th">' + th + '</span>' +
-        '<span class="tl-nm"><b>' + esc(s.name) + '</b><small>' + esc(srcInfo(s) + outInfo(s, it)) + '</small></span>' +
-        '<span class="tl-st">' + st + '</span>' + (it.state === 'run' ? '' : '<button class="btn x" data-rm title="Remove">×</button>') + '</div>';
+        '<span class="tl-nm"><b>' + esc(s.name) + '</b>' + (it.o && !it.jo && it.state !== 'done' ? '<em class="tl-own" data-tip="Has settings of its own – select it to see them">own settings</em>' : '') + '<small>' + esc(srcInfo(s) + outInfo(s, it)) + '</small>' + (st ? '<span class="tl-st">' + st + '</span>' : '') + '</span>' +
+        (it.state === 'run' ? '' : '<button class="tl-x2" data-rm title="Remove">×</button>') + '</div>';
     }).join('');
+  }
+  /* Whose settings the right column shows: “For all” (every clip without settings of its own) or “Only this one”
+     (the selected clip gets its own) – a clip in the queue keeps the ones it was queued with (changes count for it),
+     the one that works can't be changed. */
+  const unitN = () => T.tab === 'scenes' ? 'videos' : 'clips';
+  const scopeLocked = () => { const it = selItem(); return !!(it && it.state === 'run'); };
+  function scopeHtml() {
+    const it = selItem(), list = itemTabs[T.tab] ? T.items[T.tab] : [];
+    if (!list.length) return '';
+    const nm = it ? '“' + esc(it.src.name) + '”' : '';
+    if (it && it.state === 'run') return '<span class="sc-t">Settings of ' + nm + ' – working, they stay as they are</span>';
+    if (it && it.jo) return '<span class="sc-t">Settings of ' + nm + ' in the queue – changes count for it</span>';
+    const nAll = list.filter(x => !x.o && !x.jo && x.state !== 'done').length;
+    return '<span class="seg">' +
+      '<span data-act="scAll" class="' + (it && it.o ? '' : 'on') + '" data-tip="These settings are for every ' + (T.tab === 'scenes' ? 'video' : 'clip') + ' without settings of its own">For all ' + unitN() + (nAll ? ' (' + nAll + ')' : '') + '</span>' +
+      '<span data-act="scOwn" class="' + (it && it.o ? 'on' : '') + (it ? '' : ' dis') + '" data-tip="' + (it ? 'Settings only for ' + esc(it.src.name) + ' (e.g. another folder)' : 'Select one on the left first') + '">Only ' + (it ? nm : 'this one') + '</span></span>' +
+      (it && it.o ? ' <button class="lnk" data-act="scToAll" data-tip="Make these the settings for all ' + unitN() + '">Use for all</button>' : '');
+  }
+  function drawEc() {
+    const sc = $('#tlScope'), ec = $('#tlEc');
+    if (sc) sc.innerHTML = scopeHtml();
+    if (ec) { ec.innerHTML = aiGroups(); ec.classList.toggle('locked', scopeLocked()); }
+    drawStart();
   }
   function drawPreview() {
     const el = $('#tlPrev');
     if (!el) return;
-    if (T.tab === 'slowmo') { smPreview(el); return; }
     const list = T.items[T.tab];
     let it = list.find(x => x.id === T.sel[T.tab]) || list.find(x => x.state === 'run') || list[0];
     if (T.run && T.run.tab === T.tab && T.run.item) it = T.run.item;
-    if (!it) { el.classList.remove('on'); el.innerHTML = ''; return; }
+    const nm = $('#tlPvn');
+    if (nm) nm.textContent = it ? it.src.name : 'Preview';
+    if (!it) {
+      if (T.tab === 'slowmo') smVideoOff();
+      el.classList.add('on', 'empty');
+      el.innerHTML = '<div class="tl-hint"><div class="tl-dic">' + tabIcon() + '</div><b>' + (T.tab === 'scenes' ? 'Drop videos (episodes) here' : T.tab === 'slowmo' ? 'Drop clips here' : 'Drop videos or pictures here') + '</b>' +
+        '<span>or add them on the left – from the library, After Effects or files</span></div>';
+      return;
+    }
+    el.classList.remove('empty');
+    if (T.tab === 'slowmo') { smPreview(el); return; }
     el.classList.add('on');
     const img = it.live || it.thumb;
     el.innerHTML = img ? '<img src="' + esc(img) + '" alt="">' : '<span>' + esc(it.src.name) + '</span>';
@@ -393,20 +514,40 @@
     if (T.tab === 'scenes' && it.prog && it.state === 'run') el.insertAdjacentHTML('beforeend', '<div class="sc-card" id="scCard">' + progCard(it) + '</div>');
   }
   function drawStart() {
-    const b = $('#tlStart');
+    const b = $('#tlStart'), q = $('#tlQueue');
     if (!b) return;
-    const running = T.run && T.run.tab === T.tab;
-    b.textContent = running ? 'Stop' : startLabel();
-    b.classList.toggle('stop', !!running);
+    // working: Stop – and for clips added meanwhile “Add to the queue” (with the settings as they are now)
+    const running = T.busy === T.tab, nFree = freeItems(T.tab).length, nQ = T.queue.filter(j => j.tab === T.tab).length;
+    const addQ = !!T.busy && nFree > 0;
+    b.textContent = running ? 'Stop' : addQ ? 'Add to the queue (' + nFree + ')' : nQ ? 'In the queue  ✕' : startLabel();
+    b.classList.toggle('stop', running);
+    b.classList.toggle('queued', !running && !addQ && nQ > 0);
+    b.dataset.tip = running ? 'Stops after the clip that is working now is cleaned up'
+      : addQ ? jobName(T.busy) + ' is working – these ' + A.plural(nFree, 'clip') + ' go into the queue with the settings and folder as they are now, and start by itself after it'
+      : nQ ? 'Starts by itself when the one before is done – click to take it out of the queue' : '';
+    if (q) {
+      q.hidden = !(running && nFree > 0);
+      q.textContent = 'Add to the queue (' + nFree + ')';
+    }
     const st = $('#tlStat');
     if (st) {
       const list = T.items[T.tab], done = list.filter(x => x.state === 'done').length;
-      st.textContent = running ? (done + 1) + ' / ' + list.length : list.length ? A.plural(list.length, 'clip') + (done ? ' · ' + done + ' done' : '') : '';
+      const j = running && jobs().run;
+      st.textContent = j && j.n ? j.i + ' / ' + j.n + ' · ' + Math.floor(j.pct) + ' %' : list.length ? A.plural(list.length, 'clip') + (done ? ' · ' + done + ' done' : '') : '';
     }
   }
 
   async function aiAct(act, el, e) {
-    if (act === 'start') { if (T.run && T.run.tab === T.tab) stopRun(); else startRun(T.tab); return; }
+    if (act === 'start') {
+      if (T.busy === T.tab) stopRun();
+      else if (!freeItems(T.tab).length && T.queue.some(j => j.tab === T.tab)) unqueue(T.tab);
+      else startRun(T.tab);
+      return;
+    }
+    if (act === 'queue') { startRun(T.tab); return; }
+    if (act === 'scOwn') { const it = selItem(); if (!it || it.o || it.jo) return; it.o = pickO(OS()); drawEc(); drawItems(); return; }
+    if (act === 'scAll') { const it = selItem(); if (!it || !it.o) return; delete it.o; drawEc(); drawItems(); A.toast('“' + it.src.name + '” uses the settings for all again'); return; }
+    if (act === 'scToAll') { const it = selItem(); if (!it || !it.o) return; Object.assign(OS(), pickO(normO(it.o))); delete it.o; L.saveSettings(); drawEc(); drawItems(); A.toast('These are the settings for all ' + unitN() + ' now'); return; }
     if (act === 'fromLib') { addSources(A.selected().map(a => fromAsset(a)).filter(Boolean), T.tab); return; }
     if (act === 'fromAe') { addSources(await fromAe(), T.tab); return; }
     if (act === 'files') { addSources((await A.pickFiles('Videos or pictures')).map(fromPath).filter(Boolean), T.tab); return; }
@@ -418,11 +559,16 @@
         { label: 'Choose files …', act: () => aiAct('files') },
         { sep: true },
         { label: 'Remove finished', act: () => { T.items[T.tab] = T.items[T.tab].filter(x => x.state !== 'done'); drawItems(); drawPreview(); drawStart(); } },
-        { label: 'Remove all', dis: !!T.run, act: () => { T.items[T.tab] = []; drawItems(); drawPreview(); drawStart(); } }
+        { label: 'Remove all', dis: T.busy === T.tab, act: () => { T.items[T.tab] = []; dropEmptyJobs(); drawItems(); drawPreview(); drawStart(); } }
       ]);
       return;
     }
     if (act === 'recheck') { drawNote(await checkEngine(true)); return; }
+    if (act === 'aiReset') {
+      const o = O(), k = { upscale: 'up', depth: 'depth', scenes: 'sc', slowmo: 'sm' }[T.tab];
+      if (k) { o[k] = {}; if (T.tab !== 'scenes') delete o.ae[T.tab]; O(); L.saveSettings(); render(); A.toast('Settings back to the start'); }
+      return;
+    }
     if (/^sm/.test(act)) { smAct(act); return; }
     if (act === 'install') { installTools(); return; }
     if (act === 'installai') { if (A.installAi) A.installAi(); return; }
@@ -477,7 +623,7 @@
     });
   }
   function addSources(list, tab) {
-    if (tab === 'sound') { if (list && list[0]) sndLoad(list.find(x => x.src.audio) || list[0]); return; }
+    if (tab === 'sound') { if (list && list[0] && !sndLoadMany(list)) sndLoad(list[0]); return; }
     const ok = (list || []).filter(x => x && (tab === 'scenes' ? x.src.type === 'video' : tab === 'slowmo' ? /^(video|sequence)$/.test(x.src.type) : /^(video|image|sequence)$/.test(x.src.type)));
     if (list && list.length && !ok.length) { A.toast(tab === 'scenes' ? 'Only videos.' : tab === 'slowmo' ? 'Only videos and image sequences.' : 'Only videos, pictures and image sequences.', true); return; }
     const have = new Set(T.items[tab].filter(x => x.state !== 'done').map(x => x.src.path + '|' + (x.src.ae ? x.src.ae.layer + '/' + x.src.ae.comp : '')));
@@ -492,24 +638,31 @@
     if (!n && ok.length) A.toast('Already in the list.');
     if (T.tab === tab) { drawItems(); drawPreview(); drawStart(); }
   }
+  // a job in the queue whose clips were all removed from the list goes too
+  function dropEmptyJobs() {
+    const n = T.queue.length;
+    T.queue = T.queue.filter(j => j.items.some(x => T.items[j.tab].indexOf(x) >= 0));
+    if (T.queue.length !== n) jobsChanged();
+  }
   function removeItem(id) {
     const tab = T.tab;
     T.items[tab] = T.items[tab].filter(x => x.id !== id || x.state === 'run');
+    dropEmptyJobs();
     drawItems(); drawPreview(); drawStart();
   }
   function onDrop(e) {
     const files = Array.prototype.slice.call((e.dataTransfer && e.dataTransfer.files) || []).map(f => f.path).filter(Boolean);
     if (!files.length) return;
     const list = files.map(fromPath).filter(Boolean);
-    if (T.tab === 'sound') { const s = list.find(x => x.src.audio); if (s) sndLoad(s); else A.toast('No sound in that file.', true); return; }
+    if (T.tab === 'sound') { if (!sndLoadMany(list)) A.toast('No sound in that file.', true); return; }
     addSources(list, T.tab);
   }
 
   /* ---- running ---- */
-  function cliArgs(tab) {
-    const o = O();
+  function cliArgs(tab, o) {
+    o = o || O();
     if (tab === 'upscale') {
-      const a = ['--model', o.up.model, '--scale', upScale(), '--preset', o.up.preset];
+      const a = ['--model', o.up.model, '--scale', upScale(o), '--preset', o.up.preset];
       if (o.up.fit) { const f = o.up.fit.split('x'); a.push('--fit-w', f[0], '--fit-h', f[1]); }
       return a;
     }
@@ -517,20 +670,101 @@
     if (o.depth.look === 'color') a.push('--colormap', o.depth.cmap); else a.push('--grayscale');
     return a;
   }
+  /* ---- jobs: one tool works at a time, the others wait in a queue and start by themselves.
+     A job is the clips of a tool that weren't part of one yet, with the settings as they were when it was started
+     or put into the queue – so while one works, more clips can be added, other settings and another folder picked
+     and that put into the queue too (also for the same tool). They go on with the tools closed; the status bar shows
+     them (app.js), done ones until they are looked at. ---- */
+  const jobName = tab => (TITLE[tab] || [0, tab])[1];
+  function jobsChanged() { if (A && A.jobsChanged) A.jobsChanged(); }
+  // the clips of a tool that are in no job yet (added after one started, or new)
+  const freeItems = tab => T.items[tab].filter(x => !x.job && x.state !== 'done' && x.state !== 'run' && x.state !== 'queue');
+  function makeJob(tab) {
+    const items = freeItems(tab);
+    if (!items.length) return null;
+    const job = { id: (T.jid = (T.jid || 0) + 1), tab, items, o: pickO(OS()) };
+    // each clip goes with its own settings, or the ones for all – as they are now
+    items.forEach(x => { x.job = job.id; x.jo = pickO(x.o ? normO(x.o) : OS()); });
+    return job;
+  }
   async function startRun(tab) {
-    if (T.run) { A.toast('Another tool is still running.', true); return; }
-    if (tab === 'scenes') { runScenes(); return; }
-    if (tab === 'slowmo') { runSlowmo(); return; }
-    const todo = T.items[tab].filter(x => x.state !== 'done');
-    if (!todo.length) { A.toast(T.items[tab].length ? 'Everything is done – add more clips.' : 'Add clips first.', true); return; }
+    const job = makeJob(tab);
+    if (!job) { A.toast(T.items[tab].length ? 'Everything is done or waiting – add more clips.' : 'Add clips first.', true); return; }
+    if (T.busy) { queueJob(job); return; }
+    runJob(job);
+  }
+  async function runJob(job) {
+    T.busy = job.tab;
+    T.cur = job;
+    try {
+      if (job.tab === 'scenes') await runScenes(job);
+      else if (job.tab === 'slowmo') await runSlowmo(job);
+      else await runAi(job.tab, job);
+    } finally {
+      job.items.forEach(x => { if (x.job === job.id) { delete x.job; delete x.jo; if (x.state === 'queue') x.state = 'wait'; } });
+      T.busy = null;
+      T.run = null;
+      T.cur = null;
+      redraw(job.tab);
+      if (T.open) drawStart();
+      jobsChanged();
+      setTimeout(nextJob, 0);
+    }
+  }
+  function nextJob() {
+    if (T.busy || !T.queue.length) return;
+    const job = T.queue.shift();
+    job.items.forEach(x => { if (x.state === 'queue') x.state = 'wait'; });
+    runJob(job);
+  }
+  function queueJob(job) {
+    T.queue.push(job);
+    job.items.forEach(x => { x.state = 'queue'; });
+    redraw(job.tab);
+    A.toast(jobName(job.tab) + ': ' + A.plural(job.items.length, 'clip') + ' in the queue – starts by itself when ' + (T.queue.length > 1 ? 'the ones before are' : jobName(T.busy) + ' is') + ' done, with the settings as they are now.');
+    jobsChanged();
+  }
+  // a job (its id) or all jobs of a tool (its name) out of the queue
+  function unqueue(which) {
+    const out = T.queue.filter(j => j.id === which || j.tab === which);
+    if (!out.length) return;
+    T.queue = T.queue.filter(j => out.indexOf(j) < 0);
+    // what was changed for a clip while it waited stays its own setting
+    out.forEach(j => { j.items.forEach(x => { if (x.job === j.id) { if (x.o || JSON.stringify(x.jo) !== JSON.stringify(pickO(OS()))) x.o = x.jo; delete x.job; delete x.jo; if (x.state === 'queue') x.state = 'wait'; } }); redraw(j.tab); });
+    A.toast(out.length > 1 ? out.length + ' jobs taken out of the queue.' : jobName(out[0].tab) + ' (' + A.plural(out[0].items.length, 'clip') + ') taken out of the queue.');
+    jobsChanged();
+  }
+  // a run is over: kept for the status bar until it is looked at
+  function endRun(run) {
+    T.run = null;
+    T.recent = [{ tab: run.tab, ok: run.ok, fail: run.fail, stop: run.stop, at: Date.now(), seen: T.open && T.tab === run.tab }].concat(T.recent.filter(x => x.tab !== run.tab)).slice(0, 6);
+    jobsChanged();
+  }
+  function jobs() {
+    const out = { run: null, queue: T.queue.map(j => ({ id: j.id, tab: j.tab, name: jobName(j.tab), n: j.items.filter(x => T.items[j.tab].indexOf(x) >= 0).length })), recent: T.recent.filter(x => !x.seen).map(x => Object.assign({ name: jobName(x.tab) }, x)) };
+    const r = T.run;
+    if (r) {
+      const todo = r.todo || [], fin = todo.filter(x => /^(done|err|stop)$/.test(x.state)).length;
+      const cur = r.item && r.item.state === 'run' ? (r.item.pct || 0) : 0;
+      out.run = { tab: r.tab, name: jobName(r.tab), n: todo.length, i: Math.min(todo.length, fin + 1), pct: todo.length ? Math.min(100, (fin + cur / 100) / todo.length * 100) : 0, item: r.item ? r.item.src.name : '' };
+    } else if (T.busy) out.run = { tab: T.busy, name: jobName(T.busy), n: 0, i: 0, pct: 0, item: 'starting …' };
+    return out;
+  }
+  function seen(tab) { let ch = false; T.recent.forEach(x => { if (x.tab === tab && !x.seen) { x.seen = true; ch = true; } }); if (ch) jobsChanged(); }
+  async function runAi(tab, job) {
+    const todo = job.items.filter(x => x.state !== 'done' && T.items[tab].indexOf(x) >= 0);
+    if (!todo.length) return;
     const st = await checkEngine();
     if (!st || !st.ok || !st[tab]) { drawNote(st); A.toast('The AI tools aren\'t set up yet – see the note above.', true); return; }
-    const o = O();
-    // a model AMVerge already downloaded: copied over instead of downloaded again
-    const mi = modelInfo(tab);
-    if (mi && !mi.installed && mi.elsewhere) { try { A.toast('Copying ' + mi.name + ' from AMVerge …'); await L.aiModelCmd('download', mi.id); T.modelsP = null; T.models = null; } catch (e) { /* the tool downloads it itself */ } }
-    const run = T.run = { tab, stop: false, cancel: null, item: null, ok: 0, fail: 0 };
+    // a model AMVerge already downloaded: copied over instead of downloaded again (every model the clips use)
+    const copied = new Set();
+    for (const it of todo) {
+      const mi = modelInfo(tab, it.jo || job.o);
+      if (mi && !mi.installed && mi.elsewhere && !copied.has(mi.id)) { copied.add(mi.id); try { A.toast('Copying ' + mi.name + ' from AMVerge …'); await L.aiModelCmd('download', mi.id); T.modelsP = null; T.models = null; } catch (e) { /* the tool downloads it itself */ } }
+    }
+    const run = T.run = { tab, stop: false, cancel: null, item: null, ok: 0, fail: 0, todo };
     todo.forEach(x => { x.state = 'wait'; x.msg = ''; x.pct = 0; x.live = ''; });
+    jobsChanged();
     drawStart();
     for (const it of todo) {
       if (run.stop) break;
@@ -538,15 +772,16 @@
       it.state = 'run'; it.pct = 0; it.msg = 'Preparing …';
       redraw(tab);
       let tmp = null;
+      const o = it.jo || job.o;
       try {
-        const target = await L.toolTarget(it.src, tab, { where: o.where, dir: o.dir, suffix: tab === 'upscale' ? '_up' + upScale() + 'x' : '_depth' });
+        const target = await L.toolTarget(it.src, tab, { where: o.where, dir: o.dir, suffix: tab === 'upscale' ? '_up' + upScale(o) + 'x' : '_depth' });
         const prep = await L.toolInput(it.src, L.toolsTmp());
         tmp = prep.tmp;
         if (run.stop) throw Object.assign(new Error('Stopped'), { stopped: true });
         const vid = it.src.type === 'image' ? target.replace(/\.png$/i, '') + '.tmp.mp4' : target;
         it.msg = 'Starting …';
         redraw(tab);
-        const job = L.toolRun(tab, prep.input, vid, cliArgs(tab), ev => {
+        const job = L.toolRun(tab, prep.input, vid, cliArgs(tab, o), ev => {
           if (ev.preview) { it.live = Core.fileUrl(ev.preview) + '?t=' + Date.now(); if (T.tab === tab) drawPreview(); return; }
           it.pct = ev.pct; it.msg = /^Saved:/.test(ev.msg) ? 'Saving …' : ev.msg;
           if (T.tab === tab) { const row = $('#tlList .tl-it[data-id="' + it.id + '"]'); if (row) { const b = $('.tl-pg i', row), m = $('.tl-st small', row); if (b) b.style.width = it.pct + '%'; if (m) m.textContent = it.msg; } }
@@ -556,7 +791,7 @@
         run.cancel = null;
         it.out = it.src.type === 'image' ? await L.toolFrame(vid, target) : target;
         it.state = 'done'; it.pct = 100; run.ok++;
-        await toAe(tab, [it]);
+        await toAe(tab, [it], null, o);
       } catch (err) {
         it.state = err.stopped ? 'stop' : 'err';
         it.msg = err.message;
@@ -566,7 +801,7 @@
       }
       redraw(tab);
     }
-    T.run = null;
+    endRun(run);
     redraw(tab);
     A.toast((tab === 'upscale' ? 'Upscale' : 'Depth maps') + ': ' + A.plural(run.ok, 'clip') + ' done' + (run.fail ? ' · ' + run.fail + ' failed' : '') + (run.stop ? ' · stopped' : ''), !!run.fail && !run.ok);
     if (run.ok) L.scanAll();
@@ -643,32 +878,37 @@
     const card = $('#scCard');
     if (card && T.run && T.run.item === it) card.innerHTML = progCard(it);
   }
-  async function runScenes() {
-    const tab = 'scenes', o = O(), c = o.sc;
-    const todo = T.items[tab].filter(x => x.state !== 'done');
-    if (!todo.length) { A.toast(T.items[tab].length ? 'Everything is done – add more videos.' : 'Add videos first.', true); return; }
-    if (c.method === 'ai') {
+  async function runScenes(job) {
+    const tab = 'scenes', oOf = it => it.jo || job.o;
+    let todo = job.items.filter(x => x.state !== 'done' && T.items[tab].indexOf(x) >= 0);
+    if (!todo.length) return;
+    if (todo.some(it => oOf(it).sc.method === 'ai')) {
       const st = await checkEngine();
       if (!st || !st.ok || !st.scenes) { drawNote(st); A.toast('The AI isn\'t set up yet – see the note above (or use “Simple – no AI”).', true); return; }
     }
-    const clips = c.out === 'clips';
-    if (!clips && !A.CEP.available) { A.toast('Splitting and markers only work inside After Effects.', true); return; }
-    const exact = c.cut !== 'fast';
-    if (clips) {
-      // clips of an earlier cut in the same folders would mix with the new ones
-      const old = [];
-      todo.forEach(it => { old.push.apply(old, L.sceneClipsIn(scDir(it.src), Core.path.basename(it.src.path).replace(/\.[^.]+$/, ''), exact, it.src.path)); });
-      if (old.length && !window.confirm(A.plural(old.length, 'clip') + ' from an earlier cut of ' + (todo.length > 1 ? 'these videos' : 'this video') + ' are already there:\n' + Core.path.dirname(old[0]) + '\n\nThey are deleted and replaced by the new cut. Continue?')) return;
-      old.forEach(p => L.removeFile(p));
+    // splitting a layer / markers: only inside After Effects
+    if (!A.CEP.available) {
+      const no = todo.filter(it => oOf(it).sc.out !== 'clips');
+      no.forEach(it => { it.state = 'err'; it.msg = 'Splitting and markers only work inside After Effects'; });
+      todo = todo.filter(it => no.indexOf(it) < 0);
+      if (!todo.length) { redraw(tab); A.toast('Splitting and markers only work inside After Effects.', true); return; }
     }
-    const aeStep = clips ? (c.ae !== 'none' && A.CEP.available) : true;
+    // clips of an earlier cut in the same folders would mix with the new ones
+    const old = [];
+    todo.forEach(it => { const c = oOf(it).sc; if (c.out === 'clips') old.push.apply(old, L.sceneClipsIn(scDir(it.src, oOf(it)), Core.path.basename(it.src.path).replace(/\.[^.]+$/, ''), c.cut !== 'fast', it.src.path)); });
+    if (old.length && !window.confirm(A.plural(old.length, 'clip') + ' from an earlier cut of ' + (todo.length > 1 ? 'these videos' : 'this video') + ' are already there:\n' + Core.path.dirname(old[0]) + '\n\nThey are deleted and replaced by the new cut. Continue?')) return;
+    old.forEach(p => L.removeFile(p));
     const run = T.run = { tab, stop: false, cancel: null, item: null, ok: 0, fail: 0, todo };
     todo.forEach(x => { x.state = 'wait'; x.msg = ''; x.pct = 0; x.out = ''; x.prog = null; });
+    jobsChanged();
     drawStart();
     const tick = setInterval(() => { if (run.item) drawProg(run.item); }, 1000);
     try {
       for (const it of todo) {
         if (run.stop) break;
+        // every video with its own settings (or the ones for all, as they were when it was started / queued)
+        const o = oOf(it), c = o.sc, clips = c.out === 'clips', exact = c.cut !== 'fast';
+        const aeStep = clips ? (c.ae !== 'none' && A.CEP.available) : true;
         run.item = it;
         it.state = 'run';
         progStart(it, ['detect'].concat(clips ? ['cut'] : [], aeStep ? ['ae'] : []));
@@ -685,7 +925,7 @@
           if (plan.dropped) extra.push(A.plural(plan.dropped, 'single-frame scene') + ' deleted');
           if (clips) {
             const name = Core.path.basename(it.src.path).replace(/\.[^.]+$/, '');
-            const dir = scDir(it.src);
+            const dir = scDir(it.src, o);
             progEv(it, { phase: 'cut', pct: 0, clips: plan.ranges.length, clip: 0 });
             const job = L.cutScenes(it.src.path, plan, { dir, name, exact, fps: d.fps, drop1: c.one !== 'keep' }, ev => progEv(it, ev));
             run.cancel = job.cancel;
@@ -738,10 +978,10 @@
         redraw(tab);
       }
     } finally { clearInterval(tick); }
-    T.run = null;
+    endRun(run);
     redraw(tab);
     A.toast('Scene cut: ' + A.plural(run.ok, 'video') + ' done' + (run.fail ? ' · ' + run.fail + ' failed' : '') + (run.stop ? ' · stopped' : ''), !!run.fail && !run.ok);
-    if (run.ok && clips) L.scanAll();
+    if (run.ok && todo.some(it => oOf(it).sc.out === 'clips')) L.scanAll();
   }
   function stopRun() {
     T.items.slowmo.forEach(x => { if (x.testJob) x.testJob.cancel(); });
@@ -749,11 +989,19 @@
     T.run.stop = true;
     if (T.run.cancel) T.run.cancel();
   }
-  function redraw(tab) { if (T.open && T.tab === tab) { drawItems(); drawPreview(); drawStart(); } }
+  function redraw(tab) { if (T.open && T.tab === tab) { drawItems(); drawPreview(); drawScope(); drawStart(); } }
+  function drawScope() {
+    const sc = $('#tlScope'), ec = $('#tlEc');
+    if (!sc || !ec) return;
+    const h = scopeHtml();
+    if (sc.innerHTML !== h) sc.innerHTML = h;
+    ec.classList.toggle('locked', scopeLocked());
+    if (T.ecSrc !== O() && !ec.contains(document.activeElement)) ec.innerHTML = aiGroups();
+  }
 
   // the result into After Effects (import / add above the layer / replace the layer's footage)
-  async function toAe(kind, items, extra) {
-    const mode = O().ae[kind];
+  async function toAe(kind, items, extra, o) {
+    const mode = (o || O()).ae[kind];
     if (mode === 'none' || !A.CEP.available) return;
     const r = await A.jsx('tfLib_toolResult', { mode, kind, tail: extra && extra.tail || 0, items: items.map(it => ({ path: it.out, name: Core.path.basename(it.out).replace(/\.[^.]+$/, ''), src: it.src.ae || null, segs: it.src.segs || null })) });
     if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return; }
@@ -762,7 +1010,7 @@
 
   /* ================= Slow motion (AI frame interpolation for anime) ================= */
   const smItem = () => { const l = T.items.slowmo; return l.find(x => x.id === T.sel.slowmo) || l[0] || null; };
-  const smOpts = () => { const c = O().sm; return { model: c.model, mode: c.mode, factor: +c.factor, fps: +c.fps, dup: +c.dup, codec: c.codec, scale: +c.scale, cuts: 'auto' }; };
+  const smOpts = o => { const c = (o || O()).sm; return { model: c.model, mode: c.mode, factor: +c.factor, fps: +c.fps, dup: +c.dup, codec: c.codec, scale: +c.scale, cuts: 'auto' }; };
   const num = v => (+v).toFixed(3).replace(/\.?0+$/, '');
   // seconds: "12.5", "1:02.5" – '' = not set
   const parseT = v => { v = String(v || '').trim().replace(',', '.'); if (!v) return null; const p = v.split(':').map(Number); return p.some(x => isNaN(x)) ? NaN : p.reduce((t, x) => t * 60 + x, 0); };
@@ -924,18 +1172,18 @@
       if (T.open && T.tab === 'slowmo') drawPreview();
     }
   }
-  async function runSlowmo() {
-    const tab = 'slowmo', o = O();
-    const todo = T.items[tab].filter(x => x.state !== 'done');
-    if (!todo.length) { A.toast(T.items[tab].length ? 'Everything is done – add more clips.' : 'Add clips first.', true); return; }
+  async function runSlowmo(job) {
+    const tab = 'slowmo';
+    const todo = job.items.filter(x => x.state !== 'done' && T.items[tab].indexOf(x) >= 0);
+    if (!todo.length) return;
     if (T.items[tab].some(x => x.testing)) { A.toast('A test is still running.', true); return; }
     const st = await checkEngine();
     if (!st || !st.torch) { drawNote(st); A.toast('The AI isn’t set up yet – see the note above.', true); return; }
     if (!(await smModels())) return;
-    const slow = o.sm.mode !== 'fps', k = slow ? +o.sm.factor : 1;
-    const suffix = slow ? '_slow' + o.sm.factor + 'x' : '_' + o.sm.fps + 'fps', ext = o.sm.codec === 'h264' ? '.mp4' : '.mov';
-    const run = T.run = { tab, stop: false, cancel: null, item: null, ok: 0, fail: 0 };
+    const slow0 = todo.every(it => (it.jo || job.o).sm.mode !== 'fps');
+    const run = T.run = { tab, stop: false, cancel: null, item: null, ok: 0, fail: 0, todo };
     todo.forEach(x => { x.state = 'wait'; x.msg = ''; x.pct = 0; x.live = ''; });
+    jobsChanged();
     drawStart();
     for (const it of todo) {
       if (run.stop) break;
@@ -944,6 +1192,8 @@
       redraw(tab);
       let tmp = null;
       const live = Core.path.join(L.toolsTmp(), 'slowmo-live-' + it.id + '.jpg');
+      const o = it.jo || job.o, slow = o.sm.mode !== 'fps', k = slow ? +o.sm.factor : 1;
+      const suffix = slow ? '_slow' + o.sm.factor + 'x' : '_' + o.sm.fps + 'fps', ext = o.sm.codec === 'h264' ? '.mp4' : '.mov';
       try {
         const target = await L.toolTarget(it.src, 'slowmo', { where: o.where, dir: o.dir, suffix, ext });
         const prep = await L.toolInput(it.src, L.toolsTmp());
@@ -955,7 +1205,7 @@
         if (durS && r.layer) durS += 0.3;
         if (durS && dur && startS + durS >= dur) durS = 0;
         const t0 = Date.now();
-        const job = L.interpRun(prep.input, target, Object.assign(smOpts(), { startS, durS, audio: !slow, live }), ev => {
+        const job = L.interpRun(prep.input, target, Object.assign(smOpts(o), { startS, durS, audio: !slow, live }), ev => {
           if (ev.preview) { it.live = Core.fileUrl(ev.preview) + '?t=' + Date.now(); if (T.tab === tab && T.run && T.run.item === it) drawPreview(); return; }
           const el = (Date.now() - t0) / 1000;
           it.pct = ev.pct;
@@ -968,7 +1218,7 @@
         it.out = target; it.res = res;
         it.doneMsg = smInfo(res);
         it.state = 'done'; it.pct = 100; run.ok++;
-        await smToAe(it, res, k);
+        await smToAe(it, res, k, o);
       } catch (err) {
         it.state = err.stopped ? 'stop' : 'err';
         it.msg = err.message;
@@ -980,14 +1230,14 @@
       }
       redraw(tab);
     }
-    T.run = null;
+    endRun(run);
     redraw(tab);
-    A.toast((slow ? 'Slow motion' : 'Smoother') + ': ' + A.plural(run.ok, 'clip') + ' done' + (run.fail ? ' · ' + run.fail + ' failed' : '') + (run.stop ? ' · stopped' : ''), !!run.fail && !run.ok);
+    A.toast((slow0 ? 'Slow motion' : 'Smoother') + ': ' + A.plural(run.ok, 'clip') + ' done' + (run.fail ? ' · ' + run.fail + ' failed' : '') + (run.stop ? ' · stopped' : ''), !!run.fail && !run.ok);
     if (run.ok) L.scanAll();
   }
   // into After Effects: replace / add above the layer with Time Stretch k × 100 %, starting on the same frame
-  async function smToAe(it, res, k) {
-    const mode = O().ae.slowmo;
+  async function smToAe(it, res, k, o) {
+    const mode = (o || O()).ae.slowmo;
     if (mode === 'none' || !A.CEP.available) return;
     const r = await A.jsx('tfLib_slowmoResult', { mode, items: [{ path: it.out, name: Core.path.basename(it.out).replace(/\.[^.]+$/, ''), src: it.src.ae || null, segs: it.src.segs || null, k, a: res.start_s, dur: res.dur, fps: res.fps }] });
     if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return; }
@@ -1010,12 +1260,23 @@
     'Walkie-talkie': { hp: 600, lp: 2600, pkF: 1800, pkG: 10, drive: 65, comp: 85, noise: 30, mono: true },
     'Megaphone': { hp: 700, lp: 4000, pkF: 2000, pkG: 9, drive: 55, comp: 75, noise: 5, mono: true },
     'Gramophone': { hp: 500, lp: 4000, pkF: 1400, pkG: 6, drive: 15, comp: 30, noise: 45, mono: true },
+    'Car radio': { hp: 120, lp: 9000, pkF: 1800, pkG: 3, drive: 6, comp: 45, noise: 0, mono: false },
+    'Old TV': { hp: 250, lp: 5000, pkF: 2000, pkG: 5, drive: 18, comp: 50, noise: 12, mono: true },
+    'Video call': { hp: 200, lp: 7000, pkF: 2200, pkG: 4, drive: 5, comp: 60, noise: 2, mono: true },
+    'Intercom': { hp: 500, lp: 3000, pkF: 1600, pkG: 8, drive: 40, comp: 75, noise: 15, mono: true },
+    'Cassette': { hp: 80, lp: 8000, pkF: 900, pkG: 2, drive: 12, comp: 35, noise: 25, mono: false },
+    'Headphones (leak)': { hp: 1200, lp: 7000, pkF: 3500, pkG: 6, drive: 10, comp: 40, noise: 0, mono: false },
+    'PA system': { hp: 350, lp: 5000, pkF: 2200, pkG: 6, drive: 25, comp: 70, noise: 4, mono: true },
+    'Film projector': { hp: 300, lp: 4500, pkF: 1200, pkG: 4, drive: 20, comp: 40, noise: 35, mono: true },
     'Through a door': { hp: 40, lp: 1400, pkF: 500, pkG: 2, drive: 0, comp: 15, noise: 0, mono: true },
     'Through a wall': { hp: 20, lp: 500, pkF: 400, pkG: 3, drive: 0, comp: 20, noise: 0, mono: true },
-    'Underwater': { hp: 20, lp: 750, pkF: 400, pkG: 5, drive: 0, comp: 35, noise: 4, mono: true }
+    'Underwater': { hp: 20, lp: 750, pkF: 400, pkG: 5, drive: 0, comp: 35, noise: 4, mono: true },
+    'Through the floor': { hp: 20, lp: 320, pkF: 400, pkG: 8, drive: 0, comp: 30, noise: 0, mono: true },
+    'In a closet': { hp: 20, lp: 2000, pkF: 700, pkG: 2, drive: 0, comp: 10, noise: 0, mono: false }
   };
-  const SP_GROUPS = [['Device', ['Natural', 'Phone call', 'Smartphone', 'Laptop', 'TV', 'Old radio', 'Pocket radio', 'Walkie-talkie', 'Megaphone', 'Gramophone']],
-    ['Muffled', ['Through a door', 'Through a wall', 'Underwater']]];
+  const SP_GROUPS = [['Device', ['Natural', 'Phone call', 'Smartphone', 'Video call', 'Laptop', 'TV', 'Old TV', 'Car radio', 'Old radio', 'Pocket radio', 'Walkie-talkie', 'Intercom',
+    'Megaphone', 'PA system', 'Gramophone', 'Cassette', 'Film projector', 'Headphones (leak)']],
+    ['Muffled', ['Through a door', 'Through a wall', 'Through the floor', 'In a closet', 'Underwater']]];
   const ROOMS = {
     'Dry': { rt: 0.2, damp: 50, pre: 0, wet: 0 },
     'Car': { rt: 0.15, damp: 80, pre: 1, wet: 15 },
@@ -1032,7 +1293,19 @@
     'Church': { rt: 3.4, damp: 40, pre: 35, wet: 45 },
     'Cave': { rt: 2.8, damp: 55, pre: 40, wet: 50 },
     'Street': { rt: 0.6, damp: 60, pre: 18, wet: 12 },
-    'Open field': { rt: 0.3, damp: 75, pre: 25, wet: 5 }
+    'Open field': { rt: 0.3, damp: 75, pre: 25, wet: 5 },
+    'Classroom': { rt: 0.8, damp: 45, pre: 10, wet: 24 },
+    'Gym': { rt: 2.2, damp: 30, pre: 25, wet: 38 },
+    'Train': { rt: 0.35, damp: 70, pre: 3, wet: 16 },
+    'Elevator': { rt: 0.3, damp: 25, pre: 2, wet: 26 },
+    'Closet': { rt: 0.15, damp: 85, pre: 1, wet: 20 },
+    'Parking garage': { rt: 2.6, damp: 20, pre: 18, wet: 42 },
+    'Swimming pool': { rt: 2.8, damp: 15, pre: 15, wet: 44 },
+    'Shrine': { rt: 1.6, damp: 50, pre: 20, wet: 30 },
+    'Forest': { rt: 0.9, damp: 80, pre: 30, wet: 14 },
+    'Mountains': { rt: 3.6, damp: 70, pre: 75, wet: 30 },
+    'Rooftop': { rt: 0.4, damp: 70, pre: 30, wet: 8 },
+    'Snow': { rt: 0.2, damp: 95, pre: 20, wet: 4 }
   };
   /* Looks (Simple): [name, what it sounds like, { sp: device, amt: its strength, rm: room, wet: how much room,
      d: metres away, dir: degrees (0 in front, 90 right, -90 left), far: how much distance dulls it }] */
@@ -1045,7 +1318,15 @@
       ['Walkie-talkie', 'Radio talk, crackling', { sp: 'Walkie-talkie', rm: 'Dry', wet: 0, d: 0.5 }],
       ['Megaphone', 'Shouted through a megaphone, outside', { sp: 'Megaphone', rm: 'Street', wet: 22, d: 10 }],
       ['Announcement', 'Loudspeakers in a station or an arena', { sp: 'Megaphone', amt: 55, rm: 'Arena', wet: 40, d: 25, far: 30 }],
-      ['Record player', 'Old music from a gramophone', { sp: 'Gramophone', rm: 'Living room', wet: 18, d: 2, dir: 20 }]
+      ['Record player', 'Old music from a gramophone', { sp: 'Gramophone', rm: 'Living room', wet: 18, d: 2, dir: 20 }],
+      ['Video call', 'A voice in a video call', { sp: 'Video call', rm: 'Dry', wet: 0, d: 0.6 }],
+      ['Old TV', 'An old tube TV in a quiet room', { sp: 'Old TV', rm: 'Living room', wet: 22, d: 3, dir: -20 }],
+      ['Car radio', 'Music from the car speakers, sitting inside', { sp: 'Car radio', rm: 'Car', wet: 12, d: 0.8, dir: 30 }],
+      ['Intercom', 'A door intercom or an old buzzer', { sp: 'Intercom', rm: 'Dry', wet: 0, d: 0.4 }],
+      ['Cassette', 'A walkman or a tape recording', { sp: 'Cassette', rm: 'Dry', wet: 0, d: 0.5 }],
+      ['School PA', 'An announcement over the school speakers', { sp: 'PA system', rm: 'Hallway', wet: 34, d: 8, far: 40 }],
+      ['Old film', 'The soundtrack of an old film projector', { sp: 'Film projector', rm: 'Small room', wet: 12, d: 2 }],
+      ['Headphones leak', 'Music leaking from someone else\'s headphones', { sp: 'Headphones (leak)', rm: 'Train', wet: 10, d: 1, dir: 40 }]
     ]],
     ['Place', [
       ['Next room', 'Behind the wall', { sp: 'Through a wall', rm: 'Small room', wet: 28, d: 3, dir: 60 }],
@@ -1059,13 +1340,32 @@
       ['Cave', 'Deep echo', { rm: 'Cave', wet: 50, d: 6 }],
       ['Street', 'Outside between houses', { rm: 'Street', wet: 14, d: 8 }],
       ['Far away', 'Outside, across a field', { rm: 'Open field', wet: 8, d: 40, far: 85 }],
-      ['Underwater', 'Below the surface', { sp: 'Underwater', rm: 'Small room', wet: 15, d: 1 }]
+      ['Underwater', 'Below the surface', { sp: 'Underwater', rm: 'Small room', wet: 15, d: 1 }],
+      ['Classroom', 'A school classroom', { rm: 'Classroom', wet: 24, d: 4 }],
+      ['Gym', 'A sports hall', { rm: 'Gym', wet: 38, d: 10 }],
+      ['Train', 'Inside a train or a subway', { rm: 'Train', wet: 16, d: 1.5, dir: 30 }],
+      ['Elevator', 'A small metal box', { rm: 'Elevator', wet: 26, d: 1 }],
+      ['Parking garage', 'Concrete, a long booming echo', { rm: 'Parking garage', wet: 42, d: 8 }],
+      ['Swimming pool', 'An indoor pool hall', { rm: 'Swimming pool', wet: 44, d: 6 }],
+      ['Shrine', 'A wooden shrine or temple hall', { rm: 'Shrine', wet: 30, d: 5 }],
+      ['Forest', 'Outside among trees', { rm: 'Forest', wet: 14, d: 8, far: 50 }],
+      ['Mountains', 'Calling across a valley', { rm: 'Mountains', wet: 30, d: 60, far: 70 }],
+      ['Rooftop', 'Up on a roof under the open sky', { rm: 'Rooftop', wet: 8, d: 4 }],
+      ['Snow', 'Dead quiet – snow swallows the sound', { rm: 'Snow', wet: 4, d: 3, far: 80 }],
+      ['In a closet', 'Hiding in a closet, close and muffled', { sp: 'In a closet', rm: 'Closet', wet: 20, d: 0.6 }],
+      ['Party next door', 'Only the bass comes through the floor', { sp: 'Through the floor', rm: 'Small room', wet: 20, d: 4, dir: 70 }]
     ]],
     ['Mood', [
       ['As it is', 'The sound itself, a little in front of you', { rm: 'Dry', wet: 0, d: 1.5 }],
       ['Thoughts', 'An inner voice – close, with a little room', { rm: 'Small room', wet: 14, d: 0.4 }],
       ['Flashback', 'A memory – old and echoing', { sp: 'Gramophone', amt: 40, rm: 'Church', wet: 46, d: 3 }],
-      ['Dream', 'Soft and floating', { sp: 'Through a door', amt: 35, rm: 'Concert hall', wet: 55, d: 4 }]
+      ['Dream', 'Soft and floating', { sp: 'Through a door', amt: 35, rm: 'Concert hall', wet: 55, d: 4 }],
+      ['Memory fading', 'A memory that slips away', { sp: 'Through a door', amt: 50, rm: 'Church', wet: 55, d: 5 }],
+      ['Slow-motion moment', 'The world goes muffled and far away', { sp: 'Through a wall', amt: 60, rm: 'Concert hall', wet: 45, d: 3 }],
+      ['Dazed', 'Muffled, as if knocked down', { sp: 'Underwater', amt: 70, rm: 'Small room', wet: 30, d: 1 }],
+      ['Ghost', 'A spirit voice – thin, hollow and far', { sp: 'Phone call', amt: 35, rm: 'Cave', wet: 60, d: 6 }],
+      ['Telepathy', 'A voice right inside your head', { sp: 'Laptop', amt: 25, rm: 'Bathroom', wet: 28, d: 0.3 }],
+      ['Echo of a name', 'A call that rings out far away', { rm: 'Mountains', wet: 50, d: 30, far: 60 }]
     ]]
   ];
   const LOOK = Object.create(null);
@@ -1076,22 +1376,22 @@
     m: v => (v > 0.0001 ? '+' : '') + v.toFixed(1) + ' m'
   };
   const P = {
-    hp: { l: 'Low cut', min: 20, max: 1200, log: 1, f: 'hz', g: 'r' },
-    lp: { l: 'High cut', min: 300, max: 20000, log: 1, f: 'hz', g: 'r' },
-    pkF: { l: 'Mid frequency', min: 400, max: 5000, log: 1, f: 'hz', g: 'r' },
-    pkG: { l: 'Mid boost', min: -6, max: 12, step: 0.5, f: 'db', g: 'r' },
-    drive: { l: 'Distortion', min: 0, max: 100, step: 1, f: 'pc', g: 'r' },
+    hp: { l: 'Low Cut', min: 20, max: 1200, log: 1, f: 'hz', g: 'r' },
+    lp: { l: 'High Cut', min: 300, max: 20000, log: 1, f: 'hz', g: 'r' },
+    pkF: { l: 'Presence', min: 400, max: 5000, log: 1, f: 'hz', g: 'r' },
+    pkG: { l: 'Presence Gain', min: -6, max: 12, step: 0.5, f: 'db', g: 'r' },
+    drive: { l: 'Drive', min: 0, max: 100, step: 1, f: 'pc', g: 'r' },
     comp: { l: 'Compression', min: 0, max: 100, step: 1, f: 'pc', g: 'r' },
-    noise: { l: 'Hiss & crackle', min: 0, max: 100, step: 1, f: 'pc', g: 'r' },
-    pan: { l: 'Stereo width', min: 0, max: 100, step: 1, f: 'pc', g: 'p', only: 'st' },
-    dist: { l: 'Quieter with distance', min: 0, max: 100, step: 1, f: 'pc', g: 'p' },
-    air: { l: 'Duller with distance', min: 0, max: 100, step: 1, f: 'pc', g: 'p' },
-    rt: { l: 'How long the room rings', min: 0.1, max: 4, step: 0.05, f: 's', g: 'h' },
-    damp: { l: 'Soft walls (duller ring)', min: 0, max: 100, step: 1, f: 'pc', g: 'h' },
-    pre: { l: 'Size (delay before the ring)', min: 0, max: 80, step: 1, f: 'ms', g: 'h' },
+    noise: { l: 'Noise', min: 0, max: 100, step: 1, f: 'pc', g: 'r' },
+    pan: { l: 'Stereo Width', min: 0, max: 100, step: 1, f: 'pc', g: 'p', only: 'st' },
+    dist: { l: 'Distance Falloff', min: 0, max: 100, step: 1, f: 'pc', g: 'p' },
+    air: { l: 'Air Absorption', min: 0, max: 100, step: 1, f: 'pc', g: 'p' },
+    rt: { l: 'Decay', min: 0.1, max: 4, step: 0.05, f: 's', g: 'h' },
+    damp: { l: 'Damping', min: 0, max: 100, step: 1, f: 'pc', g: 'h' },
+    pre: { l: 'Pre-delay', min: 0, max: 80, step: 1, f: 'ms', g: 'h' },
     // the two that are on the main page (g 's'): how much of the room, and how loud
-    wet: { l: 'How much room you hear', min: 0, max: 100, step: 1, f: 'pc', g: 's' },
-    vol: { l: 'Volume', min: -24, max: 12, step: 0.5, f: 'db', g: 's' }
+    wet: { l: 'Room Mix', min: 0, max: 100, step: 1, f: 'pc', g: 's' },
+    vol: { l: 'Gain', min: -24, max: 36, step: 0.5, f: 'db', g: 's' }
   };
   const RANGES = [['5', '5 m'], ['10', '10 m'], ['25', '25 m'], ['50', '50 m'], ['100', '100 m']];
   const SDEF = Object.assign({}, SPEAKERS['Natural'], ROOMS['Small room'], {
@@ -1100,10 +1400,16 @@
     amt: 100,      // how strongly "what plays it" colors the sound (0 = natural … 100 = the full preset)
     ui: 'simple',  // simple | adv
     look: 'As it is', str: 100,   // Simple: the look, and how strong it is
-    det: ''        // Advanced: the sections whose details are open (letters p r h o)
+    det: '',       // (before 1.19)
+    tw: 'psro',    // twirl-down groups that are open: p position, s source, f its character, r room, o output
+    pgc: '',       // preset groups that are folded (names, separated by |)
+    upre: '',      // your own preset that is set
+    ir: ''         // your own impulse response (a file) instead of the room
   });
   // sliders that can be animated (the others rebuild the reverb or the distortion curve)
-  const ANIM = ['hp', 'lp', 'pkF', 'pkG', 'comp', 'noise', 'pan', 'dist', 'air', 'pre', 'wet', 'vol'];
+  const ANIM = ['str', 'hp', 'lp', 'pkF', 'pkG', 'comp', 'noise', 'pan', 'dist', 'air', 'pre', 'wet', 'vol'];
+  // what the Strength of a look changes (animated Strength: these follow it)
+  const STR_KEYS = ['hp', 'lp', 'pkF', 'pkG', 'comp', 'noise', 'wet'];
   const SND = { S: null, ctx: null, ch: null, buf: null, src: null, nsrc: null, startAt: 0, off: 0, playing: false, peaks: null, file: null, rec: false, recLast: -1, ksel: new Set(), busy: false, irT: 0, raf: 0, drag: null };
 
   function SS() {
@@ -1137,6 +1443,12 @@
     };
   }
   const curves = {};
+  // the output never goes over ~-0.2 dBFS: straight up to -0.9 dB, then a soft knee
+  const CEIL = (() => {
+    const n = 4097, c = new Float32Array(n), k = 0.9, r = 0.0977;
+    for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1, a = Math.abs(x); c[i] = a <= k ? x : Math.sign(x) * (k + r * Math.tanh((a - k) / r)); }
+    return c;
+  })();
   function curve(dr) {
     const k = 1 + dr * 29, key = Math.round(k * 10);
     if (curves[key]) return curves[key];
@@ -1144,15 +1456,120 @@
     for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; c[i] = Math.tanh(k * x) / m; }
     return (curves[key] = c);
   }
-  function makeIR(c, rt, damp) {
-    const sr = c.sampleRate, len = Math.max(0.12, rt * 1.25) * sr | 0, b = c.createBuffer(2, len, sr), dm = damp / 100, er = 0.006 + Math.min(0.05, rt * 0.03);
+  /* The room's impulse response: early reflections from its real shape (image sources of a box room – the walls,
+     floor and ceiling, up to the 3rd–6th bounce, each one later, quieter and duller), then the diffuse tail.
+     A room size [length, width, height in m]; o = open sky (only the ground and walls), g = only the ground,
+     f = trees around, m = far echoes from mountain sides. */
+  const ROOM_DIM = {
+    'Car': [2.6, 1.5, 1.2], 'Small room': [3.6, 3, 2.5], 'Living room': [5.5, 4.2, 2.6], 'Office': [7, 5.5, 2.9], 'Bathroom': [2.6, 2.1, 2.5],
+    'Hallway': [14, 1.8, 2.7], 'Stairwell': [4, 3, 14], 'Tunnel': [60, 5, 4.5], 'Concert hall': [40, 25, 16], 'Warehouse': [45, 30, 10],
+    'Arena': [80, 60, 25], 'Church': [45, 18, 20], 'Cave': [30, 15, 10], 'Street': [80, 14, 0, 'o'], 'Open field': [0, 0, 0, 'g'],
+    'Classroom': [9, 7, 3], 'Gym': [30, 18, 9], 'Train': [20, 2.8, 2.3], 'Elevator': [2, 1.6, 2.4], 'Closet': [1.2, 0.8, 2.4],
+    'Parking garage': [50, 30, 2.6], 'Swimming pool': [30, 15, 7], 'Shrine': [10, 8, 6], 'Forest': [0, 0, 0, 'f'], 'Mountains': [0, 0, 0, 'm'],
+    'Rooftop': [0, 0, 0, 'g'], 'Snow': [0, 0, 0, 'g']
+  };
+  // a box room for a reverb time (when the values are your own): Sabine, a cube a bit longer than wide
+  function roomFor(rm, rt, dm) {
+    const pr = ROOMS[rm], d = ROOM_DIM[rm];
+    if (d && pr && Math.abs(rt - pr.rt) <= pr.rt * 0.5) return d;
+    if (rm === 'Dry') return null;
+    const al = 0.08 + 0.6 * dm, a = Math.max(1.2, Math.min(40, rt * 6 * al / 0.161));
+    return [a * 1.4, a, Math.max(2.2, a * 0.6)];
+  }
+  function earlyRefl(c, rt, dm, rm, len) {
+    const sr = c.sampleRate, out = [new Float32Array(len), new Float32Array(len)], D = roomFor(rm, rt, dm);
+    if (!D) return { out, tmix: 0.006, n: 0 };
+    const beta = Math.sqrt(1 - Math.min(0.92, 0.06 + 0.72 * dm));
+    let n = 0, tmix = 0.02;
+    const tap = (t, amp, az, ord) => {
+      // a reflection: later by its way, from its side (level + 0.33 ms between the ears), duller each bounce
+      const sn = Math.sin(az), rear = Math.cos(az) < 0 ? 0.8 : 1, tau = 0.00004 + 0.00009 * ord * (0.4 + dm);
+      for (let ch = 0; ch < 2; ch++) {
+        const g = Math.sqrt(0.5 * (1 + (ch ? -sn : sn))) * amp * rear, t0 = t + (ch ? Math.max(0, sn) : Math.max(0, -sn)) * 0.00033;
+        const i0 = Math.round(t0 * sr), w = Math.max(1, Math.round(tau * sr * 4)), d = out[ch];
+        for (let j = 0; j < w && i0 + j < len; j++) d[i0 + j] += g * Math.exp(-j / (tau * sr)) / (tau * sr);
+      }
+      n++;
+    };
+    const f = D[3];
+    if (f === 'g' || f === 'f' || f === 'm') {
+      // the ground under you: source 3 m in front, 1.5 m high, ears at 1.6 m
+      const dd = Math.hypot(3, 0.1), dg = Math.hypot(3, 3.1);
+      tap((dg - dd) / 343, 0.7 * beta * dd / dg, 0, 1);
+      const r = rng(331);
+      if (f === 'f') for (let k = 0; k < 26; k++) { const t = 0.02 + Math.pow(r(), 1.6) * 0.22; tap(t, (0.35 + r() * 0.3) * Math.exp(-t * 9) * beta, (r() * 2 - 1) * Math.PI, 3); }
+      if (f === 'm') for (let k = 0; k < 4; k++) { const t = 0.35 + k * 0.32 + r() * 0.15; tap(t, (0.55 - k * 0.11) * beta, (r() * 2 - 1) * 1.3, 6); }
+      return { out, tmix: f === 'm' ? 0.06 : 0.03, n };
+    }
+    const [Lx, Ly, Lz] = D, open = f === 'o';
+    // in the room: ears 1.6 m high (lower in a car), the source in front of you, 2.5 m away or less
+    const R = [Lx * 0.5 - Math.min(1.25, Lx * 0.2), Ly * 0.45, open ? 1.6 : Math.min(1.6, Lz * 0.6)];
+    const Sx = [Lx * 0.5 + Math.min(1.25, Lx * 0.2), Ly * 0.55, open ? 1.5 : Math.min(1.5, Lz * 0.5)];
+    const d0 = Math.hypot(Sx[0] - R[0], Sx[1] - R[1], Sx[2] - R[2]);
+    const tmax = Math.min(len / sr - 0.002, 0.06 + Math.min(0.12, rt * 0.04));
+    const img = (k, s, L) => (k % 2 === 0 ? k * L + s : (k + 1) * L - s);
+    const N = k => Math.min(8, Math.ceil(tmax * 343 / Math.max(0.5, k)) + 1);
+    const nx = N(Lx), ny = N(Ly), nz = open ? 1 : N(Lz);
+    for (let i = -nx; i <= nx; i++) for (let j = -ny; j <= ny; j++) for (let k = open ? -1 : -nz; k <= (open ? 0 : nz); k++) {
+      const ord = Math.abs(i) + Math.abs(j) + Math.abs(k);
+      if (!ord || ord > 12) continue;
+      const v = [img(i, Sx[0], Lx) - R[0], img(j, Sx[1], Ly) - R[1], (open ? (k ? -Sx[2] : Sx[2]) : img(k, Sx[2], Lz)) - R[2]];
+      const dist = Math.hypot(v[0], v[1], v[2]), t = (dist - d0) / 343;
+      if (t <= 0 || t > tmax) continue;
+      const amp = Math.pow(beta, ord) * d0 / dist;
+      if (amp < 0.004) continue;
+      tap(t, amp, Math.atan2(v[1], v[0]), ord);
+    }
+    // where single echoes turn into the diffuse tail: about √(volume) ms
+    tmix = Math.max(0.006, Math.min(0.15, Math.sqrt(Lx * Ly * Math.max(3, Lz || 3)) / 1000));
+    return { out, tmix, n };
+  }
+  function makeIR(c, rt, damp, rm) {
+    const sr = c.sampleRate, len = Math.max(0.12, rt * 1.25) * sr | 0, b = c.createBuffer(2, len, sr), dm = damp / 100;
+    const ER = earlyRefl(c, rt, dm, rm === undefined ? SS().rm : rm, len);
+    // the tail takes over where the reflections thin out, as loud as they are there (their RMS just before)
+    let tl = 1;
+    const tm = ER.n ? ER.tmix : 0.006;
+    if (ER.n) {
+      const i0 = Math.max(1, Math.round(tm * 0.5 * sr)), i1 = Math.min(len, Math.max(i0 + 8, Math.round(tm * 1.1 * sr)));
+      let e2 = 0;
+      for (let ch = 0; ch < 2; ch++) { const e = ER.out[ch]; for (let i = i0; i < i1; i++) e2 += e[i] * e[i]; }
+      const erRms = Math.sqrt(e2 / (2 * (i1 - i0)));
+      tl = Math.max(0.02, Math.min(1.5, erRms / (0.5 * Math.exp(-6.9 * tm / rt))));
+    }
     for (let chn = 0; chn < 2; chn++) {
-      const d = b.getChannelData(chn), r = rng(11 + chn * 97), f0 = 16000 - 11000 * dm, k = (1 + dm * 5) / rt * 1.5;
+      const d = b.getChannelData(chn), r = rng(11 + chn * 97), f0 = 16000 - 11000 * dm, k = (1 + dm * 5) / rt * 1.5, e = ER.out[chn];
       let y = 0;
-      for (let i = 0; i < len; i++) { const t = i / sr, fc = Math.max(300, f0 * Math.exp(-t * k)), a = 1 - Math.exp(-2 * Math.PI * fc / sr); y += a * ((r() * 2 - 1) - y); d[i] = y * Math.exp(-6.9 * t / rt) * Math.min(1, t / 0.006); }
-      for (let j = 0; j < 10; j++) { const t = 0.002 + r() * er, i = t * sr | 0; if (i < len) d[i] += (r() < 0.5 ? -1 : 1) * (0.3 + r() * 0.6) * Math.exp(-6.9 * t / rt); }
+      for (let i = 0; i < len; i++) {
+        const t = i / sr, fc = Math.max(300, f0 * Math.exp(-t * k)), a = 1 - Math.exp(-2 * Math.PI * fc / sr), fi = Math.min(1, t / tm);
+        y += a * ((r() * 2 - 1) - y);
+        d[i] = y * Math.exp(-6.9 * t / rt) * fi * fi * tl + e[i];
+      }
+      if (!ER.n) {
+        const er = 0.006 + Math.min(0.05, rt * 0.03);
+        for (let j = 0; j < 10; j++) { const t = 0.002 + r() * er, i = t * sr | 0; if (i < len) d[i] += (r() < 0.5 ? -1 : 1) * (0.3 + r() * 0.6) * Math.exp(-6.9 * t / rt); }
+      }
     }
     return b;
+  }
+  /* your own impulse response (a WAV of a real room, a spring, a cabinet …): decoded for each audio context
+     (the live one and the export's – the sample rates can differ) */
+  async function irBuffer(c) {
+    const S = SS();
+    if (!S.ir) return makeIR(c, S.rt, S.damp);
+    try {
+      if (!SND.irRaw || SND.irRaw.path !== S.ir) SND.irRaw = { path: S.ir, ab: L.readFileBuf(S.ir) };
+      return await c.decodeAudioData(SND.irRaw.ab.slice(0));
+    } catch (e) {
+      A.toast('The impulse response could not be read: ' + Core.path.basename(S.ir) + ' – the room is used instead.', true);
+      S.ir = ''; sndSave();
+      return makeIR(c, S.rt, S.damp);
+    }
+  }
+  async function setIR() {
+    if (!SND.ch) return;
+    const b = await irBuffer(SND.ctx);
+    if (SND.ch) SND.ch.conv.buffer = b;
   }
   function makeNoise(c) {
     const sr = c.sampleRate, n = sr * 6 | 0, b = c.createBuffer(1, n, sr), d = b.getChannelData(0), r = rng(7);
@@ -1166,7 +1583,7 @@
       in: g(), dop: c.createDelay(1), mono: g(), noiseG: g(), hp: bq('highpass', 0.54), hp2: bq('highpass', 1.31), lp: bq('lowpass', 0.54), lp2: bq('lowpass', 1.31),
       pk: bq('peaking', 0.9), ws: c.createWaveShaper(), comp: c.createDynamicsCompressor(), dist: g(), air: bq('lowpass', 0.707), rear: bq('lowpass', 0.707),
       elUp: bq('peaking', 1.2), elDn: bq('highshelf', 0.707), stP: c.createStereoPanner(), stG: g(), hr: c.createPanner(), hrG: g(),
-      send: g(), pre: c.createDelay(0.2), conv: c.createConvolver(), wet: g(), mix: g(), lim: c.createDynamicsCompressor(), out: g()
+      send: g(), pre: c.createDelay(0.2), conv: c.createConvolver(), wet: g(), mix: g(), gain: g(), lim: c.createDynamicsCompressor(), ceil: c.createWaveShaper(), out: g()
     };
     n.mono.channelCountMode = 'explicit'; n.mono.channelInterpretation = 'speakers'; n.ws.oversample = '4x';
     n.comp.knee.value = 12; n.comp.attack.value = 0.004; n.comp.release.value = 0.18;
@@ -1178,7 +1595,9 @@
     n.noiseG.connect(n.hp);
     line(n.elDn, n.hr, n.hrG, n.mix);
     line(n.comp, n.send, n.pre, n.conv, n.wet, n.mix);
-    line(n.mix, n.lim, n.out);
+    // Gain goes into the limiter (so a lot of it gets loud, not distorted); the soft ceiling catches what is too fast for it
+    n.ceil.curve = CEIL; n.ceil.oversample = '4x';
+    line(n.mix, n.gain, n.lim, n.ceil, n.out);
     let lastDrive = -1;
     // how: 'set' (now), 'live' (glide while playing) or a time (automation for the export)
     n.apply = (o, how, anim) => {
@@ -1203,7 +1622,7 @@
       if (w('noise')) set(n.noiseG.gain, Math.pow(o.noise / 100, 2) * 0.25);
       if (w('pre')) set(n.pre.delayTime, o.pre / 1000);
       if (w('wet')) set(n.wet.gain, o.wet / 100 * 0.9);
-      if (w('vol')) set(n.out.gain, Math.pow(10, o.vol / 20));
+      if (w('vol')) set(n.gain.gain, Math.pow(10, o.vol / 20));
       // what changes with the position (animated)
       const q = geo(o), bin = o.mode === 'bin';
       set(n.dop.delayTime, o.doppler ? Math.min(0.99, q.d / 343) : 0);
@@ -1239,8 +1658,8 @@
     return { x: cr('x'), y: cr('y'), h: cr('h') };
   }
   // slider values in slider space (log for frequencies), so a sweep sounds even
-  const sc = (k, v) => { const p = P[k]; return p.log ? 1000 * Math.log(v / p.min) / Math.log(p.max / p.min) : v; };
-  const unsc = (k, x) => { const p = P[k]; x = Math.max(p.log ? 0 : p.min, Math.min(p.log ? 1000 : p.max, x)); return p.log ? p.min * Math.pow(p.max / p.min, x / 1000) : x; };
+  const sc = (k, v) => { const p = P[k] || HOT[k]; return p.log ? 1000 * Math.log(v / p.min) / Math.log(p.max / p.min) : v; };
+  const unsc = (k, x) => { const p = P[k] || HOT[k]; x = Math.max(p.log ? 0 : p.min, Math.min(p.log ? 1000 : p.max, x)); return p.log ? p.min * Math.pow(p.max / p.min, x / 1000) : x; };
   function interp1(K, t, smooth) {
     if (t <= K[0].t) return K[0].s;
     const n = K.length - 1;
@@ -1260,11 +1679,19 @@
     if (!isAnim(k)) return S[k];
     return unsc(k, interp1(S.pk[k].map(x => ({ t: x.t, s: sc(k, x.v) })), t, S.smooth));
   }
-  const animSet = () => new Set(ANIM.filter(isAnim));
+  // animated Strength moves what the look's device and room do, so those are automated too
+  const animSet = () => { const s0 = new Set(ANIM.filter(isAnim)); if (s0.has('str') && LOOK[SS().look]) STR_KEYS.forEach(k => s0.add(k)); return s0; };
   const anyAnim = () => { const S = SS(); return (S.animate && S.keys.length > 0) || ANIM.some(isAnim); };
   function stateAt(t) {
     const o = Object.assign({}, SS(), posAt(t));
     ANIM.forEach(k => { if (isAnim(k)) o[k] = pVal(k, t); });
+    // Strength with keyframes: the look's device and room at that strength (other keyframed sliders win)
+    const lk = LOOK[o.look];
+    if (lk && isAnim('str')) {
+      const k = Math.max(0, Math.min(1, o.str / 100)), mx = speakerMix(lk.sp, Math.max(0, Math.min(1, lk.amt * k / 100)));
+      Object.keys(mx).forEach(q => { if (STR_KEYS.indexOf(q) >= 0 && !isAnim(q)) o[q] = mx[q]; });
+      if (!isAnim('wet')) o.wet = Math.round(lk.wet * k);
+    }
     return o;
   }
   function setKey(t, p) {
@@ -1283,15 +1710,22 @@
   }
   /* What plays it, at a strength: 0 % is the natural sound, 100 % the full preset – everything in between is
      mixed slider by slider (frequencies in slider space, so 50 % sounds like half-way). */
-  function applySpeaker(name) {
-    const S = SS(), pr = SPEAKERS[name], nat = SPEAKERS['Natural'];
-    if (!pr) return;
-    const u = Math.max(0, Math.min(1, S.amt / 100));
+  // a device at a strength (0–1): every slider between natural and the preset
+  function speakerMix(name, u) {
+    const pr = SPEAKERS[name], nat = SPEAKERS['Natural'], out = {};
+    if (!pr) return out;
     Object.keys(pr).forEach(k => {
       if (!P[k]) return;
       const v = unsc(k, sc(k, nat[k]) + (sc(k, pr[k]) - sc(k, nat[k])) * u);
-      setParam(k, P[k].log ? Math.round(v) : Math.round(v / P[k].step) * P[k].step);
+      out[k] = P[k].log ? Math.round(v) : Math.round(v / P[k].step) * P[k].step;
     });
+    return out;
+  }
+  function applySpeaker(name) {
+    const S = SS(), pr = SPEAKERS[name];
+    if (!pr) return;
+    const u = Math.max(0, Math.min(1, S.amt / 100)), mx = speakerMix(name, u);
+    Object.keys(mx).forEach(k => setParam(k, mx[k]));
     S.mono = !!pr.mono && u >= 0.35;
     S.sp = name;
   }
@@ -1353,6 +1787,7 @@
       (S.pk[k] || []).forEach(x => SND.ksel.delete(x));
       delete S.pk[k];
       S.pa[k] = false;
+      if (k === 'str') applyLookMix();
     } else {
       S.pa[k] = true;
       S.pk[k] = [];
@@ -1391,7 +1826,13 @@
     SND.ch = buildChain(SND.ctx);
     SND.mainG = SND.ctx.createGain(); SND.bypG = SND.ctx.createGain(); SND.bypG.gain.value = 0;
     SND.ch.out.connect(SND.mainG); SND.mainG.connect(SND.ctx.destination); SND.bypG.connect(SND.ctx.destination);
+    // the meter listens to what you hear (the effect or, with fx off, the original)
+    const mon = SND.ctx.createGain(), split = SND.ctx.createChannelSplitter(2);
+    SND.mainG.connect(mon); SND.bypG.connect(mon); mon.connect(split);
+    SND.anL = SND.ctx.createAnalyser(); SND.anR = SND.ctx.createAnalyser(); SND.anL.fftSize = SND.anR.fftSize = 1024;
+    split.connect(SND.anL, 0); split.connect(SND.anR, 1);
     SND.ch.conv.buffer = makeIR(SND.ctx, SS().rt, SS().damp);
+    if (SS().ir) setIR();
     SND.ch.apply(stateAt(SND.off), 'set');
     SND.noise = makeNoise(SND.ctx);
   }
@@ -1441,7 +1882,8 @@
       const pl = $('#snPlayed'), ph = $('#snPh'), tm = $('#snTime');
       if (pl) pl.style.width = f + '%';
       if (ph) ph.style.left = 'calc(' + f + '% - 1px)';
-      if (tm) tm.textContent = fmtT(p) + ' / ' + fmtT(SND.buf.duration);
+      if (tm) tm.textContent = fmtT2(p);
+      if (SND.playing) meterTick();
       if (SND.playing) {
         // recording: the dragged position becomes keyframes while it plays
         if (SND.rec && SND.drag && S.animate) {
@@ -1486,33 +1928,57 @@
       if (T.tab === 'sound') renderSound();
     } catch (e) { sndStatus(''); A.toast('Could not load the sound: ' + e.message, true); }
   }
-  /* "After Effects": the selected layer – a clip, or a pre-comp, whose sound is mixed from its pieces first
-     (host.jsx lists them, ffmpeg mixes them). The new WAV goes above that layer later, like for a clip. */
-  async function sndFromAe() {
-    const r = await A.jsx('tfLib_soundSource');
-    if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return; }
-    const x = r.item;
-    if (!x) { A.toast(r.why || 'Select a layer with sound first.', true); return; }
+  /* "After Effects": the selected layers – clips, or pre-comps, whose sound is mixed from their pieces first
+     (host.jsx lists them, ffmpeg mixes them). The new WAV goes above each layer later, like for a clip.
+     Several layers: the first one is heard here, all of them are exported with the same settings. */
+  function aeSrc(x) {
     const ae = x.comp ? { comp: x.comp, layer: x.layer, lid: x.lid, layerName: x.layerName, item: x.item, lin: x.lin, lout: x.lout, lst: x.lst, lsx: x.lsx, remap: x.remap } : { item: x.item };
     if (x.kind === 'file') {
       const a = L.get(Core.normKey(x.path)), f = a ? fromAsset(a) : null;
-      sndLoad({ src: Object.assign({ path: x.path, type: x.video ? 'video' : 'audio', name: String(x.name).replace(/\.[^.]+$/, ''), audio: !!x.audio, ae }, f ? { asset: f.src.asset, segs: f.src.segs } : {}) });
-      return;
+      return { src: Object.assign({ path: x.path, type: x.video ? 'video' : 'audio', name: String(x.name).replace(/\.[^.]+$/, ''), audio: !!x.audio, ae }, f ? { asset: f.src.asset, segs: f.src.segs } : {}) };
     }
-    // a pre-comp
-    if (SND.playing) sndPause();
-    sndStatus('Mixing the sound of “' + x.name + '” …');
-    let wav;
-    try {
-      wav = await L.compMix(x, L.toolsTmp(), (i, n) => { if (n > 1) sndStatus('Mixing the sound of “' + x.name + '” … ' + i + '/' + n); });
-    } catch (e) { sndStatus(''); A.toast(x.name + ': ' + e.message, true); return; }
-    sndStatus('');
-    if (x.msgs && x.msgs.length) A.toast(x.name + ': ' + x.msgs.slice(0, 4).join(' · ') + (x.msgs.length > 4 ? ' · …' : ''), true);
-    if (x.remap) A.toast('The pre-comp layer has time remapping – the new sound follows the pre-comp\'s own time, not the remapped one.', true);
-    // where results go: next to the AE project (not into the temp folder the mix lies in)
+    return { mixOf: x, ae, name: String(x.name || 'Pre-comp') + (x.layerName && x.layerName !== x.name ? ' (' + x.layerName + ')' : '') };
+  }
+  // a pre-comp's sound as one WAV (temp folder) – results go next to the AE project
+  async function mixSrc(m, quiet) {
+    const x = m.mixOf;
+    const wav = await L.compMix(x, L.toolsTmp(), (i, n) => { if (n > 1 && !quiet) sndStatus('Mixing the sound of “' + x.name + '” … ' + i + '/' + n); });
+    if (!quiet) {
+      if (x.msgs && x.msgs.length) A.toast(x.name + ': ' + x.msgs.slice(0, 4).join(' · ') + (x.msgs.length > 4 ? ' · …' : ''), true);
+      if (x.remap) A.toast('The pre-comp layer has time remapping – the new sound follows the pre-comp\'s own time, not the remapped one.', true);
+    }
     const name = String(x.name || 'Pre-comp');
     const home = x.proj ? Core.path.join(Core.path.dirname(x.proj), name + '.wav') : Core.path.join(L.userDocs(), name + '.wav');
-    sndLoad({ src: { path: wav, type: 'audio', name, audio: true, mix: true, home, ae } });
+    return { path: wav, type: 'audio', name, audio: true, mix: true, home, ae: m.ae };
+  }
+  async function sndFromAe() {
+    const r = await A.jsx('tfLib_soundSource');
+    if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return; }
+    const list = (r.items && r.items.length ? r.items : r.item ? [r.item] : []).map(aeSrc);
+    if (!list.length) { A.toast(r.why || 'Select a layer with sound first.', true); return; }
+    SND.batch = list.slice(1);
+    const first = list[0];
+    if (first.src) { sndLoad(first); return; }
+    if (SND.playing) sndPause();
+    sndStatus('Mixing the sound of “' + first.mixOf.name + '” …');
+    let src;
+    try { src = await mixSrc(first); } catch (e) { sndStatus(''); A.toast(first.mixOf.name + ': ' + e.message, true); return; }
+    sndStatus('');
+    sndLoad({ src });
+  }
+  // the library selection / files: the first is heard, the others are exported with it
+  function sndLoadMany(list) {
+    list = (list || []).filter(x => x && x.src && x.src.audio);
+    if (!list.length) return false;
+    SND.batch = list.slice(1).map(x => ({ src: x.src }));
+    sndLoad(list[0]);
+    return true;
+  }
+  const batchName = m => m.src ? m.src.name + (m.src.ae && m.src.ae.layerName && m.src.ae.layerName !== m.src.name ? ' (' + m.src.ae.layerName + ')' : '') : m.name;
+  function batchMenu(at) {
+    const B = SND.batch || [];
+    A.showMenu(at, [{ head: 'Exported with the same settings' }].concat(B.map((m, i) => ({ label: batchName(m), hint: 'remove', act: () => { SND.batch.splice(i, 1); renderSound(); } })),
+      [{ sep: true }, { label: 'Only the one you hear', act: () => { SND.batch = []; renderSound(); } }]));
   }
   function peaksOf(b) {
     const N = 1600, d0 = b.getChannelData(0), d1 = b.numberOfChannels > 1 ? b.getChannelData(1) : d0, st = Math.max(1, Math.floor(b.length / N)), p = new Float32Array(N * 2);
@@ -1533,13 +1999,13 @@
     const S = SS();
     return S.wet > 0 ? Math.min(6, S.rt * 1.3 + S.pre / 1000 + 0.1) : 0.1;
   }
-  async function sndRender() {
-    const S = SS(), buf = SND.buf, sr = buf.sampleRate;
+  async function sndRender(buf0) {
+    const S = SS(), buf = buf0 || SND.buf, sr = buf.sampleRate;
     // "Same as the clip": exactly as long as the sound it was made from – the reverb is faded out at the end
     const keep = S.tail === 'keep', tail = keep ? sndTail() : 0;
     const oc = new OfflineAudioContext(2, keep ? Math.ceil((buf.duration + tail) * sr) : buf.length, sr);
     const c2 = buildChain(oc);
-    c2.conv.buffer = makeIR(oc, S.rt, S.damp);
+    c2.conv.buffer = await irBuffer(oc);
     c2.apply(stateAt(0), 'set');
     if (anyAnim()) {
       const anim = animSet();
@@ -1589,178 +2055,340 @@
       SND.lastOut = target;
       sndStatus('Saved ' + Core.path.basename(target) + ' · ' + r.duration.toFixed(1) + ' s · ' + S.bits + ' bit · peak ' + F.db(20 * Math.log10(pk)) + 'FS');
       await toAe('sound', [{ out: target, src: SND.file }], { tail: S.tail === 'keep' ? sndTail() : 0 });
-      A.toast('Saved: ' + Core.path.basename(target));
+      const B = (SND.batch || []).slice(), fails = [];
+      let ok = 1;
+      for (let i = 0; i < B.length; i++) {
+        const m = B[i], nm = batchName(m);
+        sndStatus('Rendering ' + (i + 2) + ' of ' + (B.length + 1) + ' – ' + nm + ' …');
+        const tmps = [];
+        try {
+          const src = m.src || await mixSrc(m, true);
+          if (src.mix) tmps.push(src.path);
+          const w = await L.toolWav(src.path, L.toolsTmp());
+          if (w.tmp) tmps.push(w.tmp);
+          const buf = await SND.ctx.decodeAudioData(L.readFileBuf(w.path));
+          const rr = await sndRender(buf);
+          const tg = await L.toolTarget(Object.assign({}, src, { type: 'audio' }, src.mix ? { path: src.home } : {}), 'sound', { where: o.where, dir: o.dir, suffix: '_space' });
+          L.writeFileSync(tg, encodeWav(rr, S.bits));
+          await toAe('sound', [{ out: tg, src }], { tail: S.tail === 'keep' ? sndTail() : 0 });
+          ok++;
+        } catch (e) { fails.push(nm + ': ' + ((e && e.message) || e)); }
+        finally { tmps.forEach(f => L.removeFile(f)); }
+      }
+      if (B.length) sndStatus('Saved ' + ok + ' of ' + (B.length + 1) + ' · ' + S.bits + ' bit');
+      if (fails.length) A.toast('Not exported: ' + fails.slice(0, 3).join(' | ') + (fails.length > 3 ? ' …' : ''), true);
+      else A.toast(B.length ? 'Saved ' + ok + ' WAVs with the same settings' : 'Saved: ' + Core.path.basename(target));
     } catch (e) { sndStatus(''); A.toast('Export failed: ' + ((e && e.message) || e), true); }
     finally { SND.busy = false; sndUi(); }
   }
 
-  /* ---- UI ---- */
+  /* ---- UI (1.19) – laid out like After Effects: a timeline (ruler, waveform, keyframes) on top, the presets like
+     the Effects & Presets panel, the plan in the middle, and every control as hot text in twirl-down groups like the
+     Effect Controls panel (drag a value, or click it and type). Stopwatches give a control keyframes. ---- */
   const toS = (k, v) => { const p = P[k]; return p.log ? Math.round(1000 * Math.log(v / p.min) / Math.log(p.max / p.min)) : v; };
-  const fromS = (k, s) => { const p = P[k]; if (!p.log) return +s; const v = p.min * Math.pow(p.max / p.min, s / 1000), r = v < 1000 ? 5 : 50; return Math.round(v / r) * r; };
-  const row = (k, o) => {
-    const p = P[k];
-    o = o || {};
-    const sw = ANIM.indexOf(k) >= 0 ? '<button class="sw' + (SS().pa[k] ? ' on' : '') + '" data-sw="' + k + '" title="Animate ' + esc(o.l || p.l) + ' (keyframes at the playhead)">◷</button>' : '';
-    return '<div class="sn-row" id="snr-' + k + '"' + (o.tip ? ' data-tip="' + esc(o.tip) + '"' : '') + '><label for="sn-' + k + '">' + sw + esc(o.l || p.l) + (p.only ? '<small>stereo only</small>' : '') + '</label><output id="sno-' + k + '"></output>' +
-      '<input id="sn-' + k + '" type="range" data-k="' + k + '" min="' + (p.log ? 0 : p.min) + '" max="' + (p.log ? 1000 : p.max) + '" step="' + (p.log ? 1 : p.step) + '"></div>';
+  // controls that are not one slider of the chain: where the sound is, and the strengths
+  const HOT = {
+    dir: { l: 'Direction', min: -180, max: 180, step: 1, tip: 'Where the sound comes from: 0° in front, 90° right, −90° left, 180° behind.' },
+    dst: { l: 'Distance', min: 0.3, max: 100, log: 1, tip: 'How far away it is. Further away is quieter (Distance Falloff) and duller (Air Absorption).' },
+    hgt: { l: 'Height', min: -20, max: 20, step: 0.05, tip: 'Above (+) or below (−) your ears.' },
+    amt: { l: 'Amount', min: 0, max: 100, step: 1, tip: '0 %: the sound as it is. 100 %: completely like the device.' },
+    str: { l: 'Strength', min: 0, max: 100, step: 1, tip: '0 %: the sound as it is. 100 %: the full preset.' }
   };
-  const rows = g => Object.keys(P).filter(k => P[k].g === g).map(k => row(k)).join('');
-  // one slider that stands for several of the detailed ones
-  const macro = (id, label, tip, max) => '<div class="sn-row" id="' + id + 'Row"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><label for="' + id + '">' + esc(label) + '</label><output id="' + id + 'O"></output>' +
-    '<input id="' + id + '" type="range" data-m="' + id + '" min="' + (max ? max[0] : 0) + '" max="' + (max ? max[1] : 100) + '" step="' + (max ? max[2] : 1) + '"></div>';
-  const chips = (attr, names, tipOf) => '<div class="sn-chips">' + names.map(n => '<button data-' + attr + '="' + esc(n) + '"' + (tipOf ? ' data-tip="' + esc(tipOf(n)) + '"' : '') + '>' + esc(n) + '</button>').join('') + '</div>';
-  const step = (n, title, sub) => '<h4><i class="sn-n">' + n + '</i>' + title + '</h4>' + (sub ? '<p class="sn-sub">' + sub + '</p>' : '');
-  // Advanced: every section has its details folded away until they are wanted
-  const details = (key, html) => '<button class="sn-det" data-det="' + key + '"></button><div class="sn-detbox" data-detbox="' + key + '">' + html + '</div>';
-  const saveRows = (o, n) => '<section class="sn-grp">' + step(n, 'Save it', '') + row('vol') +
-    '<div class="sn-line"><label>Save to</label>' + sel('tWhere', whereOpts(), whereVal()) + '</div>' +
-    '<div class="sn-line"><label>Then in AE</label>' + sel('tAe', AE_DO.sound, o.ae.sound) + '</div>';
-  /* Two ways to use it, switched at the top (remembered):
-     Simple – pick a look (phone call, TV, next room, church …), how strong, where (direction, distance), save.
-     Advanced – the plan to drag the sound around (and record a movement), what plays it and the room as separate
-     building blocks with their strength, and every single slider behind them in each section's details. */
+  const TIPS = {
+    hp: 'Removes the lows below this frequency – small speakers have no bass.',
+    lp: 'Removes the highs above this frequency – muffled, far, through a wall.',
+    pkF: 'Where the device rings – the honk of a phone, the bite of a megaphone.',
+    pkG: 'How much that frequency is boosted (or cut).',
+    drive: 'Distortion of an overdriven little speaker.',
+    comp: 'Squashes loud and quiet together, like radio and phone lines.',
+    noise: 'Hiss and crackle of old devices and records.',
+    pan: 'How far left / right the direction pans it (Stereo only).',
+    dist: 'How much quieter it gets with distance. 0 %: distance changes nothing.',
+    air: 'How much duller it gets with distance – air swallows the highs.',
+    rt: 'How long the room rings.',
+    damp: 'Soft walls (carpet, curtains) ring duller than tiles and stone.',
+    pre: 'The gap before the room answers – bigger rooms answer later.',
+    wet: 'How much of the room you hear. 0 %: no room.',
+    vol: 'The level of the result.'
+  };
+  const pspec = k => P[k] || HOT[k];
+  const label = k => (P[k] && P[k].ll) || pspec(k).l;
+  const fmt = (k, v) => {
+    if (k === 'dir') return Math.round(v) + '°';
+    if (k === 'dst') return (v < 10 ? v.toFixed(1) : Math.round(v)) + ' m';
+    if (k === 'hgt') return F.m(v);
+    if (k === 'amt' || k === 'str') return Math.round(v) + ' %';
+    return F[P[k].f](v);
+  };
+  // the value of a control at time t
+  function hotGet(k, t) {
+    const S = SS();
+    if (P[k]) return ANIM.indexOf(k) >= 0 ? pVal(k, t) : S[k];
+    if (k === 'amt') return S.amt;
+    if (k === 'str') return isAnim('str') ? pVal('str', t) : S.str;
+    const st = stateAt(t), q = geo(st);
+    if (k === 'dir') return q.az * 180 / Math.PI;
+    if (k === 'dst') return Math.hypot(st.x, st.y, st.h);
+    return st.h;
+  }
+  // a value typed or dragged – with what goes with it (a preset turns into your own mix, keyframes at the playhead)
+  function hotSet(k, v) {
+    const S = SS(), sp = pspec(k);
+    v = Math.max(k === 'hgt' ? -hRange() : sp.min, Math.min(k === 'hgt' ? hRange() : sp.max, v));
+    if (P[k]) {
+      v = P[k].log ? Math.round(v) : Math.round(v / P[k].step) * P[k].step;
+      const was = S.pk[k] ? S.pk[k].length : 0;
+      setParam(k, v);
+      if (S.pa[k] && S.pk[k].length !== was) sndKeys();
+      if (P[k].g === 'r') S.sp = '';
+      if (P[k].g === 'h') S.rm = '';
+      if (k !== 'vol') S.look = '';
+    } else if (k === 'amt') { S.amt = Math.round(v); if (S.sp) applySpeaker(S.sp); S.look = ''; }
+    else if (k === 'str') {
+      if (S.pa.str) { const was = (S.pk.str || []).length; setPKey('str', sndPos(), Math.round(v)); if (S.pk.str.length !== was) sndKeys(); }
+      else { S.str = Math.round(v); applyLookMix(); }
+    }
+    else if (k === 'hgt') setH(v);
+    else {
+      const t = sndPos(), st = stateAt(t), q = geo(st);
+      const d = k === 'dst' ? v : Math.hypot(st.x, st.y), deg = k === 'dir' ? v : q.az * 180 / Math.PI, r = deg * Math.PI / 180;
+      const hd = k === 'dst' ? Math.sqrt(Math.max(0.09, d * d - st.h * st.h)) : d;
+      if (hd * 1.05 > S.range) S.range = [5, 10, 25, 50, 100].find(x => x >= hd * 1.15) || 100;
+      moveTo({ x: Math.round(hd * Math.sin(r) * 100) / 100, y: Math.round(hd * Math.cos(r) * 100) / 100, h: st.h });
+      const rg = $('#snRange'); if (rg) rg.value = String(S.range);
+    }
+    sndSync();
+    changed(k);
+  }
+  const sw = (k, on) => '<button class="sw' + (on ? ' on' : '') + '" ' + (k === 'pos' ? 'data-swpos="1"' : 'data-sw="' + k + '"') + ' data-tip="Keyframes for ' + esc(k === 'pos' ? 'the position' : label(k)) + ' at the playhead – like the stopwatch in After Effects"><svg viewBox="0 0 12 12"><circle cx="6" cy="6.6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6 4.4v2.4l1.6 1M4.6 1h2.8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></button>';
+  // one property row: [stopwatch] name ........ value (hot text) [extra]
+  const prop = (k, o) => {
+    o = o || {};
+    const anim = ANIM.indexOf(k) >= 0;
+    return '<div class="ep' + (o.sub ? ' sub' : '') + '" data-row="' + k + '" data-tip="' + esc(o.tip || TIPS[k] || pspec(k).tip || '') + '">' +
+      '<span class="ep-s">' + (anim ? sw(k, SS().pa[k]) : '') + '</span><span class="ep-l">' + esc(o.l || label(k)) + '</span>' +
+      '<span class="ep-v"><span class="hot" data-hot="' + k + '" tabindex="0"></span><span class="ep-x" id="epx-' + k + '"></span></span></div>';
+  };
+  const line = (lbl, ctl, tip, sub) => '<div class="ep' + (sub ? ' sub' : '') + '"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><span class="ep-s"></span><span class="ep-l">' + esc(lbl) + '</span><span class="ep-v">' + ctl + '</span></div>';
+  const check = (id, lbl, on, tip, sub) => '<div class="ep' + (sub ? ' sub' : '') + '" data-tip="' + esc(tip) + '"><span class="ep-s"></span><span class="ep-l">' + esc(lbl) + '</span><span class="ep-v"><label class="ep-c"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '></label></span></div>';
+  const twirl = (key, title, body, extra) => '<div class="eg" data-tw="' + key + '"><i class="tw">▶</i><span>' + esc(title) + '</span>' + (extra || '') + '</div><div class="eg-b" data-twb="' + key + '">' + body + '</div>';
+  const grouped = (groups, sel, extra) => groups.map(g => '<optgroup label="' + esc(g[0]) + '">' + g[1].map(n => '<option value="' + esc(n) + '"' + (n === sel ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</optgroup>').join('') + (extra || '');
+  const ICO = {
+    play: '<svg viewBox="0 0 12 12"><path d="M3 1.8v8.4L10 6z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 12 12"><path d="M2.6 2h2.3v8H2.6zM7.1 2h2.3v8H7.1z" fill="currentColor"/></svg>',
+    loop: '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 6V5a2 2 0 0 1 2-2h5.5M8 1.5 9.5 3 8 4.5M10 6v1a2 2 0 0 1-2 2H2.5M4 7.5 2.5 9 4 10.5"/></svg>',
+    start: '<svg viewBox="0 0 12 12"><path d="M2 2h1.4v8H2zM10 2v8L4 6z" fill="currentColor"/></svg>',
+    key: '<svg viewBox="0 0 12 12"><path d="M6 1.5 10.5 6 6 10.5 1.5 6z" fill="currentColor"/></svg>',
+    save: '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 2h6.5L10 3.5V10H2z"/><path d="M4 2v2.5h3.5V2M4 10V7h4v3"/></svg>'
+  };
+
+  /* memory guard (app.js): what can be made again goes – a closed Sound in space keeps its file and settings,
+     the decoded sound is loaded again when it opens */
+  function freeMemory() {
+    let n = 0;
+    if (!T.open || T.tab !== 'slowmo') smVideoOff();
+    if ((!T.open || T.tab !== 'sound') && SND.buf && SND.file && !SND.file.mix && !SND.busy) {
+      if (SND.playing) sndPause();
+      SND.buf = null; SND.peaks = null; SND.gone = true; n++;
+    }
+    return n;
+  }
+  async function sndBack() {
+    const f = SND.file;
+    if (!f || SND.backing) return;
+    SND.backing = true;
+    try {
+      sndEnsure();
+      const w = await L.toolWav(f.path, L.toolsTmp());
+      const b = await SND.ctx.decodeAudioData(L.readFileBuf(w.path));
+      if (w.tmp) L.removeFile(w.tmp);
+      SND.buf = b; SND.peaks = peaksOf(b);
+    } catch (e) { SND.file = null; A.toast('Could not load the sound again: ' + e.message, true); }
+    SND.gone = false; SND.backing = false;
+    if (T.open && T.tab === 'sound') renderSound();
+  }
   function renderSound() {
-    const S = SS(), o = O(), f = SND.file, simple = S.ui !== 'adv';
-    const head =
-      '<div class="sn-deck">' +
-      '<div class="sn-src"><i class="sn-n">1</i><span class="sn-fn" id="snFile">' + (f ? '<b>' + esc(f.name) + '</b> · ' + SND.buf.duration.toFixed(1) + ' s' + (f.mix ? ' · pre-comp' : '') : 'Pick the sound – drop a file here, or take it from') + '</span>' +
+    if (SND.gone && SND.file && !SND.buf) sndBack();
+    const S = SS(), o = O(), f = SND.buf ? SND.file : null;
+    const user = o.sndUser || [];
+    const presets = SND_LOOKS.concat(user.length ? [['My presets', user.map(u => [u.name, 'Your own preset', null, true])]] : []);
+    const hdr =
+      '<div class="sn-bar">' +
+      '<span class="sn-fn" id="snFile">' + (f ? '<b>' + esc(f.name) + '</b><span>' + SND.buf.duration.toFixed(2) + ' s · ' + Math.round(SND.buf.sampleRate / 100) / 10 + ' kHz' + (f.mix ? ' · pre-comp mix' : '') + '</span>' : '<span>No sound loaded – drop a file here, or take it from</span>') + '</span>' +
       '<button class="btn sm" data-sa="fromLib" data-tip="The clip or sound that is selected in the library">Library</button>' +
-      '<button class="btn sm" data-sa="fromAe"' + (A.CEP.available ? '' : ' disabled') + ' data-tip="The layer that is selected in After Effects – a clip, or a pre-comp (its sound is mixed for you)">After Effects</button>' +
+      '<button class="btn sm" data-sa="fromAe"' + (A.CEP.available ? '' : ' disabled') + ' data-tip="The layers that are selected in After Effects – clips, or pre-comps (their sound is mixed for you). Several layers: you hear the first one, all of them are exported with the same settings.">After Effects</button>' +
       '<button class="btn sm" data-sa="file">File …</button>' +
-      '<span class="sn-ui" data-tip="Simple: pick a look and where it is. Advanced: build it yourself – every slider, movements, keyframes.">' +
-      '<button data-ui="simple">Simple</button><button data-ui="adv">Advanced</button></span></div>' +
-      '<div class="sn-tr"><button class="btn pri" id="snPlay" data-sa="play"' + (f ? '' : ' disabled') + '>▶ Play</button>' +
-      '<button class="btn tg' + (S.loop ? ' on' : '') + '" data-sa="loop" data-tip="Play it again and again">⟲</button>' +
-      '<button class="btn tg' + (SND.ab ? ' on' : '') + '" data-sa="ab" data-tip="Hear the sound as it was, to compare">Original</button>' +
-      '<span class="sn-time mono" id="snTime">0:00.0 / 0:00.0</span><span class="sp"></span>' +
-      '<span class="sn-st" id="snStatus"></span></div>' +
-      '<div class="sn-wave" id="snWave"><canvas id="snCv"></canvas><div class="sn-played" id="snPlayed"></div><div class="sn-ph" id="snPh"></div></div>' +
-      '<div class="sn-keys" id="snKeys" tabindex="0"></div><div class="sn-kt" id="snKt"></div>' +
-      '</div>';
-    const exp = '<div class="sn-go"><button class="btn pri" id="snExp" data-sa="export"' + (f ? '' : ' disabled') + '>Export WAV</button></div>';
-    const body = simple
-      ? '<div class="sn-main sn-simple">' +
-        '<section class="sn-grp sn-looks">' + step(2, 'How should it sound?', 'Pick one – hover a button to see what it is.') +
-        SND_LOOKS.map(g => '<div class="sn-lg"><span>' + esc(g[0]) + '</span>' + chips('look', g[1].map(l => l[0]), n => LOOK[n].tip) + '</div>').join('') +
-        macro('snStr', 'How strong', '0 %: the sound as it is. 100 %: the full look.') +
-        '<p class="sn-sub" id="snOwn">Your own mix from Advanced – pick a look to start from one again.</p></section>' +
-        '<div class="sn-col">' +
-        '<section class="sn-grp">' + step(3, 'Where is it?', '') +
-        macro('snDir', 'Direction', 'Where the sound comes from: in front, left, right or behind you.', [-180, 180, 5]) +
-        '<div class="sn-scale"><span>behind</span><span>left</span><span>front</span><span>right</span><span>behind</span></div>' +
-        macro('snDist', 'Distance', 'How far away – further away is quieter.', [0, 1000, 1]) +
-        '<div class="sn-read" id="snRead"></div>' +
-        '<p class="sn-sub sn-moves" id="snMoves">It moves (set in Advanced). <button class="btn sm" data-sa="clearpos">Remove movement</button></p>' +
-        '<div class="sn-line"><label>You listen on</label><div class="sn-seg"><button data-mode="st" data-tip="Left and right – sounds right everywhere">Speakers</button>' +
-        '<button data-mode="bin" data-tip="Real 3D – in front, behind, above and below too. Only sounds right on headphones.">Headphones (3D)</button></div></div>' +
-        '</section>' +
-        saveRows(o, 4) + exp + '</section></div></div>'
-      : '<div class="sn-main"><div class="sn-stage">' +
-        '<section class="sn-grp">' + step(2, 'Where is the sound?', 'You are in the middle and look up. Drag the speaker; the bar on the right moves it up or down.') +
-        '<div class="sn-plans"><div class="sn-fig" id="snFig"><svg id="snMap" tabindex="0"></svg>' + sel('snRange', RANGES, String(S.range), ' class="sn-zoom" data-tip="How far the plan reaches"') + '</div><div class="sn-hfig" id="snHfig"><svg id="snH" tabindex="0"></svg></div></div>' +
-        '<div class="sn-read" id="snRead"></div>' +
-        '<div class="sn-move"><button class="btn sm tg' + (SND.rec ? ' on rec' : '') + '" data-sa="rec"' + (f ? '' : ' disabled') + ' data-tip="The sound plays – drag the speaker around, and it moves like that in the result. Click again to stop."><i class="sn-dot"></i>Record a movement</button>' +
-        '<span class="sn-kn" id="snKn"></span><span class="sp"></span>' +
-        '<button class="btn sm" data-sa="clearpos" id="snClearPos" data-tip="The sound stays in one place again">Remove movement</button></div>' +
-        macro('snFar', 'Far away sounds quieter and duller', '0 %: the distance changes nothing. 100 %: far away it is much quieter and muffled, like outdoors.') +
-        '<div class="sn-line"><label>You listen on</label><div class="sn-seg"><button data-mode="st" data-tip="Left and right in the stereo picture – sounds right everywhere">Speakers or headphones</button>' +
-        '<button data-mode="bin" data-tip="Real 3D – in front, behind, above and below too. Only sounds right on headphones.">Headphones only (3D)</button></div></div>' +
-        details('p', rows('p') +
-          '<label class="schk" data-tip="Moving sounds change pitch, like a passing car; far sounds arrive later."><input type="checkbox" id="snDop"' + (S.doppler ? ' checked' : '') + '><span>Doppler &amp; delay</span></label>' +
-          '<div class="sn-line"><button class="btn sm" data-sa="key" data-tip="A keyframe for the position at the playhead (K). Once there is one, moving the speaker sets more.">◆ Position keyframe here</button></div>' +
-          '<p class="sn-sub">◷ next to a slider gives it keyframes at the playhead, like the stopwatch in After Effects. They show up under the waveform.</p>') +
-        '</section></div>' +
-        '<div class="sn-ctl" id="snCtl">' +
-        '<section class="sn-grp">' + step(3, 'What plays it?', '') +
-        SP_GROUPS.map(g => '<div class="sn-lg"><span>' + esc(g[0]) + '</span>' + chips('sp', g[1]) + '</div>').join('') +
-        macro('snAmt', 'How strong', '0 %: the sound as it is. 100 %: completely like what you picked.') +
-        details('r', rows('r') + '<label class="schk" data-tip="One channel, like a single small speaker"><input type="checkbox" id="snMono"' + (S.mono ? ' checked' : '') + '><span>Mono</span></label>') + '</section>' +
-        '<section class="sn-grp">' + step(4, 'Where does it play?', '') +
-        chips('rm', Object.keys(ROOMS)) +
-        row('wet', { l: 'How much room you hear', tip: '0 %: no room at all. More: the room rings along.' }) +
-        details('h', rows('h')) + '</section>' +
-        saveRows(o, 5) +
-        details('o', '<div class="sn-line"><label>WAV</label>' + sel('snBits', [['16', '16 bit'], ['24', '24 bit']], String(S.bits)) + '</div>' +
-          '<div class="sn-line" data-tip="Same as the clip: the WAV is exactly as long as the sound it was made from, the room is faded out at the end. Ringing out: the room is heard after the end (longer than the clip)."><label>Length</label>' + sel('snTail', [['cut', 'Same as the clip'], ['keep', 'With the room ringing out (longer)']], S.tail === 'keep' ? 'keep' : 'cut') + '</div>') +
-        exp + '</section>' +
-        '</div></div>';
-    $('#tlBody').innerHTML = '<div class="spc ' + (simple ? 'simple' : 'adv') + '">' + head + body + '</div>';
+      ((SND.batch || []).length && f ? '<button class="btn sm sn-more" data-sa="batch" data-tip="These are exported with the same settings, each with its own sound – each one above its layer in AE. Click: the list">+ ' + A.plural(SND.batch.length, SND.batch.some(m => m.ae || (m.src && m.src.ae)) ? 'layer' : 'clip') + '</button>' : '') +
+      '<span class="sp"></span><span class="sn-st" id="snStatus"></span>' +
+      '<button class="btn pri" id="snExp" data-sa="export"' + (f ? '' : ' disabled') + ' data-tip="Render the result as a WAV (Output: where it goes and what happens in AE)">' + ((SND.batch || []).length && f ? 'Export ' + (SND.batch.length + 1) + ' WAVs' : 'Export WAV') + '</button></div>' +
+      '<div class="sn-tp">' +
+      '<button class="tpb" data-sa="start" data-tip="To the start (Home)">' + ICO.start + '</button>' +
+      '<button class="tpb pl" id="snPlay" data-sa="play"' + (f ? '' : ' disabled') + ' data-tip="Play / pause (Space)">' + ICO.play + '</button>' +
+      '<button class="tpb' + (S.loop ? ' on' : '') + '" data-sa="loop" data-tip="Loop">' + ICO.loop + '</button>' +
+      '<span class="sn-tc mono" id="snTime">0:00.00</span><span class="sn-dur mono" id="snDur"></span>' +
+      '<button class="fxb' + (SND.ab ? '' : ' on') + '" data-sa="ab" data-tip="Effect on / off – off plays the original sound, to compare (A/B)">fx</button>' +
+      '<span class="sp"></span>' +
+      '<div class="sn-mt" data-tip="Output level (peak, dBFS). The dot turns red when it clips – lower the Gain. Click it to reset."><span class="mt-c" id="snClip"></span>' +
+      '<div class="mt-bars"><div class="mt-r"><i>L</i><b><s id="snML"></s><u id="snHL"></u></b></div><div class="mt-r"><i>R</i><b><s id="snMR"></s><u id="snHR"></u></b></div></div>' +
+      '<span class="mt-v mono" id="snMP">−∞</span><span class="mt-l" id="snLim" data-tip="LIMIT: the limiter holds the level down, so the Gain makes it louder without clipping. Lit all the time: less Gain sounds cleaner.">LIMIT</span></div></div>' +
+      '<div class="sn-tl"><div class="tl-l"><div class="tl-rh"></div><div class="tl-wl">Audio</div><div id="snKl"></div></div>' +
+      '<div class="tl-r" id="snTlR"><div class="sn-ruler" id="snRuler"></div>' +
+      '<div class="sn-wave" id="snWave"><canvas id="snCv"></canvas><div class="sn-played" id="snPlayed"></div></div>' +
+      '<div class="sn-keys" id="snKeys" tabindex="0"></div><div class="sn-ph" id="snPh"><i></i></div></div></div>' +
+      '<div class="sn-kt" id="snKt"></div>';
+    // left: presets (Effects & Presets)
+    const shut = S.pgc ? S.pgc.split('|') : [];
+    const pres = '<div class="sn-col sn-ps"><div class="col-h">Presets<span class="sp"></span><button class="ib sm" data-sa="savepre" data-tip="Save the current settings as your own preset">' + ICO.save + '</button></div>' +
+      '<div class="ps-q"><input id="snPreQ" type="text" placeholder="Search presets" spellcheck="false" autocomplete="off"></div>' +
+      '<div class="ps-l" id="snPreL">' + presets.map(g => '<div class="ps-g' + (shut.indexOf(g[0]) >= 0 ? '' : ' open') + '" data-pg="' + esc(g[0]) + '"><i class="tw">▶</i>' + esc(g[0]) + '<span class="ps-n">' + g[1].length + '</span></div>' +
+        '<div class="ps-gb" data-pgb="' + esc(g[0]) + '">' + g[1].map(l =>
+        '<div class="pi" ' + (l[3] ? 'data-upre="' + esc(l[0]) + '"' : 'data-look="' + esc(l[0]) + '"') + ' data-tip="' + esc(l[1]) + '" data-q="' + esc((l[0] + ' ' + l[1] + ' ' + g[0]).toLowerCase()) + '"><span class="pi-n">' + esc(l[0]) + '</span>' +
+        (l[3] ? '<button class="pi-x" data-updel="' + esc(l[0]) + '" data-tip="Delete this preset">×</button>' : '') + '</div>').join('') + '</div>').join('') +
+      '<div class="ps-none">No preset found</div></div>' +
+      '<div class="ps-f">' + prop('str', { l: 'Strength' }) + '</div></div>';
+    // middle: the plan from above + the height
+    const plan = '<div class="sn-col sn-pn"><div class="col-h">Position<span class="sp"></span>' + sel('snRange', RANGES, String(S.range), ' class="sm" data-tip="How far the plan reaches"') + '</div>' +
+      '<div class="sn-plans"><div class="sn-fig" id="snFig"><svg id="snMap" tabindex="0"></svg></div><div class="sn-hfig" id="snHfig"><svg id="snH" tabindex="0"></svg></div></div>' +
+      '<div class="sn-read" id="snRead"></div>' +
+      '<div class="pn-f"><button class="btn sm tg' + (SND.rec ? ' on rec' : '') + '" data-sa="rec"' + (f ? '' : ' disabled') + ' data-tip="The sound plays – drag the speaker on the plan, and it moves like that in the result. Click again to stop."><i class="sn-dot"></i>Record path</button>' +
+      '<button class="btn sm" data-sa="key"' + (f ? '' : ' disabled') + ' data-tip="A position keyframe at the playhead (K). From then on, moving the speaker sets more.">' + ICO.key + 'Keyframe</button>' +
+      '<span class="sn-kn" id="snKn"></span></div></div>';
+    // right: Effect Controls
+    const dev = '<select id="snDev">' + (S.sp && SPEAKERS[S.sp] ? '' : '<option value="" selected>Custom</option>') + grouped(SP_GROUPS, S.sp) + '</select>';
+    const irs = o.irs || [];
+    const room = '<select id="snRoom">' + (S.ir || (S.rm && ROOMS[S.rm]) ? '' : '<option value="" selected>Custom</option>') + '<optgroup label="Rooms">' + Object.keys(ROOMS).map(n => '<option' + (!S.ir && n === S.rm ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</optgroup>' +
+      '<optgroup label="Impulse response (file)">' + irs.map((p, i) => '<option value="ir:' + i + '"' + (S.ir === p ? ' selected' : '') + '>' + esc(Core.path.basename(p).replace(/\.[^.]+$/, '')) + '</option>').join('') + '<option value="irpick">Load IR file …</option></optgroup></select>';
+    const ctl = '<div class="sn-col sn-ec"><div class="col-h"><button class="fxb' + (SND.ab ? '' : ' on') + '" data-sa="ab" data-tip="Effect on / off (A/B)">fx</button>Sound in Space<span class="sp"></span><button class="lnk" data-sa="reset" data-tip="Everything back to the start: no preset, in front of you, no keyframes">Reset</button></div><div class="ec-b">' +
+      twirl('p', 'Position',
+        '<div class="ep" data-tip="The speaker on the plan. Its stopwatch: a movement (keyframes) – then dragging it at another time sets another keyframe."><span class="ep-s">' + sw('pos', S.animate && S.keys.length) + '</span><span class="ep-l">Position</span><span class="ep-v"><span class="ep-ro" id="snPosTxt"></span></span></div>' +
+        prop('dir', { sub: 1 }) + prop('dst', { sub: 1 }) + prop('hgt', { sub: 1 }) +
+        line('Panning', '<select id="snPan"><option value="st"' + (S.mode !== 'bin' ? ' selected' : '') + '>Stereo</option><option value="bin"' + (S.mode === 'bin' ? ' selected' : '') + '>Binaural 3D – headphones</option></select>', 'Stereo: left / right – sounds right everywhere. Binaural 3D: in front, behind, above and below too – only on headphones.') +
+        prop('pan') + prop('dist') + prop('air') +
+        check('snDop', 'Doppler & Delay', S.doppler, 'Moving sounds change pitch, like a passing car; far sounds arrive later.')) +
+      twirl('s', 'Source',
+        line('Device', dev, 'What plays the sound – or what muffles it.') + prop('amt') +
+        twirl('f', 'Character',
+          prop('hp', { sub: 1 }) + prop('lp', { sub: 1 }) + prop('pkF', { sub: 1 }) + prop('pkG', { sub: 1 }) + prop('drive', { sub: 1 }) + prop('comp', { sub: 1 }) + prop('noise', { sub: 1 }) +
+          check('snMono', 'Mono', S.mono, 'One channel, like a single small speaker', 1))) +
+      twirl('r', 'Room', line('Room', room, 'The room around the sound. The rooms are built from their real size: the first reflections come from the walls, floor and ceiling of a room that big, then the reverb tail. Impulse response: a WAV of a real room (or a spring, a cabinet …) – its sound is used as it is.') + prop('wet') + prop('rt') + prop('damp') + prop('pre')) +
+      twirl('o', 'Output', prop('vol') +
+        line('Format', sel('snBits', [['16', 'WAV 16-bit'], ['24', 'WAV 24-bit']], String(S.bits))) +
+        line('Length', sel('snTail', [['cut', 'Same as the clip'], ['keep', 'Clip + room tail']], S.tail === 'keep' ? 'keep' : 'cut'), 'Same as the clip: exactly as long as the sound it was made from, the room fades out at the end. Clip + room tail: the room is heard after the end.') +
+        line('Save to', sel('tWhere', whereOpts(), whereVal())) +
+        line('Then in AE', sel('tAe', AE_DO.sound, o.ae.sound))) +
+      '</div></div>';
+    $('#tlBody').innerHTML = '<div class="spc">' + hdr + '<div class="sn-main">' + pres + plan + ctl + '</div></div>';
+    sndTw();
     sndSync();
     sndUi();
+    sndRuler();
     sndWave();
     sndKeys();
     bindSndPointers();
   }
-  function sndSync() {
+  // twirl-down groups open / closed (remembered)
+  function sndTw() {
+    const S = SS();
+    $$('#tlBody [data-tw]').forEach(x => { const on = S.tw.indexOf(x.dataset.tw) >= 0; x.classList.toggle('open', on); const b = $('[data-twb="' + x.dataset.tw + '"]'); if (b) b.classList.toggle('on', on); });
+  }
+  // every value as the playhead has it
+  function sndVals() {
     const S = SS(), t = sndPos();
-    for (const k in P) {
-      const i = $('#sn-' + k);
-      if (!i) continue;
-      const v = ANIM.indexOf(k) >= 0 ? pVal(k, t) : S[k];
-      i.value = toS(k, v);
-      $('#sno-' + k).textContent = F[P[k].f](v);
-      const sw = $('#snr-' + k + ' .sw');
-      if (sw) sw.classList.toggle('on', !!S.pa[k]);
-      const off = P[k].only && P[k].only !== S.mode;
-      $('#snr-' + k).classList.toggle('off', !!off);
-      i.disabled = !!off;
-    }
-    sndMacros();
+    $$('#tlBody [data-hot]').forEach(h => {
+      const k = h.dataset.hot;
+      if (h === SND.hotEl) return;   // the one being dragged / typed
+      h.textContent = fmt(k, hotGet(k, t));
+      const off = (k === 'pan' && S.mode === 'bin') || (k === 'amt' && (!S.sp || S.sp === 'Natural')) || (k === 'str' && !LOOK[S.look]) || ((k === 'rt' || k === 'damp') && !!S.ir);
+      h.closest('.ep').classList.toggle('off', !!off);
+      const swb = h.closest('.ep').querySelector('.sw');
+      if (swb) swb.classList.toggle('on', !!S.pa[k]);
+    });
+    const q = geo(stateAt(t)), deg = Math.round(q.az * 180 / Math.PI);
+    const x = id => $('#epx-' + id);
+    if (x('dir')) x('dir').textContent = dirWord(deg).replace(/ \(\d+°\)$/, '');
+    if (x('amt')) x('amt').textContent = !S.sp ? 'custom' : S.sp === 'Natural' ? '' : S.sp;
+    if (x('str')) x('str').textContent = LOOK[S.look] ? S.look : 'own mix';
+    if (x('dst')) x('dst').textContent = F.db(q.db);
+    const pt = $('#snPosTxt'), moving = S.animate && S.keys.length > 0;
+    if (pt) pt.textContent = moving ? 'moves · ' + A.plural(S.keys.length, 'keyframe') : 'fixed';
+    const ps = $('[data-swpos]');
+    if (ps) ps.classList.toggle('on', moving);
+  }
+  function sndSync() {
+    const S = SS();
+    $$('#tlBody [data-look]').forEach(b => b.classList.toggle('on', b.dataset.look === S.look));
+    $$('#tlBody [data-upre]').forEach(b => b.classList.toggle('on', !S.look && b.dataset.upre === S.upre));
+    const dv = $('#snDev'), rm = $('#snRoom');
+    if (dv && dv.value !== (S.sp || '')) { if (!S.sp && !dv.querySelector('option[value=""]')) dv.insertAdjacentHTML('afterbegin', '<option value="">Custom</option>'); dv.value = S.sp || ''; }
+    const irI = S.ir ? (O().irs || []).indexOf(S.ir) : -1, rv = irI >= 0 ? 'ir:' + irI : S.rm || '';
+    if (rm && rm.value !== rv) { if (!rv && !rm.querySelector('option[value=""]')) rm.insertAdjacentHTML('afterbegin', '<option value="">Custom</option>'); rm.value = rv; }
+    const pn = $('#snPan'); if (pn) pn.value = S.mode === 'bin' ? 'bin' : 'st';
+    const mo = $('#snMono'); if (mo) mo.checked = !!S.mono;
+    const dp = $('#snDop'); if (dp) dp.checked = !!S.doppler;
+    const rg = $('#snRange'); if (rg) rg.value = String(S.range);
+    sndVals();
     sndRead(); sndMap(); sndH();
   }
-  // the choices and the sliders that stand for several
-  function sndMacros() {
-    const S = SS(), t = sndPos();
-    $$('#tlBody [data-sp]').forEach(b => b.classList.toggle('on', b.dataset.sp === S.sp));
-    $$('#tlBody [data-rm]').forEach(b => b.classList.toggle('on', b.dataset.rm === S.rm));
-    $$('#tlBody [data-look]').forEach(b => b.classList.toggle('on', b.dataset.look === S.look));
-    $$('#tlBody .sn-seg button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));
-    $$('#tlBody .sn-ui button').forEach(b => b.classList.toggle('on', b.dataset.ui === (S.ui === 'adv' ? 'adv' : 'simple')));
-    const out = (id, v, txt, off) => { const i = $('#' + id); if (!i) return; if (i !== SND.slideEl) i.value = v; i.disabled = !!off; $('#' + id + 'Row').classList.toggle('off', !!off); $('#' + id + 'O').textContent = txt; };
-    // Advanced: how strong the device is
-    const spOff = !S.sp || S.sp === 'Natural';
-    out('snAmt', S.amt, !S.sp ? 'own settings' : S.sp === 'Natural' ? 'nothing to add' : Math.round(S.amt) + ' %', spOff);
-    out('snFar', Math.round(pVal('dist', t)), Math.round(pVal('dist', t)) + ' %');
-    // Simple: the look's strength, direction and distance
-    const own = !LOOK[S.look];
-    out('snStr', S.str, own ? 'own mix' : Math.round(S.str) + ' %', own);
-    const ow = $('#snOwn'); if (ow) ow.style.display = own ? '' : 'none';
-    const moving = S.animate && S.keys.length > 0, q = geo(stateAt(t)), deg = Math.round(q.az * 180 / Math.PI);
-    out('snDir', deg, dirWord(deg), moving);
-    out('snDist', distFrom(q.d), (q.d < 10 ? q.d.toFixed(1) : Math.round(q.d)) + ' m', moving);
-    const mv = $('#snMoves'); if (mv) mv.style.display = moving ? '' : 'none';
-    const mo = $('#snMono'); if (mo) mo.checked = !!S.mono;
-    $$('#tlBody [data-det]').forEach(b => { const on = S.det.indexOf(b.dataset.det) >= 0; b.textContent = (on ? '▾' : '▸') + ' Details'; b.classList.toggle('on', on); });
-    $$('#tlBody [data-detbox]').forEach(x => x.classList.toggle('on', S.det.indexOf(x.dataset.detbox) >= 0));
-  }
+  const sndMacros = () => { sndSync(); };
+  const sndSliders = () => { sndVals(); };
   function sndUi() {
     const b = $('#snPlay');
-    if (b) { b.textContent = SND.playing ? '❚❚ Pause' : '▶ Play'; b.disabled = !SND.buf; }
+    if (b) { b.innerHTML = SND.playing ? ICO.pause : ICO.play; b.disabled = !SND.buf; b.classList.toggle('on', SND.playing); }
     const e = $('#snExp');
     if (e) e.disabled = !SND.buf || SND.busy;
     const fg = $('#snFig');
     if (fg) fg.classList.toggle('playing', SND.playing);
     const r = $('[data-sa="rec"]');
     if (r) r.classList.toggle('on', !!SND.rec);
+    $$('#tlBody .fxb').forEach(x => x.classList.toggle('on', !SND.ab));
+    const du = $('#snDur'); if (du) du.textContent = SND.buf ? '/ ' + fmtT2(SND.buf.duration) : '';
+    if (!SND.playing) meterReset();
     sndTick();
   }
+  const fmtT2 = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return m + ':' + (s % 60).toFixed(2).padStart(5, '0'); };
   function changed(k) {
     sndSave();
     if (!SND.ch) return;
     SND.ch.apply(stateAt(sndPos()), SND.playing ? 'live' : 'set');
-    if (k === 'rt' || k === 'damp' || k === 'all') { clearTimeout(SND.irT); SND.irT = setTimeout(() => { if (SND.ch) SND.ch.conv.buffer = makeIR(SND.ctx, SS().rt, SS().damp); }, 140); }
+    if (k === 'rt' || k === 'damp' || k === 'all' || k === 'ir') { clearTimeout(SND.irT); SND.irT = setTimeout(setIR, 140); }
+  }
+  async function pickIR(v) {
+    const S = SS(), o = O();
+    let p = '';
+    if (v === 'irpick') { const l = await A.pickFiles('Impulse response (WAV, AIFF …)'); p = l && l[0] ? l[0] : ''; }
+    else p = (o.irs || [])[+v.slice(3)] || '';
+    if (!p) { sndSync(); return; }
+    o.irs = [p].concat((o.irs || []).filter(x => Core.normKey(x) !== Core.normKey(p))).slice(0, 10);
+    S.ir = p; S.look = '';
+    L.saveSettings(); sndSave();
+    await setIR();
+    if (S.ir) A.toast('Impulse response: ' + Core.path.basename(p) + ' – Reverb Time and Damping come from the file now.');
+    renderSound();
   }
   function sndChange(e) {
     const S = SS(), t = e.target, id = t.id;
-    if (t.dataset.k) return; // range inputs: 'input' event
-    if (id === 'snInterp') { S.smooth = t.value === '1'; sndMap(); sndSliders(sndPos()); changed('pos'); }
+    if (id === 'snInterp') { S.smooth = t.value === '1'; sndMap(); sndVals(); changed('pos'); }
     else if (id === 'snMono') { S.mono = t.checked; S.sp = ''; S.look = ''; sndSync(); changed('mono'); }
     else if (id === 'snRange') { S.range = +t.value; clampPos(); sndSync(); changed('pos'); }
     else if (id === 'snDop') { S.doppler = t.checked; changed('pos'); }
+    else if (id === 'snPan') { S.mode = t.value === 'bin' ? 'bin' : 'st'; sndSync(); changed('mode'); }
+    else if (id === 'snDev') { if (t.value) { applySpeaker(t.value); S.look = ''; sndSync(); sndKeys(); changed('all'); } }
+    else if (id === 'snRoom') {
+      if (!t.value) return;
+      if (t.value === 'irpick' || t.value.indexOf('ir:') === 0) { pickIR(t.value); return; }
+      const hadIr = !!S.ir;
+      S.ir = '';
+      if (hadIr) changed('ir');
+      const pr = ROOMS[t.value];
+      Object.keys(pr).forEach(k => { if (P[k]) setParam(k, pr[k]); else S[k] = pr[k]; });
+      S.rm = t.value; S.look = '';
+      sndSync(); sndKeys(); changed('all');
+    }
     else if (id === 'snBits') { S.bits = +t.value; sndSave(); }
     else if (id === 'snTail') { S.tail = t.value; sndSave(); }
     else if (id === 'tWhere') {
       const o = O(), v = t.value;
+      if (v === 'forget') { o.dirs = []; if (o.where === 'custom') { o.where = 'sub'; o.dir = ''; } L.saveSettings(); renderSound(); A.toast('The folders used before are forgotten'); return; }
       if (v === 'pick') { chooseDir().then(p => { if (p) { o.dir = p; o.where = 'custom'; } L.saveSettings(); renderSound(); }); return; }
       if (v.indexOf('dir:') === 0) { o.dir = o.dirs[+v.slice(4)] || ''; o.where = o.dir ? 'custom' : 'sub'; } else o.where = v;
       L.saveSettings();
@@ -1774,38 +2402,80 @@
     S.h = Math.max(-HR, Math.min(HR, S.h));
   }
   const hRange = () => Math.max(3, Math.min(20, SS().range / 2));
+  // what a preset of your own keeps: the whole mix, not the sound file or where results go
+  const UKEEP = ['hp', 'lp', 'pkF', 'pkG', 'drive', 'comp', 'noise', 'mono', 'pan', 'dist', 'air', 'rt', 'damp', 'pre', 'wet', 'vol', 'x', 'y', 'h', 'mode', 'range', 'doppler', 'sp', 'rm', 'amt'];
+  async function savePreset() {
+    const S = SS(), o = O();
+    const name = await A.openModal('Save preset', '<div class="fr"><label>Name</label><input id="snPreName" type="text" value="' + esc(S.upre || '') + '" spellcheck="false"></div><p class="hint">Keeps the whole mix: device, room, where the sound is and every control. Keyframes are not part of it.</p>',
+      [{ label: 'Cancel', value: null }, { label: 'Save', pri: true, value: md => $('#snPreName', md).value.trim() }],
+      md => { const i = $('#snPreName', md); i.focus(); i.select(); i.addEventListener('keydown', e => { if (e.key === 'Enter') $('.ft .pri', md).click(); }); });
+    if (!name) return;
+    const v = {};
+    UKEEP.forEach(k => { v[k] = ANIM.indexOf(k) >= 0 ? pVal(k, sndPos()) : S[k]; });
+    o.sndUser = (o.sndUser || []).filter(u => u.name.toLowerCase() !== name.toLowerCase()).concat([{ name, v }]);
+    S.look = ''; S.upre = name;
+    L.saveSettings(); sndSave();
+    renderSound();
+    A.toast('Preset “' + name + '” saved');
+  }
+  function applyUser(name) {
+    const S = SS(), u = (O().sndUser || []).find(x => x.name === name);
+    if (!u) return;
+    UKEEP.forEach(k => { if (u.v[k] === undefined) return; if (P[k]) setParam(k, u.v[k]); else if (!(S.animate && S.keys.length && /^[xyh]$/.test(k))) S[k] = u.v[k]; });
+    S.look = ''; S.upre = name;
+  }
+  function sndReset() {
+    const S = SS();
+    Object.keys(SDEF).forEach(k => { if (['keys', 'ui', 'tw', 'loop', 'bits', 'tail'].indexOf(k) < 0) S[k] = SDEF[k]; });
+    S.keys = []; S.pa = {}; S.pk = {}; S.upre = ''; SND.ksel.clear();
+    applyLook('As it is');
+    renderSound(); changed('all');
+  }
   async function sndClick(e) {
-    const S = SS(), b = e.target.closest('button');
-    if (!b) return;
-    const d = b.dataset;
-    if (d.sw) { toggleSw(d.sw); return; }
-    if (d.ui) { if (S.ui !== d.ui) { S.ui = d.ui; sndSave(); renderSound(); } return; }
-    if (d.det) { S.det = S.det.indexOf(d.det) >= 0 ? S.det.replace(d.det, '') : S.det + d.det; sndSave(); sndMacros(); sndMap(); sndH(); return; }
-    if (d.look) { applyLook(d.look); sndSync(); sndKeys(); changed('all'); return; }
-    if (d.sp || d.rm) {
-      // a building block (Advanced): animated sliders get a keyframe at the playhead, the rest just changes.
-      // It is the user's own mix from here on – no look any more.
-      if (d.sp) applySpeaker(d.sp);
-      else {
-        const pr = ROOMS[d.rm];
-        Object.keys(pr).forEach(k => { if (P[k]) setParam(k, pr[k]); else S[k] = pr[k]; });
-        S.rm = d.rm;
-      }
-      S.look = '';
+    const S = SS(), tw = e.target.closest('[data-tw]');
+    if (tw) { const k = tw.dataset.tw; S.tw = S.tw.indexOf(k) >= 0 ? S.tw.replace(k, '') : S.tw + k; sndSave(); sndTw(); return; }
+    const pg = e.target.closest('[data-pg]');
+    if (pg) {
+      const shut = S.pgc ? S.pgc.split('|') : [], n = pg.dataset.pg, i = shut.indexOf(n);
+      if (i >= 0) shut.splice(i, 1); else shut.push(n);
+      S.pgc = shut.join('|');
+      pg.classList.toggle('open', i >= 0);
+      sndSave();
+      return;
+    }
+    const pi = e.target.closest('[data-look], [data-upre]');
+    const del = e.target.closest('[data-updel]');
+    if (del) {
+      const n = del.dataset.updel;
+      if (!window.confirm('Delete the preset “' + n + '”?')) return;
+      O().sndUser = (O().sndUser || []).filter(u => u.name !== n);
+      if (S.upre === n) S.upre = '';
+      L.saveSettings(); renderSound();
+      return;
+    }
+    if (pi && !e.target.closest('button')) {
+      if (pi.dataset.look) applyLook(pi.dataset.look); else applyUser(pi.dataset.upre);
       sndSync(); sndKeys(); changed('all');
       return;
     }
-    if (d.mode) { S.mode = d.mode; sndSync(); changed('mode'); return; }
+    const b = e.target.closest('button');
+    if (!b) return;
+    const d = b.dataset;
+    if (d.sw) { toggleSw(d.sw); return; }
+    if (d.swpos) { if (S.animate && S.keys.length) deleteKeys(new Set(S.keys)); else if (SND.buf) addKeyNow(); return; }
     const a = d.sa;
     if (!a) return;
-    if (a === 'clearpos') { deleteKeys(new Set(S.keys)); return; }
     if (a === 'play') { SND.playing ? sndPause() : sndPlay(); }
+    else if (a === 'start') sndSeek(0);
     else if (a === 'loop') { S.loop = !S.loop; b.classList.toggle('on', S.loop); sndSave(); if (SND.playing) { SND.off = sndPos(); sndStopNodes(); sndPlay(); } }
-    else if (a === 'ab') { setAB(!SND.ab); b.classList.toggle('on', !!SND.ab); }
+    else if (a === 'ab') { setAB(!SND.ab); sndUi(); }
+    else if (a === 'batch') batchMenu(b);
     else if (a === 'export') sndExport();
-    else if (a === 'fromLib') { const s = A.selected().map(fromAsset).filter(x => x && x.src.audio); if (s.length) sndLoad(s[0]); else A.toast('Select an audio file or a video with sound in the library first.', true); }
+    else if (a === 'reset') sndReset();
+    else if (a === 'savepre') savePreset();
+    else if (a === 'fromLib') { if (!sndLoadMany(A.selected().map(fromAsset))) A.toast('Select an audio file or a video with sound in the library first.', true); }
     else if (a === 'fromAe') sndFromAe();
-    else if (a === 'file') { const p = await A.pickFiles('Audio or video file'); const x = p && p[0] ? fromPath(p[0]) : null; if (x) sndLoad(x); }
+    else if (a === 'file') { const p = await A.pickFiles('Audio or video files'); sndLoadMany((p || []).map(fromPath)); }
     else if (a === 'key') { addKeyNow(); }
     else if (a === 'rec') {
       if (!SND.buf) return;
@@ -1819,7 +2489,7 @@
       else recEnd();
       sndUi(); sndKeys();
     }
-    else if (a === 'delkey') { if (SND.ksel.size) deleteKeys(new Set(SND.ksel)); else A.toast('Select keyframes first (the diamonds under the waveform) – click one, Ctrl/Shift-click more, or drag a box around them.'); }
+    else if (a === 'delkey') { if (SND.ksel.size) deleteKeys(new Set(SND.ksel)); }
     else if (a === 'clearkeys') { deleteKeys(new Set(allKeys().map(x => x.key))); }
   }
   function addKeyNow() {
@@ -1829,19 +2499,7 @@
     setKey(sndPos(), p);
     afterKeys();
   }
-  function afterKeys() { sndKeys(); sndMap(); sndSliders(sndPos()); sndMacros(); sndRead(); changed('pos'); }
-  // animated sliders show their value at the playhead
-  function sndSliders(t) {
-    const S = SS();
-    ANIM.forEach(k => {
-      if (!S.pa[k]) return;
-      const i = $('#sn-' + k), o = $('#sno-' + k);
-      if (!i || i === SND.slideEl) return; // the one being dragged
-      const v = pVal(k, t);
-      i.value = toS(k, v);
-      o.textContent = F[P[k].f](v);
-    });
-  }
+  function afterKeys() { sndKeys(); sndMap(); sndVals(); sndRead(); changed('pos'); }
   const DIRS = ['in front of you', 'front right', 'to your right', 'back right', 'behind you', 'back left', 'to your left', 'front left'];
   function sndRead() {
     const el = $('#snRead');
@@ -1849,9 +2507,55 @@
     const q = geo(stateAt(sndPos())), deg = q.az * 180 / Math.PI;
     const dir = DIRS[((Math.round(deg / 45) % 8) + 8) % 8];
     const ed = Math.round(q.el * 180 / Math.PI), hz = Math.abs(ed) < 8 ? '' : ed > 0 ? ', above you' : ', below you';
-    el.innerHTML = '<b>' + q.d.toFixed(1) + ' m</b> away, <b>' + dir + hz + '</b><span class="sn-db" data-tip="How much quieter the distance makes it">' + F.db(q.db) + '</span>';
+    el.innerHTML = '<b>' + q.d.toFixed(1) + ' m</b> ' + dir + hz + '<span class="sn-db">' + F.db(q.db) + '</span>';
   }
 
+  /* ---- output meter (peak per channel, a hold line, the clip dot) ---- */
+  const MT = { l: 0, r: 0, hl: -99, hr: -99, ht: 0, clip: false };
+  const dbPct = db => Math.max(0, Math.min(100, (db + 48) / 48 * 100));
+  function meterReset() {
+    MT.l = MT.r = 0; MT.hl = MT.hr = -99;
+    [['#snML', 100], ['#snMR', 100]].forEach(x => { const el = $(x[0]); if (el) el.style.width = '100%'; });
+    ['#snHL', '#snHR'].forEach(x => { const el = $(x); if (el) el.style.display = 'none'; });
+    const v = $('#snMP'); if (v) v.textContent = '−∞';
+    const li = $('#snLim'); if (li) li.classList.remove('on');
+  }
+  function meterTick() {
+    if (!SND.anL || !$('#snML')) return;
+    const buf = SND.mtBuf || (SND.mtBuf = new Float32Array(SND.anL.fftSize));
+    const peak = an => { an.getFloatTimeDomainData(buf); let m = 0; for (let i = 0; i < buf.length; i++) { const a = Math.abs(buf[i]); if (a > m) m = a; } return m > 1e-6 ? 20 * Math.log10(m) : -99; };
+    const now = performance.now(), dl = peak(SND.anL), dr = peak(SND.anR);
+    // falls back slowly (like AE's meter), rises at once
+    MT.l = Math.max(dl, MT.l - 0.9); MT.r = Math.max(dr, MT.r - 0.9);
+    if (dl > MT.hl || dr > MT.hr || now - MT.ht > 1500) { MT.hl = Math.max(dl, now - MT.ht > 1500 ? -99 : MT.hl); MT.hr = Math.max(dr, now - MT.ht > 1500 ? -99 : MT.hr); MT.ht = now; }
+    if (dl > -0.1 || dr > -0.1) MT.clip = true;
+    $('#snML').style.width = (100 - dbPct(MT.l)) + '%';
+    $('#snMR').style.width = (100 - dbPct(MT.r)) + '%';
+    const hl = $('#snHL'), hr = $('#snHR');
+    hl.style.display = MT.hl > -48 ? '' : 'none'; hl.style.left = dbPct(MT.hl) + '%';
+    hr.style.display = MT.hr > -48 ? '' : 'none'; hr.style.left = dbPct(MT.hr) + '%';
+    const mx = Math.max(MT.hl, MT.hr);
+    $('#snMP').textContent = mx > -60 ? (mx > -0.05 ? '+' : '') + mx.toFixed(1) : '−∞';
+    $('#snClip').classList.toggle('on', MT.clip);
+    const gr = SND.ch && SND.ch.lim ? (typeof SND.ch.lim.reduction === 'number' ? SND.ch.lim.reduction : SND.ch.lim.reduction.value) : 0;
+    $('#snLim').classList.toggle('on', !SND.ab && gr < -1);
+  }
+
+  /* ---- timeline: ruler, waveform, keyframe lanes ---- */
+  function sndRuler() {
+    const el = $('#snRuler');
+    if (!el) return;
+    const W = el.clientWidth, D = SND.buf ? SND.buf.duration : 0;
+    if (!W || !D) { el.innerHTML = ''; return; }
+    const step = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120].find(s => s / D * W >= 64) || 120;
+    let h = '';
+    for (let t = 0; t <= D + 1e-6; t += step / 5) {
+      const big = Math.abs(t / step - Math.round(t / step)) < 1e-6, x = t / D * 100;
+      const lab = D >= 60 ? Math.floor(t / 60) + ':' + String(Math.round(t % 60)).padStart(2, '0') : (step < 1 ? t.toFixed(step < 0.5 ? 2 : 1) : Math.round(t)) + 's';
+      h += '<i class="' + (big ? 'mj' : '') + '" style="left:' + x + '%"></i>' + (big && x < 97 ? '<span style="left:' + x + '%">' + lab + '</span>' : '');
+    }
+    el.innerHTML = h;
+  }
   /* ---- waveform + keyframe row ---- */
   function sndWave() {
     const cv = $('#snCv');
@@ -1866,47 +2570,117 @@
     const N = SND.peaks.length / 2, cy = H / 2, s = H * 0.44;
     for (let x = 0; x < W; x++) { const i = Math.min(N - 1, Math.floor(x / W * N)), lo = SND.peaks[2 * i], hi = SND.peaks[2 * i + 1]; g.fillRect(x, cy - hi * s, 1, Math.max(1, (hi - lo) * s)); }
   }
-  // one row of keyframes per animated thing (position, then each slider with ◷ on)
+  // one lane per animated thing (position, then each control with its stopwatch on) – names on the left like AE
   function sndKeys() {
-    const el = $('#snKeys'), S = SS();
+    const el = $('#snKeys'), kl = $('#snKl'), S = SS();
     if (!el) return;
     const D = SND.buf ? SND.buf.duration : 1;
     const lanes = [];
-    if (S.animate && S.keys.length) lanes.push(['pos', 'Movement', S.keys]);
-    ANIM.forEach(k => { if (S.pa[k]) lanes.push([k, P[k].l, S.pk[k] || []]); });
+    if (S.animate && S.keys.length) lanes.push(['pos', 'Position', S.keys]);
+    ANIM.forEach(k => { if (S.pa[k]) lanes.push([k, label(k), S.pk[k] || []]); });
     SND.keyIx = [];
-    el.style.display = lanes.length ? '' : 'none';
-    el.innerHTML = lanes.length ? lanes.map(l => '<div class="sn-lane" data-lane="' + l[0] + '"><b>' + esc(l[1]) + '</b>' +
-      l[2].map(k => { SND.keyIx.push(k); return '<i class="' + (SND.ksel.has(k) ? 'on' : '') + '" data-kx="' + (SND.keyIx.length - 1) + '" style="left:' + (k.t / D * 100) + '%" title="' + fmtT(k.t) + '"></i>'; }).join('') + '</div>').join('') +
-      '<div class="sn-box" id="snBox"></div>' : '';
-    // in words, next to "Record a movement"
+    el.innerHTML = lanes.map(l => '<div class="sn-lane" data-lane="' + l[0] + '">' +
+      l[2].map(k => { SND.keyIx.push(k); return '<i class="' + (SND.ksel.has(k) ? 'on' : '') + '" data-kx="' + (SND.keyIx.length - 1) + '" style="left:' + (k.t / D * 100) + '%" title="' + fmtT2(k.t) + '"></i>'; }).join('') + '</div>').join('') +
+      '<div class="sn-box" id="snBox"></div>';
+    if (kl) kl.innerHTML = lanes.map(l => '<div class="tl-kl"><span class="ep-s">' + sw(l[0], true) + '</span><span class="tl-kn">' + esc(l[1]) + '</span>' +
+      '<span class="kn"><button data-knav="-1" data-lane="' + l[0] + '" data-tip="Previous keyframe">◀</button><button data-knav="0" data-lane="' + l[0] + '" data-tip="Add or remove a keyframe at the playhead">◆</button><button data-knav="1" data-lane="' + l[0] + '" data-tip="Next keyframe">▶</button></span></div>').join('');
     const kn = $('#snKn'), np = S.animate ? S.keys.length : 0;
-    if (kn) kn.textContent = SND.rec ? 'Recording – drag the speaker' : np > 1 ? 'It moves (' + np + ' points' + (SND.ksel.size ? ', ' + SND.ksel.size + ' selected' : '') + ')' : np === 1 ? 'Start point set – go to another time and drag the speaker' : 'It stays in one place';
-    const cp = $('#snClearPos');
-    if (cp) cp.style.display = np ? '' : 'none';
-    // what to do with the keyframes – only there when there are some
+    if (kn) kn.textContent = SND.rec ? 'Recording – drag the speaker' : np === 1 ? 'Go to another time and move it' : '';
     const kt = $('#snKt'), n = allKeys().length;
-    if (kt) kt.innerHTML = !n ? '' : '<span>' + A.plural(n, 'keyframe') + (SND.ksel.size ? ' · ' + SND.ksel.size + ' selected' : ' · click, Ctrl-click or drag a box to select') + '</span><span class="sp"></span>' +
-      '<select id="snInterp" data-tip="How it moves between keyframes"><option value="1"' + (S.smooth ? ' selected' : '') + '>Smooth</option><option value="0"' + (S.smooth ? '' : ' selected') + '>Linear</option></select>' +
+    if (kt) kt.innerHTML = !n ? '' : '<span>' + A.plural(n, 'keyframe') + (SND.ksel.size ? ' · ' + SND.ksel.size + ' selected' : '') + '</span><span class="sp"></span>' +
+      '<span class="hint">Click, Ctrl-click or drag a box to select · drag to move · Delete</span>' +
+      '<select id="snInterp" class="sm" data-tip="How it moves between keyframes"><option value="1"' + (S.smooth ? ' selected' : '') + '>Auto Bezier</option><option value="0"' + (S.smooth ? '' : ' selected') + '>Linear</option></select>' +
       '<button class="btn sm" data-sa="delkey"' + (SND.ksel.size ? '' : ' disabled') + '>Delete selected</button><button class="btn sm" data-sa="clearkeys">Delete all</button>';
   }
-  function bindSndPointers() {
-    const wave = $('#snWave'), keys = $('#snKeys'), svg = $('#snMap'), hs = $('#snH');
-    $('#tlBody .spc').addEventListener('pointerdown', e => {
-      if (e.target.type !== 'range') return;
-      SND.slideEl = e.target;
-      const up = () => { SND.slideEl = null; window.removeEventListener('pointerup', up); };
-      window.addEventListener('pointerup', up);
+  // keyframe navigator (◀ ◆ ▶): to the previous / next keyframe of a lane, or one at the playhead in or out
+  function keyNav(lane, dir) {
+    const S = SS(), t = sndPos(), K = lane === 'pos' ? S.keys : S.pk[lane] || [];
+    if (dir) {
+      const k = dir < 0 ? K.filter(x => x.t < t - 1e-3).pop() : K.find(x => x.t > t + 1e-3);
+      if (k) sndSeek(k.t);
+      return;
+    }
+    const at = K.find(x => Math.abs(x.t - t) < 1 / 30);
+    if (at) { deleteKeys(new Set([at])); return; }
+    if (lane === 'pos') addKeyNow();
+    else { setPKey(lane, t, pVal(lane, t)); afterKeys(); }
+  }
+  // hot text: typed in
+  function hotEdit(h) {
+    const k = h.dataset.hot, v = hotGet(k, sndPos()), sp = pspec(k);
+    const inp = document.createElement('input');
+    inp.type = 'text'; inp.className = 'hot-in'; inp.spellcheck = false;
+    inp.value = sp.log ? String(Math.round(v * 10) / 10) : String(Math.round(v * 100) / 100);
+    h.style.display = 'none';
+    h.parentNode.insertBefore(inp, h);
+    inp.focus(); inp.select();
+    let done = false;
+    const end = ok => {
+      if (done) return;
+      done = true;
+      if (ok) {
+        const m = /(-?\d+(?:[.,]\d+)?)\s*(k)?/i.exec(inp.value);
+        if (m) hotSet(k, parseFloat(m[1].replace(',', '.')) * (m[2] ? 1000 : 1));
+      }
+      inp.remove(); h.style.display = ''; sndVals();
+    };
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); end(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end(false); }
     });
-    wave.addEventListener('pointerdown', e => {
+    inp.addEventListener('blur', () => end(true));
+  }
+  function bindSndPointers() {
+    const root = $('#tlBody .spc'), wave = $('#snWave'), ruler = $('#snRuler'), keys = $('#snKeys'), svg = $('#snMap'), hs = $('#snH');
+    const ZZ = () => window.tfZoom ? window.tfZoom() : 1;
+    // hot text: drag left / right (Shift: 10×, Ctrl: fine), click to type, arrow keys on a focused value
+    root.addEventListener('pointerdown', e => {
+      const h = e.target.closest('[data-hot]');
+      if (!h || e.button !== 0 || h.closest('.ep.off')) return;
+      e.preventDefault();
+      const k = h.dataset.hot, sp = pspec(k), x0 = e.clientX, v0 = hotGet(k, sndPos());
+      const s0 = sp.log ? 1000 * Math.log(v0 / sp.min) / Math.log(sp.max / sp.min) : v0, st = sp.log ? 2 : sp.step || 1;
+      let moved = false;
+      try { h.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
+      SND.hotEl = h;
+      const mv = ev => {
+        const dx = (ev.clientX - x0) / ZZ();
+        if (!moved && Math.abs(dx) < 3) return;
+        moved = true;
+        h.classList.add('drag');
+        const s = s0 + dx * st * (ev.shiftKey ? 10 : (ev.ctrlKey || ev.metaKey) ? 0.1 : 1);
+        const v = sp.log ? sp.min * Math.pow(sp.max / sp.min, Math.max(0, Math.min(1000, s)) / 1000) : s;
+        SND.hotEl = null; hotSet(k, v); SND.hotEl = h;
+        h.textContent = fmt(k, hotGet(k, sndPos()));
+      };
+      const up = () => {
+        h.removeEventListener('pointermove', mv); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up);
+        h.classList.remove('drag');
+        SND.hotEl = null;
+        if (!moved) hotEdit(h); else sndVals();
+      };
+      h.addEventListener('pointermove', mv); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
+    });
+    root.addEventListener('keydown', e => {
+      const h = e.target.closest && e.target.closest('[data-hot]');
+      if (!h) return;
+      if (e.key === 'Enter') { e.preventDefault(); hotEdit(h); return; }
+      const d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key];
+      if (!d) return;
+      e.preventDefault(); e.stopPropagation();
+      const k = h.dataset.hot, sp = pspec(k), v = hotGet(k, sndPos()), m = e.shiftKey ? 10 : 1;
+      hotSet(k, sp.log ? v * Math.pow(sp.max / sp.min, d * m * 4 / 1000) : v + d * m * (sp.step || 1));
+    });
+    // the ruler and the waveform: click / drag moves the playhead
+    [wave, ruler].forEach(el => el.addEventListener('pointerdown', e => {
       if (!SND.buf) return;
-      const r = wave.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
       const seekX = ev => sndSeek(Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * SND.buf.duration);
       seekX(e);
       const mv = ev => { if (!SND.playing) seekX(ev); };
       const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
       window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
-    });
+    }));
     // keyframes: click selects (Ctrl/Shift adds), drag moves all selected, drag on empty space draws a box
     keys.addEventListener('pointerdown', e => {
       if (!SND.buf || e.button !== 0) return;
@@ -1949,14 +2723,13 @@
         if (!boxing && Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) < 4) return;
         boxing = true;
         const a = Math.min(x0, ev.clientX), b = Math.max(x0, ev.clientX), c = Math.min(y0, ev.clientY), dd = Math.max(y0, ev.clientY);
-        const z = window.tfZoom ? window.tfZoom() : 1;   // window px -> panel px (panel scaled on big monitors)
+        const z = ZZ();   // window px -> panel px (panel scaled on big monitors)
         if (box) { box.style.display = 'block'; box.style.left = (a - r.left) / z + 'px'; box.style.width = (b - a) / z + 'px'; box.style.top = (c - r.top) / z + 'px'; box.style.height = (dd - c) / z + 'px'; }
         SND.ksel = new Set(before);
         $$('[data-kx]', keys).forEach(el => {
           const q = el.getBoundingClientRect(), cx = q.left + q.width / 2, cy = q.top + q.height / 2;
           const k = SND.keyIx[+el.dataset.kx];
-          const inside = cx >= a - 4 && cx <= b + 4 && cy >= c - 4 && cy <= dd + 4;
-          if (inside) SND.ksel.add(k);
+          if (cx >= a - 4 && cx <= b + 4 && cy >= c - 4 && cy <= dd + 4) SND.ksel.add(k);
           el.classList.toggle('on', SND.ksel.has(k));
         });
       };
@@ -1975,14 +2748,10 @@
       if (!SND.ksel.has(key)) { SND.ksel.clear(); SND.ksel.add(key); }
       deleteKeys(new Set(SND.ksel));
     });
-    if (!SND.ro) {
-      SND.ro = new ResizeObserver(() => { if (T.open && T.tab === 'sound') { sndWave(); sndMap(); sndH(); } });
-    }
+    if (!SND.ro) SND.ro = new ResizeObserver(() => { if (T.open && T.tab === 'sound') { sndWave(); sndRuler(); sndMap(); sndH(); } });
     SND.ro.disconnect();
-    [svg, hs, $('#snCv')].forEach(x => { if (x) SND.ro.observe(x); });
-    if (!svg) return;   // Simple: no plan
+    [svg, hs, $('#snCv'), ruler].forEach(x => { if (x) SND.ro.observe(x); });
     // plan from above
-    const ZZ = () => window.tfZoom ? window.tfZoom() : 1;
     const fromPt = ev => { const r = svg.getBoundingClientRect(), z = ZZ(); place(((ev.clientX - r.left) / z - SND.M.cx) / SND.M.sc, (SND.M.cy - (ev.clientY - r.top) / z) / SND.M.sc); };
     svg.addEventListener('pointerdown', e => { SND.drag = 'map'; svg.setPointerCapture(e.pointerId); fromPt(e); });
     svg.addEventListener('pointermove', e => { if (SND.drag === 'map') fromPt(e); });
@@ -1997,13 +2766,34 @@
     hs.addEventListener('pointermove', e => { if (SND.drag === 'h') fromH(e); });
     hs.addEventListener('pointerup', stop); hs.addEventListener('pointercancel', stop);
     hs.addEventListener('keydown', e => { const st = e.shiftKey ? 0.5 : 0.1, m = { ArrowUp: st, ArrowDown: -st }[e.key]; if (m) { e.preventDefault(); setH(posAt(sndPos()).h + m); } });
+    $('#snClip').addEventListener('click', () => { MT.clip = false; $('#snClip').classList.remove('on'); });
+    // presets: type to find one (name, what it sounds like, its group) – Esc clears
+    const pq = $('#snPreQ'), pl = $('#snPreL');
+    const filter = () => {
+      const words = pq.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      pl.classList.toggle('q', words.length > 0);
+      let any = 0;
+      $$('.ps-gb', pl).forEach(gb => {
+        let n = 0;
+        $$('.pi', gb).forEach(x => { const on = !words.length || words.every(w => x.dataset.q.indexOf(w) >= 0); x.style.display = on ? '' : 'none'; if (on) n++; });
+        const h = gb.previousElementSibling;
+        h.style.display = n ? '' : 'none'; gb.style.display = n ? '' : 'none';
+        any += n;
+      });
+      pl.classList.toggle('none', !any);
+    };
+    pq.addEventListener('input', filter);
+    pq.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (pq.value) { pq.value = ''; filter(); } else pq.blur(); }
+      else if (e.key === 'Enter') { const first = $$('.pi', pl).find(x => x.style.display !== 'none'); if (first) first.click(); }
+    });
   }
   // a new position: static, or a keyframe at the playhead when animating
   function moveTo(p) {
     const S = SS();
     S.x = p.x; S.y = p.y; S.h = p.h;
     if (S.animate && !(SND.rec && SND.playing)) { setKey(sndPos(), p); sndKeys(); }
-    sndRead(); sndMap(); sndH();
+    sndRead(); sndMap(); sndH(); sndVals();
     if (SND.ch) SND.ch.apply(Object.assign({}, S, p), SND.playing ? 'live' : 'set');
   }
   function place(x, y) {
@@ -2063,35 +2853,6 @@
     s += '<g transform="translate(' + rx + ' ' + ry + ')"><rect class="body" x="-11" y="-8" width="22" height="16" rx="4"/><circle class="grille" cx="-4" cy="0" r="4"/></g>';
     hs.innerHTML = s;
   }
-  function sndInput(e) {
-    const k = e.target.dataset && e.target.dataset.k, mm = e.target.dataset && e.target.dataset.m;
-    if (mm && T.tab === 'sound' && e.target.closest('#tools')) {
-      const S0 = SS(), v0 = +e.target.value;
-      if (mm === 'snAmt') { S0.amt = v0; if (S0.sp) applySpeaker(S0.sp); S0.look = ''; }
-      else if (mm === 'snFar') applyFar(v0);
-      else if (mm === 'snStr') { S0.str = v0; applyLookMix(); }
-      else if (mm === 'snDir' || mm === 'snDist') {
-        const q = geo(S0);
-        setPolar(mm === 'snDist' ? distTo(v0) : q.d, mm === 'snDir' ? v0 : q.az * 180 / Math.PI);
-        if (SND.ch) SND.ch.apply(stateAt(sndPos()), SND.playing ? 'live' : 'set');
-      }
-      sndSync(); sndKeys(); changed(mm);
-      return;
-    }
-    if (!k || T.tab !== 'sound' || !e.target.closest('#tools')) return;
-    const S = SS(), v = fromS(k, e.target.value), was = S.pa[k] && S.pk[k] ? S.pk[k].length : 0;
-    setParam(k, v);
-    if (S.pa[k] && S.pk[k].length !== was) sndKeys();
-    // a detail changed by hand: it is no longer the preset, and no longer a look
-    if (P[k].g === 'r') S.sp = '';
-    if (P[k].g === 'h') S.rm = '';
-    if (k !== 'vol') S.look = '';
-    $('#sno-' + k).textContent = F[P[k].f](v);
-    sndMacros();
-    if (P[k].g === 'p') { sndRead(); sndMap(); }
-    changed(k);
-  }
-
   function onKey(e) {
     const tag = (e.target.tagName || '').toLowerCase();
     if (e.key === 'Escape') { close(); return; }
@@ -2099,7 +2860,8 @@
     if (T.tab === 'slowmo' && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'i' || e.key === 'I' || e.key === 'o' || e.key === 'O')) { smAct(/i/i.test(e.key) ? 'smIn' : 'smOut'); return; }
     if (T.tab !== 'sound') return;
     if (e.key === ' ' && tag !== 'button' && tag !== 'select') { e.preventDefault(); if (SND.buf) (SND.playing ? sndPause() : sndPlay()); }
-    else if ((e.key === 'k' || e.key === 'K') && SND.buf && SS().ui === 'adv') addKeyNow();
+    else if ((e.key === 'k' || e.key === 'K') && SND.buf && tag !== 'select') addKeyNow();
+    else if (e.key === 'Home' && SND.buf && tag !== 'select') { e.preventDefault(); sndSeek(0); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && SND.ksel.size && tag !== 'select') { e.preventDefault(); deleteKeys(new Set(SND.ksel)); }
     else if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A') && tag !== 'select') { e.preventDefault(); SND.ksel = new Set(allKeys().map(x => x.key)); sndKeys(); sndMap(); }
   }
@@ -2107,14 +2869,17 @@
   window.TFTools = {
     init(api) {
       A = api; L = api.L; Core = api.Core;
-      document.addEventListener('input', sndInput);
     },
     open, close, onDrop, onKey,
     isOpen: () => T.open,
+    tab: () => T.tab,
     // a tool is working (also with the tools window closed) – the panel must not reload itself now
-    busy: () => !!T.run || Object.keys(T.items).some(k => T.items[k].some(x => x.testing)),
+    busy: () => !!T.busy || Object.keys(T.items).some(k => T.items[k].some(x => x.testing)),
+    jobs, stop: tab => { if (T.busy === tab) stopRun(); }, unqueue,
+    seenAll: () => { T.recent.forEach(x => { x.seen = true; }); jobsChanged(); },
+    freeMemory,
     sourcesFromAssets: list => list.map(fromAsset).filter(Boolean),
     // for tests
-    _T: T, _SND: SND, _posAt: posAt, _geo: geo, _render: () => sndRender(), _scenePlan: scenePlan, _scDir: scDir
+    _T: T, _SND: SND, _makeIR: makeIR, _posAt: posAt, _stateAt: t => stateAt(t), _geo: geo, _render: () => sndRender(), _scenePlan: scenePlan, _scDir: scDir
   };
 })();

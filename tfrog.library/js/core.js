@@ -29,6 +29,41 @@
   const APP_NAME = 'Library for After Effects';
   const EXT_DIR = APP_NAME;                       // the panel in Adobe\CEP\extensions
   const OLD_EXT_DIR = 'tfrog.library';            // before 1.14
+  /* AI tags: words compared with the picture of every clip (SigLIP, the AI search's model). A clip gets the ones it
+     clearly shows – compared with the whole library, so a tag nothing shows is not given out. In a group (time of day,
+     inside / outside, shot size) only the clearest one. Kept apart from your own tags. A new list: tagged again. */
+  const AUTO_TAG_V = 1;
+  const AUTO_TAGS = [
+    ['day', 'time', ['an anime scene in bright daylight', 'a sunny day outside']],
+    ['evening', 'time', ['an anime scene at sunset with an orange sky', 'dusk, golden hour light']],
+    ['night', 'time', ['an anime scene at night, dark', 'a city at night with lights']],
+    ['indoors', 'place', ['an anime scene inside a room', 'indoors, walls and furniture']],
+    ['outdoors', 'place', ['an anime scene outside', 'outdoors under the open sky']],
+    ['close-up', 'shot', ['an extreme close-up of an anime face', 'a close-up of eyes']],
+    ['wide shot', 'shot', ['a wide establishing shot of a landscape', 'a wide shot of a city from far away']],
+    ['rain', null, ['rain falling, raindrops', 'a rainy day with umbrellas']],
+    ['snow', null, ['snow falling', 'a snowy landscape']],
+    ['sky', null, ['a blue sky with white clouds']],
+    ['sea', null, ['the sea with ocean waves', 'a beach by the sea']],
+    ['fire', null, ['fire and flames burning']],
+    ['explosion', null, ['a big explosion with smoke']],
+    ['flowers', null, ['flowers and cherry blossoms', 'falling flower petals']],
+    ['city', null, ['a city street with buildings']],
+    ['school', null, ['a school classroom with desks', 'students in school uniforms']],
+    ['train', null, ['a train at a train station', 'inside a train']],
+    ['car', null, ['a car on a road', 'inside a car']],
+    ['crowd', null, ['a crowd of many people']],
+    ['crying', null, ['a girl crying with tears', 'tears running down a face']],
+    ['smiling', null, ['a happy smiling face']],
+    ['running', null, ['a person running fast']],
+    ['fight', null, ['a fight scene with swords', 'two characters fighting, action']],
+    ['hug', null, ['two people hugging']],
+    ['stars', null, ['a night sky full of stars']],
+    ['forest', null, ['a forest with trees', 'green grass and trees']],
+    ['water', null, ['a river or a lake', 'underwater']],
+    ['music', null, ['playing a musical instrument, piano, violin', 'a concert on a stage']],
+    ['text', null, ['text on screen, a title card', 'end credits with names']]
+  ].map(t => ({ name: t[0], group: t[1], prompts: t[2] }));
   const DEV_REPO = 'TFrogVFX/tfrog-library-dev';   // dev channel: unreleased versions in a PRIVATE repo (needs a token)
   const DEV_BRANCH = 'main';
   const REPO_PANEL_DIR = 'tfrog.library';          // the panel's folder in the repo
@@ -98,6 +133,7 @@
     aiModel: '',
     aiAllowDownload: false,
     aiIdleMinutes: 15,
+    thumbFormat: 'webp',     // thumbnails and hover strips: webp (when ffmpeg can) | jpg
     watch: true,
     importPattern: 'Library/{root}/{folder}', // folders in the AE project; tokens {root} {folder} {top} {type} {ext}
     aiScope: [],             // AI search in: [] = everything, else ['<rootKey>|<rel>', …]
@@ -124,7 +160,8 @@
     updateRepo: '',
     devChannel: false,       // only the developer's panel: updates from the private dev repo instead of releases (Settings › About)
     devToken: '',            // GitHub token with read access to that private repo – without it there is no dev channel
-    devCommit: ''            // the dev commit that is installed
+    devCommit: '',           // the dev commit that is installed
+    folderOrder: {}          // left bar: an order dragged by hand – parent folder key ('' = the top) -> its folders in order
   };
 
   /* ---------- Helpers ---------- */
@@ -654,7 +691,57 @@
 
   const scaleF = n => `scale='min(${n},iw)':'min(${n},ih)':force_original_aspect_ratio=decrease`;
   // what the ffmpeg build can do (filled by Library.detectFfmpeg)
-  const CAPS = { trc: true, zscale: false, hwaccels: [], opus: true, vorbis: true };
+  const CAPS = { trc: true, zscale: false, hwaccels: [], opus: true, vorbis: true, webp: false };
+  /* Thumbnails and hover strips as WebP when this ffmpeg can (libwebp): with drawn pictures (anime) about half the
+     size of a JPG of the same quality. Ones made before stay JPG – Settings › Thumbnails › Convert existing ones.
+     Pictures with see-through parts stay PNG. */
+  // Settings › Thumbnails › Format: WebP (the default, when this ffmpeg can) or JPG
+  const useWebp = () => !!CAPS.webp && CAPS.fmt !== 'jpg';
+  const stripExt = () => useWebp() ? '.webp' : '.jpg';
+  const stripEnc = () => useWebp() ? ['-c:v', 'libwebp', '-quality', '80', '-compression_level', '4'] : ['-q:v', '4', '-strict', 'unofficial'];
+  const thumbExt = png => png ? '.png' : useWebp() ? '.webp' : '.jpg';
+  // JPG: full-range YUV (correct blacks), no deprecated yuvj formats -> works with old and new ffmpeg
+  const thumbEnc = png => png ? ['-pix_fmt', 'rgba'] : useWebp() ? ['-c:v', 'libwebp', '-quality', '85', '-compression_level', '4'] : ['-q:v', '3', '-strict', 'unofficial'];
+  // a thumbnail made again: the ones of the other kinds go
+  const unlinkThumbs = (dir, ck, keep) => ['.jpg', '.png', '.webp'].forEach(x => { if (x !== keep) { try { fs.unlinkSync(path.join(dir, 'thumbs', ck + x)); } catch (e) { /* none */ } } });
+  /* Brightness and fingerprint of every strip frame, made in the same ffmpeg run as the strip: a tiny copy of it
+     (9×8 per frame, RGB) is all it takes – the panel doesn't load the strip again for that (black thumbnails,
+     duplicates). -> { m: mean brightness, s: its spread, h: dHash (16 hex digits) } per frame, like app.js made it. */
+  const LUM_W = 9, LUM_H = 8;
+  const lumChain = n => 'scale=' + (n * LUM_W) + ':' + LUM_H + ':flags=area,format=rgb24';
+  function lumFromRaw(buf, n) {
+    const W = n * LUM_W, m = [], sd = [], h = [];
+    if (!buf || buf.length < W * LUM_H * 3) return null;
+    for (let f = 0; f < n; f++) {
+      let sum = 0, sq = 0, k = 0, hi = 0, lo = 0, bit = 0;
+      for (let y = 0; y < LUM_H; y++) {
+        for (let x = 0; x < LUM_W; x++) {
+          const i = (y * W + f * LUM_W + x) * 3;
+          const l = 0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2];
+          sum += l; sq += l * l; k++;
+          if (x < 8) {
+            const a = buf[i] * 3 + buf[i + 1] * 6 + buf[i + 2], b = buf[i + 3] * 3 + buf[i + 4] * 6 + buf[i + 5];
+            if (a > b) { if (bit < 32) hi |= 1 << bit; else lo |= 1 << (bit - 32); }
+            bit++;
+          }
+        }
+      }
+      const mu = sum / k;
+      m.push(Math.round(mu)); sd.push(Math.round(Math.sqrt(Math.max(0, sq / k - mu * mu))));
+      h.push((hi >>> 0).toString(16).padStart(8, '0') + (lo >>> 0).toString(16).padStart(8, '0'));
+    }
+    return { m, s: sd, h };
+  }
+  function readLum(file, n) {
+    let buf = null;
+    try { buf = fs.readFileSync(file); } catch (e) { return null; }
+    try { fs.unlinkSync(file); } catch (e) { /* ignore */ }
+    return lumFromRaw(buf, n);
+  }
+  // the shape of one strip frame (as the panel shows it)
+  const stripAr = (meta, stripW) => { const w = meta && meta.w, h = meta && meta.h; if (!(w > 0 && h > 0)) return 16 / 9; const sh = Math.max(2, Math.round(stripW * h / w / 2) * 2); return Math.round(stripW / sh * 1000) / 1000; };
+  // a strip made again: the one of the other kind goes
+  const unlinkStrips = (dir, ck) => ['.jpg', '.webp'].forEach(x => { try { fs.unlinkSync(path.join(dir, 'strips', ck + x)); } catch (e) { /* none */ } });
   // EXR is linear light: ffmpeg <= 8 converts with -apply_trc, newer builds need zscale
   const trc = ext => (ext === 'exr' && CAPS.trc) ? ['-apply_trc', 'iec61966_2_1'] : [];
   const lin = ext => (ext === 'exr' && !CAPS.trc && CAPS.zscale) ? 'zscale=tin=linear:t=iec61966-2-1:pin=bt709:p=bt709,' : '';
@@ -726,11 +813,11 @@
     const wantT = o.thumb !== false, wantS = o.strip !== false && (a.type === 'video' || a.type === 'sequence');
     await fsp.mkdir(path.join(dir, 'thumbs'), { recursive: true });
     const png = !!(meta.alpha || meta.pix === 'pal8' || a.type === 'audio');
-    const rel = 'thumbs/' + ck + (png ? '.png' : '.jpg');
+    const rel = 'thumbs/' + ck + thumbExt(png);
     const out = path.join(dir, rel);
-    try { fs.unlinkSync(out); } catch (e) { /* ignore */ }
-    // JPG: full-range YUV (correct blacks), no deprecated yuvj formats -> works with old and new ffmpeg
-    const enc = png ? ['-pix_fmt', 'rgba'] : ['-q:v', '3', '-strict', 'unofficial'];
+    // only when the thumbnail is made again (a strip alone leaves the thumbnail as it is)
+    if (wantT) unlinkThumbs(dir, ck);
+    const enc = thumbEnc(png);
     const ext = a.type === 'sequence' ? a.seq.ext : a.ext;
     const vfT = lin(ext) + scaleF(size) + (png ? '' : ':out_range=full');
     const sS = lin(ext) + 'scale=' + stripW + ':-2:out_range=full';
@@ -741,9 +828,9 @@
     // videos + sequences: thumbnail and hover strip in ONE ffmpeg run (or only one of them)
     if (wantS) {
       await fsp.mkdir(path.join(dir, 'strips'), { recursive: true });
-      const srel = 'strips/' + ck + '.jpg';
+      const srel = 'strips/' + ck + stripExt();
       const sout = path.join(dir, srel);
-      try { fs.unlinkSync(sout); } catch (e) { /* ignore */ }
+      unlinkStrips(dir, ck);
       const dur = a.type === 'sequence' ? a.seq.count / 24 : (meta.dur || 0);
       let inp = [], fc, nS = STRIP_N;
       const stack = (n, base) => {
@@ -775,11 +862,18 @@
             "[b]select='eq(n\\," + mid + ")'," + vfT + '[t]'
           : '[0:v]fps=' + fps.toFixed(5) + ',scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1[s]';
       }
-      fc = fc.replace(/;$/, '');
+      // the strip goes out twice: as the picture, and tiny for its brightness / fingerprint
+      const lout = path.join(dir, 'strips', ck + '.lum');
+      fc = fc.replace(/;$/, '') + ';[s]split=2[sj][sm];[sm]' + lumChain(Math.max(1, nS)) + '[sl]';
       const r = await run(ff, PRE.concat(inp, ['-filter_complex', fc],
         wantT ? ['-map', '[t]', '-frames:v', '1'].concat(enc, ['-update', '1', out]) : [],
-        ['-map', '[s]', '-frames:v', '1', '-q:v', '4', '-strict', 'unofficial', '-update', '1', sout]), 180000, o.prio);
-      if (ok(sout)) { res.strip = srel; res.sn = Math.max(1, nS); }
+        ['-map', '[sj]', '-frames:v', '1'].concat(stripEnc(), ['-update', '1', sout]),
+        ['-map', '[sl]', '-frames:v', '1', '-f', 'rawvideo', lout]), 180000, o.prio);
+      if (ok(sout)) {
+        res.strip = srel; res.sn = Math.max(1, nS);
+        const l = readLum(lout, res.sn);
+        if (l) res.lum = Object.assign(l, { ar: stripAr(meta, stripW) });
+      } else { try { fs.unlinkSync(lout); } catch (e) { /* none */ } }
       if (!wantT && res.strip) return res;
       if (wantT && ok(out) && (res.strip || !o.hw)) { res.thumb = rel; return res; }
       if (r.code !== 0 && !res.strip) log('strip/thumb failed for ' + a.file + ': ' + lastLine(r.err));
@@ -843,23 +937,32 @@
       await fsp.mkdir(path.join(dir, 'thumbs'), { recursive: true });
       await fsp.mkdir(path.join(dir, 'strips'), { recursive: true });
       const png = !!(meta.alpha || meta.pix === 'pal8');
-      const rel = 'thumbs/' + a.ck + (png ? '.png' : '.jpg'), srel = 'strips/' + a.ck + '.jpg';
+      const rel = 'thumbs/' + a.ck + thumbExt(png), srel = 'strips/' + a.ck + stripExt();
       const out = path.join(dir, rel), sout = path.join(dir, srel);
-      [out, sout].forEach(f => { try { fs.unlinkSync(f); } catch (e) { /* ignore */ } });
+      if (wT) unlinkThumbs(dir, a.ck);
+      if (wS) unlinkStrips(dir, a.ck);
       inp.push(...hw, '-i', a.path);
       const fps = Math.max(0.01, STRIP_N / meta.dur);
       const tChain = "select='eq(n\\," + mid + ")'," + scaleF(size) + (png ? '' : ':out_range=full') + '[t' + k + ']';
-      const sChain = 'scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1[s' + k + ']';
+      const sChain = 'scale=' + stripW + ':-2:out_range=full,tile=' + STRIP_N + 'x1,split=2[s' + k + '][m' + k + '];[m' + k + ']' + lumChain(STRIP_N) + '[l' + k + ']';
+      const lout = path.join(dir, 'strips', a.ck + '.lum');
       const head = '[' + k + ':v]fps=' + fps.toFixed(5);
       fc.push(wT && wS ? head + ',split=2[a' + k + '][b' + k + '];[a' + k + ']' + sChain + ';[b' + k + ']' + tChain
         : wT ? head + ',' + tChain : head + ',' + sChain);
-      if (wT) outs.push('-map', '[t' + k + ']', '-frames:v', '1', ...(png ? ['-pix_fmt', 'rgba'] : ['-q:v', '3', '-strict', 'unofficial']), '-update', '1', out);
-      if (wS) outs.push('-map', '[s' + k + ']', '-frames:v', '1', '-q:v', '4', '-strict', 'unofficial', '-update', '1', sout);
-      res.push({ rel, srel, out, sout, wT, wS });
+      if (wT) outs.push('-map', '[t' + k + ']', '-frames:v', '1', ...thumbEnc(png), '-update', '1', out);
+      if (wS) outs.push('-map', '[s' + k + ']', '-frames:v', '1', ...stripEnc(), '-update', '1', sout, '-map', '[l' + k + ']', '-frames:v', '1', '-f', 'rawvideo', lout);
+      res.push({ rel, srel, out, sout, lout, wT, wS, ar: stripAr(meta, stripW) });
     }
     const r = await run(ff, PRE.concat(inp, ['-filter_complex', fc.join(';')], outs), 120000 + 20000 * items.length, o.prio);
     const ok = p => { try { return fs.statSync(p).size > 0; } catch (e) { return false; } };
-    return { code: r.code, err: r.err, items: res.map(x => (!x.wT || ok(x.out)) && (!x.wS || ok(x.sout)) ? { thumb: x.wT ? x.rel : undefined, strip: x.wS ? x.srel : undefined, sn: STRIP_N } : null) };
+    return {
+      code: r.code, err: r.err,
+      items: res.map(x => {
+        const l = x.wS ? readLum(x.lout, STRIP_N) : null;
+        if (!((!x.wT || ok(x.out)) && (!x.wS || ok(x.sout)))) return null;
+        return { thumb: x.wT ? x.rel : undefined, strip: x.wS ? x.srel : undefined, sn: STRIP_N, lum: l ? Object.assign(l, { ar: x.ar }) : null };
+      })
+    };
   }
   /* pictures: up to 8 in ONE ffmpeg run (TIFF, TGA, PSD, DPX … – PNG/JPG/BMP are scaled by the panel itself).
      -> per item the thumbnail's path inside the cache folder, or null when that one didn't come out */
@@ -869,11 +972,11 @@
       const { a, meta, dir } = items[k];
       await fsp.mkdir(path.join(dir, 'thumbs'), { recursive: true });
       const png = !!(meta.alpha || meta.pix === 'pal8');
-      const rel = 'thumbs/' + a.ck + (png ? '.png' : '.jpg'), out = path.join(dir, rel);
-      try { fs.unlinkSync(out); } catch (e) { /* ignore */ }
+      const rel = 'thumbs/' + a.ck + thumbExt(png), out = path.join(dir, rel);
+      unlinkThumbs(dir, a.ck);
       inp.push('-i', a.path);
       fc.push('[' + k + ':v]' + scaleF(size) + (png ? '' : ':out_range=full') + '[t' + k + ']');
-      outs.push('-map', '[t' + k + ']', '-frames:v', '1', ...(png ? ['-pix_fmt', 'rgba'] : ['-q:v', '3', '-strict', 'unofficial']), '-update', '1', out);
+      outs.push('-map', '[t' + k + ']', '-frames:v', '1', ...thumbEnc(png), '-update', '1', out);
       res.push({ rel, out });
     }
     await run(ff, PRE.concat(inp, ['-filter_complex', fc.join(';')], outs), 60000 + 15000 * items.length, o && o.prio);
@@ -1018,6 +1121,17 @@
       JSON.stringify(a.side || null) === JSON.stringify(b.side || null) && JSON.stringify(a.seq || null) === JSON.stringify(b.seq || null);
   }
   // a scan that found exactly what the last one found
+  // the folder as the last scan left it (scan.json, shown when the panel opened) is what is there now
+  function sameAsSnap(o, r) {
+    if (!o || !o.snap || !o.tree || !r.tree || o.assets.length !== r.assets.length) return false;
+    const js = x => x ? JSON.stringify(x) : '';
+    for (let i = 0; i < r.assets.length; i++) {
+      const p = o.assets[i], q = r.assets[i];
+      if (p.key !== q.key || p.sig !== q.sig || p.type !== q.type || p.name !== q.name || p.ck !== q.ck || js(p.side) !== js(q.side) || js(p.seq) !== js(q.seq) || js(p.cfg) !== js(q.cfg)) return false;
+    }
+    const sig = t => { const out = []; (function w(n) { out.push(n.rel, n.error || '', n.own ? JSON.stringify(n.own) : '', n.assets.length); n.children.forEach(w); })(t); return out.join('\n'); };
+    return sig(o.tree) === sig(r.tree) && JSON.stringify(o.partial || []) === JSON.stringify(r.partial || []);
+  }
   function sameScan(o, r) {
     if (!o || !o.tree || !r.tree || o.assets.length !== r.assets.length) return false;
     for (let i = 0; i < r.assets.length; i++) if (o.assets[i] !== r.assets[i]) return false;
@@ -1283,8 +1397,85 @@
     if (!IS_WIN) return;
     try { cp.spawn('attrib', [on ? '+h' : '-h', p], { windowsHide: true }).on('error', () => {}); } catch (e) { /* ignore */ }
   }
+  /* The thumbnail index of a library folder, as it is written: "index2.json" (since 1.19). In memory nothing changed;
+     on disk the picture names are only their ending (they are named after the clip: "thumbs/<ck>.jpg" -> ".jpg"),
+     the same file details (codec, size, fps, audio tracks …) are written once for all clips that share them, and a
+     clip's picture fingerprints are one base64 text. About half the size of the old index.json – which stays as it
+     was, so an older version of the panel still finds its thumbnails. */
+  const CACHE_FILE = 'index2.json', CACHE_FILE_OLD = 'index.json';
+  const CACHE_PATHS = { thumb: 'thumbs/', strip: 'strips/', preview: 'previews/', audio: 'audio/' };
+  const hasCacheIndex = dir => exists(path.join(dir, CACHE_FILE)) || exists(path.join(dir, CACHE_FILE_OLD));
+  // what a clip's details / fingerprints look like written – remembered per object (they are replaced, never changed)
+  const ENC_META = new WeakMap(), ENC_LUM = new WeakMap();
+  function cacheEncode(items) {
+    const metas = [], mi = new Map(), out = {};
+    for (const ck in items) {
+      const e = items[ck], o = {};
+      for (const k in e) {
+        const v = e[k], dir = CACHE_PATHS[k];
+        if (dir && typeof v === 'string') o[k] = v.length > dir.length + ck.length && v.indexOf(dir + ck) === 0 && v.indexOf('/', dir.length) < 0 ? v.slice(dir.length + ck.length) : v;
+        else if (k === 'meta' && v && typeof v === 'object' && !Array.isArray(v)) {
+          let key = ENC_META.get(v);
+          if (key === undefined) { const rest = Object.assign({}, v); delete rest.dur; key = JSON.stringify(rest); ENC_META.set(v, key); }
+          let i = mi.get(key);
+          if (i === undefined) { i = metas.length; metas.push(key); mi.set(key, i); }
+          o.meta = v.dur !== undefined ? [i, v.dur] : [i];
+        } else if (k === 'lum' && v && Array.isArray(v.h)) {
+          let l = ENC_LUM.get(v);
+          if (!l) {
+            l = v.h.every(h => typeof h === 'string' && h.length === 16) ? Object.assign({}, v, { h: Buffer.from(v.h.join(''), 'hex').toString('base64') }) : v;
+            ENC_LUM.set(v, l);
+          }
+          o.lum = l;
+        } else if (k === 'at' && v && typeof v === 'object') {
+          const at = {};
+          for (const t in v) at[t] = typeof v[t] === 'string' && v[t].indexOf('audio/' + ck) === 0 && v[t].indexOf('/', 6) < 0 && v[t].length > 6 + ck.length ? v[t].slice(6 + ck.length) : v[t];
+          o.at = at;
+        } else o[k] = v;
+      }
+      out[ck] = o;
+    }
+    return '{"v":2,"metas":' + JSON.stringify(metas) + ',"items":' + JSON.stringify(out) + '}';
+  }
+  // -> the items as they are in memory, from either file (old: as they are). Clips with the same details share one
+  // object for them; a clip's fingerprints (lum.h) stay one base64 text until duplicates are looked for
+  function cacheDecode(j) {
+    if (!j || !j.items || typeof j.items !== 'object') return {};
+    if (j.v === CACHE_VER) return j.items;
+    if (j.v !== 2) return {};
+    const keys = Array.isArray(j.metas) ? j.metas : [], objs = [];
+    const metaOf = i => {
+      if (objs[i] === undefined) { try { objs[i] = JSON.parse(keys[i]); } catch (x) { objs[i] = {}; } ENC_META.set(objs[i], keys[i]); }
+      return objs[i];
+    };
+    for (const ck in j.items) {
+      const e = j.items[ck];
+      if (!e || typeof e !== 'object') { delete j.items[ck]; continue; }
+      const t = e.thumb, st = e.strip;
+      if (typeof t === 'string' && t.indexOf('/') < 0) e.thumb = 'thumbs/' + ck + t;
+      if (typeof st === 'string' && st.indexOf('/') < 0) e.strip = 'strips/' + ck + st;
+      if (typeof e.preview === 'string' && e.preview.indexOf('/') < 0) e.preview = 'previews/' + ck + e.preview;
+      if (typeof e.audio === 'string' && e.audio.indexOf('/') < 0) e.audio = 'audio/' + ck + e.audio;
+      if (e.at && typeof e.at === 'object') for (const t in e.at) if (typeof e.at[t] === 'string' && e.at[t].indexOf('/') < 0) e.at[t] = 'audio/' + ck + e.at[t];
+      if (Array.isArray(e.meta)) {
+        const i = e.meta[0], base = metaOf(i);
+        if (e.meta.length > 1) { const m = Object.assign({}, base, { dur: e.meta[1] }); ENC_META.set(m, keys[i]); e.meta = m; }
+        else e.meta = base;
+      }
+    }
+    return j.items;
+  }
+  // a clip's picture fingerprints as a list (16 hex digits per frame) – they can be one base64 text (as saved)
+  function lumHashes(h) {
+    if (typeof h !== 'string') return h || null;
+    const hx = Buffer.from(h, 'base64').toString('hex'), out = [];
+    for (let i = 0; i + 16 <= hx.length; i += 16) out.push(hx.slice(i, i + 16));
+    return out;
+  }
+
   class Cache {
-    constructor(rootPath, fallbackBase, customBase) {
+    // pre: the index file, already read (the panel reads it while it opens, next to scan.json)
+    constructor(rootPath, fallbackBase, customBase, pre) {
       this.root = rootPath;
       const primary = customBase ? path.join(customBase, cacheDirName(rootPath)) : inLibDir(rootPath, CACHE_DIR, OLD_CACHE_DIR);
       try {
@@ -1299,9 +1490,8 @@
         this.dir = path.join(fallbackBase, 'cache', sha(normKey(rootPath)));
         fs.mkdirSync(this.dir, { recursive: true });
       }
-      this.file = path.join(this.dir, 'index.json');
-      const idx = readJson(this.file, null);
-      this.items = idx && idx.v === CACHE_VER && idx.items ? idx.items : {};
+      this.file = path.join(this.dir, CACHE_FILE);
+      this.items = cacheDecode(pre && pre.dir === this.dir ? pre.j : exists(this.file) ? readJson(this.file, null) : readJson(path.join(this.dir, CACHE_FILE_OLD), null));
     }
     get(a) { const e = this.items[a.ck]; return e && e.sig === a.sig ? e : null; }
     patch(a, fields) {
@@ -1395,9 +1585,9 @@
     }
     invalidate(a) { const e = this.items[a.ck]; if (e) { this._unlinkFiles(e); delete this.items[a.ck]; this.save(); } }
     /* The index is one file – megabytes with tens of thousands of clips. While thumbnails are being made it is
-       saved in the background (the panel doesn't wait for the disk) and at most every 15 seconds; flush() writes
+       saved in the background (the panel doesn't wait for the disk) and at most every 30 seconds; flush() writes
        it at once (closing the panel, moving the thumbnail folder). */
-    save() { if (!this._t) this._t = setTimeout(() => this.flushLater(), 15000); }
+    save() { if (!this._t) this._t = setTimeout(() => this.flushLater(), 30000); }
     flushLater() {
       clearTimeout(this._t);
       this._t = null;
@@ -1405,7 +1595,7 @@
       if (this._w) { this._wAgain = true; return this._w; }
       const gen = this._gen = (this._gen || 0) + 1, tmp = this.file + '.bg.tmp';
       let txt;
-      try { txt = JSON.stringify({ v: CACHE_VER, items: this.items }); } catch (e) { return Promise.resolve(); }
+      try { txt = cacheEncode(this.items); } catch (e) { return Promise.resolve(); }
       this._w = (async () => {
         try {
           await fsp.writeFile(tmp, txt, 'utf8');
@@ -1425,7 +1615,7 @@
       this._t = null;
       this._gen = (this._gen || 0) + 1;   // a background save still on its way is older than this one
       if (this.dead) return;
-      try { writeJsonSync(this.file, { v: CACHE_VER, items: this.items }); } catch (e) { /* ignore */ }
+      try { writeTextSync(this.file, cacheEncode(this.items)); } catch (e) { /* ignore */ }
     }
     clear() {
       clearTimeout(this._t);
@@ -1433,6 +1623,7 @@
       try { rmrf(path.join(this.dir, 'previews')); } catch (e) { /* ignore */ }
       try { rmrf(path.join(this.dir, 'strips')); } catch (e) { /* ignore */ }
       try { rmrf(path.join(this.dir, 'audio')); } catch (e) { /* ignore */ }
+      try { fs.unlinkSync(path.join(this.dir, CACHE_FILE_OLD)); } catch (e) { /* none */ }
       this.items = {};
       this.flush();
     }
@@ -1942,6 +2133,29 @@
     const t = String(v == null ? '' : v).replace(/^v/, ''), m = /^1\.(\d+)\.(\d+)$/.exec(t);
     return m && +m[1] >= VER_SHIFT ? '1.' + (+m[1] - VER_SHIFT) + '.' + m[2] : t;
   }
+  /* CHANGELOG.md → [{ title, ver, dev, old, items }]: "## 1.2.0" a version (shown numbers), "## Unreleased (dev)" what
+     isn't released yet, everything after "# Before 1.0.0" the old numbering. items: the lines (markdown) of its list. */
+  function parseChangelog(md) {
+    const out = [];
+    let old = false, cur = null;
+    String(md || '').replace(/\r/g, '').split('\n').forEach(l => {
+      let m = /^#\s+(.+)$/.exec(l);
+      if (m) { if (out.length || /before/i.test(m[1])) { old = old || /before/i.test(m[1]); cur = null; } return; }
+      m = /^##\s+(.+)$/.exec(l);
+      if (m) {
+        const t = m[1].trim(), v = /^v?(\d+\.\d+\.\d+)/.exec(t);
+        cur = { title: t, ver: v ? v[1] : '', dev: !v && /unreleased|\bdev\b/i.test(t), old, items: [] };
+        out.push(cur);
+        return;
+      }
+      if (!cur || !l.trim()) return;
+      // a point under a point (indented) keeps two spaces in front
+      if (/^\s*[-*]\s+/.test(l)) cur.items.push((/^\s{2,}/.test(l) ? '  ' : '') + l.replace(/^\s*[-*]\s+/, '').trim());
+      else if (cur.items.length) cur.items[cur.items.length - 1] += ' ' + l.trim();
+      else cur.items.push(l.trim());
+    });
+    return out;
+  }
   // manifest without its version numbers: if that changed, AE has to restart
   const manifestCore = s => String(s).replace(/ExtensionBundleVersion="[^"]*"/, '').replace(/(<Extension\s+Id="[^"]*"\s+Version=)"[^"]*"/, '$1""');
   function userExtRoot() {
@@ -2130,6 +2344,7 @@
           if (!line) continue;
           let m;
           try { m = JSON.parse(line); } catch (x) { continue; }
+          if (m.ev && m.id == null) { this.emit('event', m); continue; }
           const w = m.id != null && this.waiting.get(m.id);
           if (!w) continue;
           this.waiting.delete(m.id);
@@ -2264,6 +2479,8 @@
       this.aiInfo = null;
       this.aiError = '';
       this.aiLeft = 0;           // clips still to index
+      this.aiParts = {};         // the model's parts in the worker: text (words) / vision (pictures) -> loading | ready | off | error
+      this._aiPartT = {};
       this.settings = JSON.parse(JSON.stringify(DEFAULTS));
       this.roots = [];
       this.assets = [];
@@ -2368,6 +2585,8 @@
         this.vp9 = (enc.out + enc.err).indexOf('libvpx-vp9') >= 0;
         CAPS.opus = (enc.out + enc.err).indexOf('libopus') >= 0;
         CAPS.vorbis = (enc.out + enc.err).indexOf('libvorbis') >= 0;
+        CAPS.webp = / libwebp /.test(enc.out + enc.err);
+        CAPS.fmt = this.thumbFormat;
         CAPS.zscale = / zscale /.test(flt.out + flt.err);
         CAPS.trc = (dec.out + dec.err).indexOf('apply_trc') >= 0;
         CAPS.hwaccels = (hw.out + hw.err).split(/\r?\n/).map(x => x.trim()).filter(x => /^(cuda|d3d11va|dxva2|qsv|videotoolbox|vaapi|vulkan|d3d12va)$/.test(x));
@@ -2383,11 +2602,11 @@
     cacheDirFor(rp, base) { return base ? path.join(base, cacheDirName(rp)) : inLibDir(rp, CACHE_DIR, OLD_CACHE_DIR); }
     // thumbnails inside a library folder, under its current or its old name
     _inLibCache(rp) { const nu = path.join(rp, CACHE_DIR); return exists(nu) ? nu : path.join(rp, OLD_CACHE_DIR); }
-    cacheFor(rootPath) {
+    cacheFor(rootPath, pre) {
       let c = this.caches.get(rootPath);
       if (!c) {
         this._adoptLegacy(rootPath);
-        c = new Cache(rootPath, this.dir, this.cacheBase());
+        c = new Cache(rootPath, this.dir, this.cacheBase(), pre);
         this.caches.set(rootPath, c);
       }
       return c;
@@ -2397,7 +2616,7 @@
       const base = this.cacheBase();
       if (!base) return;
       const from = this._inLibCache(rp), to = this.cacheDirFor(rp, base);
-      if (exists(to) || !exists(path.join(from, 'index.json'))) return;
+      if (exists(to) || !hasCacheIndex(from)) return;
       try {
         fs.mkdirSync(base, { recursive: true });
         fs.renameSync(from, to);
@@ -2419,6 +2638,125 @@
     stripFor(a) {
       const e = this.entry(a);
       return e && e.strip ? { path: this.cacheFor(a.root).abs(e.strip), v: e.tv || 0, n: e.sn || STRIP_N } : null;
+    }
+    /* how bright every frame of the hover strip is (measured by the panel, once): m = mean, s = spread (0–255),
+       ar = the frame's aspect ratio. Belongs to that strip – a new strip is measured again. */
+    lumOf(a) {
+      const e = this.entry(a);
+      return e && e.strip && e.lum && e.lum.v === (e.tv || 0) ? e.lum : null;
+    }
+    lumHashes(h) { return lumHashes(h); }
+    /* a clip that is gone from the library for good: its library folder was read completely and it isn't in it – not
+       a drive that is away, a folder that wasn't read, or a file that may turn up somewhere else (moved) */
+    // gone in the last minute: it may still turn up in another folder (moved in Explorer)
+    goneRecently(key) { const g = this._gone && this._gone.get(key); return !!(g && Date.now() - g.t < 60000); }
+    goneForGood(key) {
+      if (!key || this.map.has(key) || this.scanning) return false;
+      if (this.goneRecently(key)) return false;
+      const low = x => IS_WIN ? x.toLowerCase() : x;
+      for (const r of this.roots) {
+        const rk = rootKeyOf(r.path);
+        if (key.indexOf(rk + '/') !== 0) continue;
+        if (r.error || r.snap) return false;
+        const rel = low(key.slice(rk.length + 1));
+        return !(r.partial || []).some(pt => pt === '' || rel.indexOf(low(String(pt)).replace(/\\/g, '/') + '/') === 0);
+      }
+      return false;   // in no library folder (one that was taken out): left alone
+    }
+    get canWebp() { return !!CAPS.webp; }                 // this ffmpeg can write WebP
+    get thumbWebp() { return useWebp(); }                 // new thumbnails are WebP
+    get thumbFormat() { return this.settings.thumbFormat === 'jpg' ? 'jpg' : 'webp'; }
+    setThumbFormat(f) { this.settings.thumbFormat = f === 'jpg' ? 'jpg' : 'webp'; CAPS.fmt = this.settings.thumbFormat; this.saveSettings(); }
+
+    /* ---------- Thumbnails and hover strips made before in the other format -> the one picked (Settings › Thumbnails)
+       JPG -> WebP: the same pictures, smaller files (or WebP -> JPG). A batch of files per ffmpeg run, a few runs at
+       once; a file whose clip got a new thumbnail meanwhile is left alone. webpJob: { done, total, before, after, to }. */
+    _webpTodo() {
+      const out = [], from = this.thumbFormat === 'jpg' ? /\.webp$/i : /\.jpe?g$/i;
+      for (const c of this.caches.values()) {
+        if (c.dead) continue;
+        for (const ck in c.items) {
+          const e = c.items[ck];
+          for (const k of ['thumb', 'strip']) if (typeof e[k] === 'string' && from.test(e[k])) out.push({ c, ck, k, rel: e[k] });
+        }
+      }
+      return out;
+    }
+    async webpStats() {
+      const t = this._webpTodo();
+      let bytes = 0;
+      for (let i = 0; i < t.length; i += 64) {
+        const st = await Promise.all(t.slice(i, i + 64).map(x => fsp.stat(x.c.abs(x.rel)).then(s => s.size, () => 0)));
+        st.forEach(n => { bytes += n; });
+      }
+      return { n: t.length, bytes, can: !!(this.ff && CAPS.webp), to: this.thumbFormat };
+    }
+    stopWebp() { if (this.webpJob) this.webpJob.stop = true; }
+    async convertWebp() {
+      const to = this.thumbFormat;
+      if (!this.ff) throw new Error('ffmpeg is needed');
+      if (to === 'webp' && !CAPS.webp) throw new Error('This ffmpeg can\'t write WebP – download a newer one under Settings › System');
+      if (this._webpRun) return this._webpRun;
+      const todo = this._webpTodo();
+      const job = this.webpJob = { done: 0, total: todo.length, before: 0, after: 0, failed: 0, stop: false, to };
+      this.emit('webp', job);
+      const byCk = new Map();
+      for (const a of this.assets) byCk.set(a.root + '\n' + a.ck, a);
+      const ok = p => { try { return fs.statSync(p).size > 0; } catch (e) { return false; } };
+      const one = async list => {
+        const args = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y'];
+        list.forEach(x => args.push('-i', x.c.abs(x.rel)));
+        list.forEach((x, i) => {
+          x.nrel = x.rel.replace(/\.(jpe?g|webp)$/i, to === 'jpg' ? '.jpg' : '.webp');
+          const enc = to === 'jpg' ? ['-vf', 'scale=out_range=full', '-q:v', x.k === 'strip' ? '4' : '3', '-strict', 'unofficial']
+            : ['-c:v', 'libwebp', '-quality', x.k === 'strip' ? '80' : '85', '-compression_level', '4'];
+          args.push('-map', i + ':v', '-frames:v', '1', ...enc, x.c.abs(x.nrel));
+        });
+        await run(this.ff.path, args, 120000 + 10000 * list.length, PRIO_SLOW);
+        for (const x of list) {
+          const e = x.c.items[x.ck], src = x.c.abs(x.rel), dst = x.c.abs(x.nrel);
+          let b0 = 0;
+          try { b0 = fs.statSync(src).size; } catch (er) { /* gone */ }
+          // the clip got a new picture meanwhile, or this one didn't come out: leave it
+          if (!e || e[x.k] !== x.rel || !ok(dst)) { if (!e || e[x.k] !== x.nrel) { try { fs.unlinkSync(dst); } catch (er) { /* none */ } } job.failed++; continue; }
+          const now = Date.now();
+          const ne = Object.assign({}, e, { [x.k]: x.nrel, tv: now });
+          if (e.lum && e.lum.v === e.tv) ne.lum = Object.assign({}, e.lum, { v: now });
+          x.c.items[x.ck] = ne;
+          job.before += b0;
+          job.after += fs.statSync(dst).size;
+          try { fs.unlinkSync(src); } catch (er) { /* ignore */ }
+          const a = byCk.get(x.c.root + '\n' + x.ck);
+          if (a) this.emit('thumb', a);
+        }
+      };
+      this._webpRun = (async () => {
+        try {
+          const q = todo.slice(), par = Math.max(1, Math.min(4, Math.round(this.autoConcurrency() / 2)));
+          await Promise.all(Array.from({ length: par }, async () => {
+            while (q.length && !job.stop) {
+              const b = q.splice(0, 12);
+              try { await one(b); } catch (er) { job.failed += b.length; }
+              job.done += b.length;
+              this.emit('webp', job);
+              b.forEach(x => x.c.save());
+            }
+          }));
+        } finally {
+          this.caches.forEach(c => { try { c.flush(); } catch (er) { /* ignore */ } });
+          this.webpJob = null;
+          this.webpLast = job;
+          this._webpRun = null;
+          this.emit('webp', null, job);
+        }
+        return job;
+      })();
+      return this._webpRun;
+    }
+    setLum(a, r) {
+      const e = this.entry(a), c = this.caches.get(a.root);
+      if (!e || !e.strip || !c || !r) return;
+      c.patch(a, { lum: Object.assign({ v: e.tv || 0, m: r.m, s: r.s, ar: r.ar }, r.h ? { h: r.h } : {}) });
     }
     // thumbnail folder changed: existing thumbnails move along (nothing is made twice), then scan again
     async setCacheLocation(mode, p, onProgress) {
@@ -2497,7 +2835,7 @@
       try { names = fs.readdirSync(base); } catch (e) { return { n, bytes }; }
       for (const d of names) {
         const dir = path.join(base, d);
-        if (keep.has(d.toLowerCase()) || !/-[0-9a-f]{8}$/.test(d) || !exists(path.join(dir, 'index.json'))) continue;
+        if (keep.has(d.toLowerCase()) || !/-[0-9a-f]{8}$/.test(d) || !hasCacheIndex(dir)) continue;
         for (const f of listFiles(dir)) { try { bytes += fs.statSync(f).size; } catch (e) { /* ignore */ } }
         try { rmrf(dir); n++; } catch (e) { /* ignore */ }
       }
@@ -3107,9 +3445,9 @@
       let r = null;
       try { r = await this.imageThumb(a.path, size); } catch (e) { r = null; }
       if (!r || !r.data || !(r.w > 0) || !(r.h > 0)) { (this._noCanvas || (this._noCanvas = new Set())).add(a.key); return null; }
-      const rel = 'thumbs/' + a.ck + (r.png ? '.png' : '.jpg');
+      const ext = r.png ? '.png' : r.ext === '.webp' ? '.webp' : '.jpg', rel = 'thumbs/' + a.ck + ext;
       await fsp.mkdir(path.join(c.dir, 'thumbs'), { recursive: true });
-      try { fs.unlinkSync(path.join(c.dir, 'thumbs', a.ck + (r.png ? '.jpg' : '.png'))); } catch (e) { /* none */ }
+      unlinkThumbs(c.dir, a.ck, ext);
       await fsp.writeFile(path.join(c.dir, rel), Buffer.from(r.data));
       return { meta: { codec: a.ext === 'jpg' || a.ext === 'jpeg' ? 'mjpeg' : a.ext, w: r.w, h: r.h, alpha: !!r.alpha, tracks: [] }, thumb: rel, tsz: size, tv: Date.now() };
     }
@@ -3181,7 +3519,7 @@
           if (!this.caches.has(x.a.root)) return;
           const f = { tv: Date.now() };
           if (x.need.thumb) { f.thumb = g.thumb; f.tsz = size; }
-          if (x.need.strip) { f.strip = g.strip; f.sn = g.sn; }
+          if (x.need.strip) { f.strip = g.strip; f.sn = g.sn; if (g.lum) f.lum = Object.assign({ v: f.tv }, g.lum); }
           if (x.fresh) f.meta = x.meta;
           x.c.patch(x.a, f);
           this.emit('thumb', x.a);
@@ -3298,6 +3636,7 @@
             if (need.thumb) { f.thumb = r.thumb; f.tsz = size; }
             if (need.strip) { f.strip = r.strip; f.sn = r.sn; }
             f.tv = Date.now();
+            if (need.strip && r.lum) f.lum = Object.assign({ v: f.tv }, r.lum);
           }
         }
       } catch (err) {
@@ -3359,7 +3698,7 @@
         for (const rp of todo) {
           if (this.caches.has(rp)) continue;
           const from = this._inLibCache(rp), to = this.cacheDirFor(rp, base);
-          if (exists(to) || !exists(path.join(from, 'index.json'))) continue;
+          if (exists(to) || !hasCacheIndex(from)) continue;
           this.emit('scan-start', 'Moving thumbnails of ' + path.basename(rp) + ' …');
           try { await this._moveCacheDir(from, to, false); } catch (e) { this.emit('error', e); }
         }
@@ -3385,6 +3724,8 @@
           if (!r.assets.length && !r.tree.children.length && !r.partial.length && Object.keys(c.items).length) { r.partial = ['']; r.emptied = true; }
           // the watcher woke us, but what is there is what was there: the folder stays as it is shown
           if (reuse && !r.emptied && sameScan(o, r)) { scanned.set(rp, o); return; }
+          // the panel opened with the last scan, and nothing changed since: that one stays (no second drawing)
+          if (!r.emptied && sameAsSnap(o, r)) { o.snap = false; c.sync(o.assets, o.partial); scanned.set(rp, o); return; }
           // moved or renamed in Explorer: the clips keep their thumbnails, hover strips and AI vectors
           if (o && o.tree && !o.error && !r.emptied) {
             const m = findMoved(o.assets, r.assets, r.partial);
@@ -3404,8 +3745,9 @@
       }));
       // a folder removed meanwhile is not brought back
       const roots = this.settings.roots.map(rp => scanned.get(rp) || old.get(rp)).filter(Boolean);
-      const changed = !want || roots.length !== this.roots.length || roots.some((r, i) => r !== this.roots[i]);
-      this.lastScan = { partial: !!want, changed, moved: moved.length };
+      const same = roots.length === this.roots.length && roots.every((r, i) => r === this.roots[i]);
+      const changed = !want || !same;
+      this.lastScan = { partial: !!want, changed, same, moved: moved.length };
       if (changed) {
         this.roots = roots;
         this.assets = [];
@@ -3465,9 +3807,16 @@
       const base = this.cacheBase();
       const got = await Promise.all(this.settings.roots.map(async rp => {
         try {
-          const res = snapRestore(rp, JSON.parse(await fsp.readFile(path.join(this.cacheDirFor(rp, base), SNAP_FILE), 'utf8')));
+          const dir = this.cacheDirFor(rp, base);
+          // the thumbnail index is read from disk at the same time (not one after the other, and the panel doesn't wait)
+          const idx = (async () => {
+            for (const f of [CACHE_FILE, CACHE_FILE_OLD]) { try { return { dir, j: JSON.parse((await fsp.readFile(path.join(dir, f), 'utf8')).replace(/^\uFEFF/, '')) }; } catch (e) { /* next */ } }
+            return null;
+          })();
+          const [txt, pre] = await Promise.all([fsp.readFile(path.join(dir, SNAP_FILE), 'utf8'), idx]);
+          const res = snapRestore(rp, JSON.parse(txt));
           if (!res) return null;
-          return { path: rp, name: path.basename(String(rp).replace(/[\\/]+$/, '')) || rp, tree: res.tree, assets: res.assets, error: null, partial: res.partial, snap: true };
+          return { path: rp, name: path.basename(String(rp).replace(/[\\/]+$/, '')) || rp, tree: res.tree, assets: res.assets, error: null, partial: res.partial, snap: true, pre };
         } catch (e) { return null; }
       }));
       if (this.roots.length || this.scanning) return false;      // a scan started meanwhile: it is the newer one
@@ -3475,7 +3824,8 @@
       if (!roots.length) return false;
       for (const r of roots) {
         r.tree.name = r.name;
-        try { this.cacheFor(r.path); } catch (e) { /* no thumbnails until the scan */ }
+        try { this.cacheFor(r.path, r.pre); } catch (e) { /* no thumbnails until the scan */ }
+        delete r.pre;
       }
       this.roots = roots;
       this.assets = [];
@@ -3606,7 +3956,7 @@
     }
     info(a) {
       const x = this._metaStore().items[a.key];
-      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: labelId(x && x.c), io: x && Array.isArray(x.io) && x.io.length === 2 ? x.io : null, hidden: !!(x && x.h) };
+      return { tags: (x && x.t) || [], rating: (x && x.r) || 0, label: labelId(x && x.c), io: x && Array.isArray(x.io) && x.io.length === 2 ? x.io : null, hidden: !!(x && x.h), atags: (x && x.a) || [] };
     }
     // hidden clips: not shown in the panel (the file stays where it is) – kept with the clip like its tags
     isHidden(a) { const x = a && this._metaStore().items[a.key]; return !!(x && x.h); }
@@ -3641,6 +3991,17 @@
       clearTimeout(this._mT);
       this._mT = setTimeout(() => this.flushMeta(), 400);
       this.emit('info', list);
+    }
+    // the whole clip info (tags, ratings, labels, hidden, In/Out) as text – for Undo in the panel
+    infoSnapshot() { return JSON.stringify(this._metaStore().items); }
+    infoRestore(json) {
+      const ms = this._metaStore();
+      try { ms.items = JSON.parse(json || '{}') || {}; } catch (e) { return; }
+      this.hiddenV = (this.hiddenV || 0) + 1;
+      this._tagCache = null;
+      clearTimeout(this._mT);
+      this._mT = setTimeout(() => this.flushMeta(), 400);
+      this.emit('info', null);
     }
     flushMeta() {
       clearTimeout(this._mT);
@@ -3769,6 +4130,7 @@
         return ch ? Array.from(new Set(out)) : null;
       };
       ['favorites', 'recent'].forEach(k => { const r = swap(s[k]); if (r) { s[k] = r; st = true; } });
+      (s.chars || []).forEach(c => { const r = swap(c.refs); if (r) { c.refs = r; st = true; } });
       (s.collections || []).concat(s.packs || []).forEach(c => { const r = swap(c.keys); if (r) { c.keys = r; st = true; } });
       if (s.placed) m.forEach((nk, ok) => { if (s.placed[ok] && !s.placed[nk]) { s.placed[nk] = s.placed[ok]; delete s.placed[ok]; st = true; } });
       if (st) this.saveSettings();
@@ -4199,7 +4561,7 @@
       let job = null, stopped = false;
       const promise = (async () => {
         const env = this.toolsPython();
-        if (!env) throw new Error('No AI installed – Settings › Updates › Install AI');
+        if (!env) throw new Error('No AI installed – Settings › AI › Install AI');
         if (!this.ff) throw new Error('ffmpeg is needed');
         let ffprobe = '';
         try { ffprobe = await this.ensureFfprobe(); } catch (e) { /* the script reads ffmpeg's output instead */ }
@@ -4209,7 +4571,7 @@
         const tmpOut = output.replace(/(\.[^.\\/]+)$/, '.part$1');
         try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ }
         const o = opts || {};
-        const args = ['-u', script, input, tmpOut, '--ffmpeg', this.ff.path, '--models', e.TFROG_VFI_DIR,
+        const args = [input, tmpOut, '--ffmpeg', this.ff.path, '--models', e.TFROG_VFI_DIR,
           '--model', o.model || 'gmfss', '--mode', o.mode || 'slow', '--factor', String(o.factor || 2), '--fps', String(o.fps || 60),
           '--dup', String(o.dup !== undefined ? o.dup : 3), '--cuts', o.cuts || 'auto', '--codec', o.codec || 'prores', '--scale', String(o.scale || 1)];
         if (ffprobe) args.push('--ffprobe', ffprobe);
@@ -4221,22 +4583,31 @@
         if (o.fast) args.push('--fast');
         if (o.live) args.push('--live', o.live);
         let fr = null;
-        job = runLines(env.python, args, { env: e }, (l, stream) => {
-          if (stream !== 'err' || !onEv) return;
+        const onLine = l => {
+          if (!onEv) return;
           let m = /^FRAMES\|(\d+)\|(\d+)/.exec(l);
           if (m) { fr = { done: +m[1], total: +m[2] }; return; }
           m = /^PROGRESS\|(\d+)\|(.*)$/.exec(l);
           if (m) { onEv(Object.assign({ pct: +m[1], msg: m[2] }, fr || {})); return; }
           m = /^PREVIEW_FRAME\|[^|]*\|(.*)\|\d+\s*$/.exec(l);
           if (m) onEv({ preview: m[1] });
-        });
-        if (stopped) job.cancel();
-        let r;
-        try { r = await job.promise; }
-        catch (err) { try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ } throw err; }
+        };
+        // the Python that keeps the model between clips (a queue, test runs) – busy: a Python of its own for this one
+        const w = this._interpFree(env, e, script);
         let j = null;
-        try { j = JSON.parse(String(r.out).trim().split(/\r?\n/).pop()); } catch (x) { /* ignore */ }
-        if (!j) { try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ } throw new Error(lastLine(r.tail) || 'Slow motion did not answer'); }
+        try {
+          if (w) {
+            job = { cancel: () => this._interpStop(w, true) };
+            if (stopped) job.cancel();
+            j = await this._interpJob(w, args, onLine);
+          } else {
+            job = runLines(env.python, ['-u', script].concat(args), { env: e }, (l, stream) => { if (stream === 'err') onLine(l); });
+            if (stopped) job.cancel();
+            const r = await job.promise;
+            try { j = JSON.parse(String(r.out).trim().split(/\r?\n/).pop()); } catch (x) { /* ignore */ }
+            if (!j) throw new Error(lastLine(r.tail) || 'Slow motion did not answer');
+          }
+        } catch (err) { try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ } throw err; }
         if (!j.ok) { try { fs.unlinkSync(tmpOut); } catch (x) { /* ignore */ } throw new Error(j.error || 'failed'); }
         try { fs.unlinkSync(output); } catch (x) { /* ignore */ }
         fs.renameSync(tmpOut, output);
@@ -4244,6 +4615,62 @@
         return j;
       })();
       return { promise, cancel: () => { stopped = true; if (job) job.cancel(); } };
+    }
+    /* One Python for slow motion that stays between jobs: RIFE / GMFSS (and TransNetV2) are loaded once for a queue
+       of clips or several test runs. It goes 3 minutes after the last job (graphics memory and RAM are free again). */
+    _interpFree(env, e, script) {
+      const key = [env.python, script, e.TFROG_VFI_DIR, e.PATH || e.Path || ''].join('\n');
+      let w = this._iw;
+      if (w && (!w.alive || w.key !== key)) { if (!w.cur) this._interpStop(w); w = null; }
+      if (w) return w.cur ? null : w;
+      let child;
+      try { child = cp.spawn(env.python, ['-u', script, '--serve'], { windowsHide: true, env: e }); } catch (x) { return null; }
+      w = this._iw = { key, child, alive: true, cur: null, next: 1, tail: '', t: null };
+      const feed = st => { let buf = ''; return d => { buf += d; let i; while ((i = buf.search(/\r?\n|\r/)) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1).replace(/^\n/, ''); if (l.trim()) line(l, st); } }; };
+      const line = (l, st) => {
+        if (st === 'err') { w.tail = (w.tail + '\n' + l).slice(-4000); if (w.cur && w.cur.onLine) w.cur.onLine(l); return; }
+        let m;
+        try { m = JSON.parse(l); } catch (x) { return; }
+        if (w.cur && m.id === w.cur.id) { const c = w.cur; w.cur = null; c.resolve(m); }
+      };
+      child.stdout.on('data', feed('out'));
+      child.stderr.on('data', feed('err'));
+      child.stdin.on('error', () => {});
+      child.on('error', err => { w.tail += '\n' + err; });
+      child.on('close', code => {
+        w.alive = false;
+        clearTimeout(w.t);
+        if (this._iw === w) this._iw = null;
+        if (w.cur) { const c = w.cur; w.cur = null; c.reject(w.stopped ? Object.assign(new Error('Stopped'), { stopped: true }) : new Error(lastLine(w.tail) || 'Slow motion stopped (exit code ' + code + ')')); }
+      });
+      return w;
+    }
+    _interpJob(w, args, onLine) {
+      clearTimeout(w.t);
+      return new Promise((resolve, reject) => {
+        const id = w.next++;
+        w.cur = { id, onLine, resolve, reject };
+        try { w.child.stdin.write(JSON.stringify({ id, args }) + '\n'); }
+        catch (x) { w.cur = null; reject(x); }
+      }).finally(() => {
+        clearTimeout(w.t);
+        if (w.alive) w.t = setTimeout(() => { if (!w.cur) this._interpStop(w); }, 3 * 60000);
+      });
+    }
+    _interpStop(w, now) {
+      w = w || this._iw;
+      if (!w || !w.child) return;
+      clearTimeout(w.t);
+      if (this._iw === w) this._iw = null;
+      w.stopped = !!now;
+      const kill = () => {
+        if (!w.alive || !w.child.pid) return;
+        if (IS_WIN) { try { cp.spawn('taskkill', ['/PID', String(w.child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {}); } catch (x) { /* ignore */ } }
+        else { try { w.child.kill('SIGTERM'); } catch (x) { /* ignore */ } }
+      };
+      if (now) { kill(); return; }
+      try { w.child.stdin.write('{"cmd":"quit"}\n'); } catch (x) { /* ignore */ }
+      setTimeout(kill, 4000);
     }
     // a picture comes back from the video the tool made
     async toolFrame(video, png) {
@@ -4531,7 +4958,7 @@
       const env = this.toolsPython();
       let job = null, stopped = false;
       const promise = (async () => {
-        if (!env) throw new Error('No AI installed – Settings › Updates › Install AI, or use “Simple (no AI)”');
+        if (!env) throw new Error('No AI installed – Settings › AI › Install AI, or use “Simple (no AI)”');
         const script = path.join(this.extPath || '', 'ai', 'library_scenes.py');
         let fr = null;
         job = runLines(env.python, ['-u', script, file, '--threshold', String(opts.threshold || 0.5)], { env: aiProcEnv(env, this.binDirs()) }, (l, stream) => {
@@ -4608,6 +5035,41 @@
       return out;
     }
     // into the Recycle Bin on Windows (a mistake can be undone there), elsewhere deleted
+    // the same file twice (copied, other name): its size + 3 × 64 KB (start, middle, end) – fast, also over the network
+    async quickHash(p) {
+      const fd = await fsp.open(p, 'r');
+      try {
+        const st = await fd.stat(), n = 65536, h = crypto.createHash('sha1');
+        h.update(String(st.size));
+        for (const pos of [0, Math.max(0, Math.floor(st.size / 2) - n / 2), Math.max(0, st.size - n)]) {
+          const b = Buffer.alloc(Math.max(0, Math.min(n, st.size - pos)));
+          if (b.length) { await fd.read(b, 0, b.length, pos); h.update(b); }
+        }
+        return h.digest('hex');
+      } finally { await fd.close(); }
+    }
+    /* every file of an asset on disk: the file (each frame of a sequence) and what lies beside it for it only – its
+       picture (AMVerge: clip_0001.jpg next to clip_0001.mp4, or name.preview.jpg) and its preview video */
+    filesOfAsset(a) {
+      const out = [];
+      if (a.type === 'sequence' && a.seq && a.seq.pattern) {
+        for (let n = a.seq.start; n <= a.seq.end; n++) {
+          const f = a.seq.pattern.replace(/%0?(\d*)d/, (m, w) => String(n).padStart(+w || 0, '0')).replace(/%%/g, '%');
+          if (exists(f)) out.push(f);
+        }
+      } else out.push(a.path);
+      const mine = p => { const b = path.basename(p).toLowerCase(), st = stem(path.basename(a.path)).toLowerCase(), nm = String(a.name || '').toLowerCase(); return b.indexOf(st + '.') === 0 || (!!nm && b.indexOf(nm + '.') === 0); };
+      if (a.side) ['thumb', 'video'].forEach(k => { if (a.side[k] && mine(a.side[k]) && out.indexOf(a.side[k]) < 0) out.push(a.side[k]); });
+      return out;
+    }
+    // deleted from disk (Recycle Bin on Windows) with what belongs to them; their thumbnails in the panel's own
+    // folder go after the next scan by themselves -> { files, n, gone: [keys] }
+    async deleteAssets(list) {
+      const files = [];
+      list.forEach(a => this.filesOfAsset(a).forEach(f => { if (files.indexOf(f) < 0) files.push(f); }));
+      const n = await this.trashFiles(files);
+      return { files: files.length, n, gone: list.filter(a => !exists(a.type === 'sequence' && a.seq ? a.seq.mid : a.path)).map(a => a.key) };
+    }
     async trashFiles(paths) {
       paths = paths.filter(p => exists(p));
       if (!paths.length) return 0;
@@ -4651,29 +5113,66 @@
         const base = safeName(opts.name || stem(path.basename(file)));
         const tmp = await fsp.mkdtemp(path.join(opts.dir, '.library-cut-'));
         try {
-          const list = path.join(tmp, 'list.csv');
-          // a keyframe on every cut frame. ffmpeg 7+ allows expressions only 100 levels deep, so the sum of
-          // eq(n,…) is built as a balanced tree ((a+b)+(c+d)) – a plain a+b+c+… fails with "Cannot allocate memory"
-          const tree = t => t.length === 1 ? t[0] : '(' + tree(t.slice(0, t.length >> 1)) + '+' + tree(t.slice(t.length >> 1)) + ')';
-          const kfExpr = B.length ? 'expr:' + tree(B.map(f => 'eq(n,' + f + ')')) : '';
-          // the other way: a list of times, half a frame early so each lands on its frame
-          const kfTimes = B.map(f => ((f - 0.5) / fps).toFixed(5)).join(',');
-          let kf = kfExpr.length + B.length * 7 > 26000 ? kfTimes : kfExpr; // very many cuts: shorter command line
-          const enc = () => exact
-            ? ['-c:v', 'libx264', '-preset', opts.preset || 'medium', '-crf', String(opts.crf || 16), '-pix_fmt', 'yuv420p'].concat(kf ? ['-force_key_frames', kf] : [], ['-c:a', 'aac', '-b:a', '192k'])
-            : ['-c', 'copy'];
-          // every audio track goes along (e.g. RawPrep's AI version + original + other languages), with its name and language
-          const args = vs => ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-map', '0:a?'].concat(vs, enc(),
-            ['-f', 'segment', '-segment_list', list, '-segment_list_type', 'csv', '-reset_timestamps', '1', '-segment_start_number', '1'],
-            B.length ? ['-segment_frames', B.join(',')] : ['-segment_time', '999999'],
-            ['-progress', 'pipe:1', '-nostats', path.join(tmp, 'p_%05d' + ext)]);
           const starts = [0].concat(B);
+          /* A video longer than an hour is cut in parts of at most about an hour (a 2-hour film: 2 × 1 hour), each
+             starting exactly on a cut – decoded from the keyframe before, so it stays frame-exact – and numbering its
+             pieces on from the part before. A part with very many cuts is split further: Windows allows a command
+             line of 32 767 characters, and the list of its cut frames would be longer (“spawn ENAMETOOLONG”). */
+          const tree = t => t.length === 1 ? t[0] : '(' + tree(t.slice(0, t.length >> 1)) + '+' + tree(t.slice(t.length >> 1)) + ')';
+          const runArgs = (vs, part, kfMode) => {
+            const Bp = B.filter(f => f > part.s && f < part.e).map(f => f - part.s);
+            // a keyframe on every cut frame. ffmpeg 7+ allows expressions only 100 levels deep, so the sum of
+            // eq(n,…) is built as a balanced tree ((a+b)+(c+d)) – a plain a+b+c+… fails with "Cannot allocate memory"
+            const kfExpr = Bp.length ? 'expr:' + tree(Bp.map(f => 'eq(n,' + f + ')')) : '';
+            // the other way: a list of times, half a frame early so each lands on its frame
+            const kfTimes = Bp.map(f => ((f - 0.5) / fps).toFixed(5)).join(',');
+            const kf = kfMode === 'times' || kfExpr.length + Bp.length * 7 > 26000 ? kfTimes : kfExpr;
+            const enc = exact
+              ? ['-c:v', 'libx264', '-preset', opts.preset || 'medium', '-crf', String(opts.crf || 16), '-pix_fmt', 'yuv420p'].concat(kf ? ['-force_key_frames', kf] : [], ['-c:a', 'aac', '-b:a', '192k'])
+              : ['-c', 'copy'];
+            const seek = part.s > 0 ? ['-ss', ((part.s - 0.25) / fps).toFixed(6)] : [];
+            const lim = part.e < total ? ['-frames:v', String(part.e - part.s), '-t', ((part.e - part.s) / fps).toFixed(6)] : [];
+            // every audio track goes along (e.g. RawPrep's AI version + original + other languages), with its name and language
+            return { kfExpr, args: ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y'].concat(seek, ['-i', file, '-map', '0:v:0', '-map', '0:a?'], vs, enc, lim,
+              ['-f', 'segment', '-segment_list', part.list, '-segment_list_type', 'csv', '-reset_timestamps', '1', '-segment_start_number', String(part.no)],
+              Bp.length ? ['-segment_frames', Bp.join(',')] : ['-segment_time', '999999'],
+              ['-progress', 'pipe:1', '-nostats', path.join(tmp, 'p_%05d' + ext)]) };
+          };
+          const cmdLen = a => a.reduce((t, x) => t + String(x).length + 3, 0);
+          const HOUR = Math.round(3600 * fps);
+          let bounds = [0];
+          // stream copy can't start a part exactly on a cut – it stays one run
+          if (exact && total > HOUR && B.length) {
+            const n = Math.ceil(total / HOUR);
+            for (let k = 1; k < n; k++) {
+              const t = Math.round(total * k / n), prev = bounds[bounds.length - 1];
+              let best = null;   // the cut nearest to it, so every scene stays whole
+              for (const f of B) if (f > prev && (best === null || Math.abs(f - t) < Math.abs(best - t))) best = f;
+              if (best !== null) bounds.push(best);
+            }
+          }
+          bounds = Array.from(new Set(bounds)).sort((x, y) => x - y);
+          let parts = bounds.map((b, i) => ({ s: b, e: i + 1 < bounds.length ? bounds[i + 1] : total }));
+          if (exact) {
+            // a part whose list of cuts would make the command too long: in pieces of a few hundred cuts
+            const fine = [];
+            for (const pt of parts) {
+              const st = starts.filter(f => f >= pt.s && f < pt.e);
+              if (cmdLen(runArgs([], { s: pt.s, e: pt.e, no: 1, list: 'x' }).args) <= 24000) { fine.push(pt); continue; }
+              let per = 400;
+              while (per > 25 && st.length > per && cmdLen(runArgs([], { s: st[0], e: st[per], no: 1, list: 'x' }).args) > 24000) per >>= 1;
+              for (let i = 0; i < st.length; i += per) fine.push({ s: st[i], e: i + per < st.length ? st[i + per] : pt.e });
+            }
+            parts = fine;
+          }
+          // the pieces of each part are numbered on from the part before
+          parts.forEach((pt, i) => { pt.no = starts.indexOf(pt.s) + 1; pt.list = path.join(tmp, parts.length > 1 ? 'list_' + i + '.csv' : 'list.csv'); });
           let last = 0;
-          const go = vs => {
-            job = runLines(this.ff.path, args(vs), {}, (l, st) => {
+          const go = (vs, part, kfMode) => {
+            job = runLines(this.ff.path, runArgs(vs, part, kfMode).args, {}, (l, st) => {
               const m = st === 'out' && /^frame=(\d+)/.exec(l);
               if (!m || !onEv) return;
-              const fr = +m[1], now = Date.now();
+              const fr = part.s + +m[1], now = Date.now();
               if (now - last < 200) return;
               last = now;
               let clip = 0;
@@ -4683,21 +5182,26 @@
             if (stopped) job.cancel();
             return job.promise;
           };
-          let vs = exact ? ['-fps_mode', 'passthrough'] : [];
-          let r = await go(vs);
-          if (r.code !== 0 && exact && /fps_mode/.test(r.tail)) { vs = ['-vsync', 'passthrough']; r = await go(vs); } // ffmpeg before 5.1
-          // an ffmpeg that doesn't take the expression: the list of times
-          if (r.code !== 0 && exact && kf === kfExpr && kfExpr && !stopped && /force_key_frames|expression|allocate memory/i.test(r.tail)) { kf = kfTimes; r = await go(vs); }
-          if (r.code !== 0) throw new Error(lastLine(r.tail));
+          let vs = exact ? ['-fps_mode', 'passthrough'] : [], kfMode = '';
+          for (const part of parts) {
+            if (stopped) throw Object.assign(new Error('Stopped'), { stopped: true });
+            let r = await go(vs, part, kfMode);
+            if (r.code !== 0 && exact && /fps_mode/.test(r.tail)) { vs = ['-vsync', 'passthrough']; r = await go(vs, part, kfMode); } // ffmpeg before 5.1
+            // an ffmpeg that doesn't take the expression: the list of times
+            if (r.code !== 0 && exact && !kfMode && !stopped && /force_key_frames|expression|allocate memory/i.test(r.tail)) { kfMode = 'times'; r = await go(vs, part, kfMode); }
+            if (r.code !== 0) throw new Error(lastLine(r.tail));
+          }
           if (onEv) onEv({ phase: 'check', pct: 100, msg: 'Checking the clips', done: total, total });
-          // the pieces, in order, with their length
+          // the pieces, in order, with their length (times of a later run count from where it started)
           let segs = [];
           try {
-            segs = fs.readFileSync(list, 'utf8').split(/\r?\n/).filter(Boolean).map(l => {
-              const c = l.split(','), e = parseFloat(c.pop()), s = parseFloat(c.pop());
-              return { name: c.join(','), s: Math.round(s * fps), e: Math.round(e * fps), len: Math.round((e - s) * fps) };
-            });
-          } catch (e) { /* no list: by the files */ }
+            for (const part of parts) {
+              segs = segs.concat(fs.readFileSync(part.list, 'utf8').split(/\r?\n/).filter(Boolean).map(l => {
+                const c = l.split(','), e = parseFloat(c.pop()), s = parseFloat(c.pop());
+                return { name: c.join(','), s: part.s + Math.round(s * fps), e: part.s + Math.round(e * fps), len: Math.round((e - s) * fps) };
+              }));
+            }
+          } catch (e) { segs = []; /* no list: by the files */ }
           if (!segs.length) segs = fs.readdirSync(tmp).filter(n => /^p_\d+/.test(n)).sort().map(n => ({ name: n, len: 99 }));
           const byPlan = exact && segs.length === starts.length;
           const keep = [], gone = [];
@@ -4871,7 +5375,7 @@
       if (!j || !Array.isArray(j.rows) || !j.dim) return null;
       const rows = new Map();
       j.rows.forEach(r => rows.set(r[0], [r[1], r[2], r[3]]));
-      return { model: j.model, dim: j.dim, rows, vec: path.join(dir, 'vectors.f16') };
+      return { model: j.model, dim: j.dim, rows, vec: path.join(dir, path.basename(j.file || 'vectors.f16')) };
     }
     packInfoOf(items) {
       let bytes = 0, ai = 0;
@@ -4944,7 +5448,7 @@
           const th = this.thumbFor(a);
           if (th && th.path && exists(th.path) && /\.(jpe?g|png|webp)$/i.test(th.path)) { c.thumb = 'thumbs/' + i + path.extname(th.path).toLowerCase(); extra.push({ src: th.path, rel: c.thumb }); }
           const sp = this.stripFor(a);
-          if (sp && exists(sp.path)) { c.strip = 'strips/' + i + '.jpg'; c.sn = sp.n; extra.push({ src: sp.path, rel: c.strip }); }
+          if (sp && exists(sp.path)) { c.strip = 'strips/' + i + (/\.webp$/i.test(sp.path) ? '.webp' : '.jpg'); c.sn = sp.n; extra.push({ src: sp.path, rel: c.strip }); }
           if (o.ai) {
             if (!idx.has(a.root)) idx.set(a.root, this._aiIndexOf(a.root));
             const ix = idx.get(a.root), r = ix && ix.model === model && ix.rows.get(a.ck);
@@ -5123,9 +5627,9 @@
             const pm = packMeta(c.meta);
             if (pm) f.meta = pm;
             const te = c.thumb && pk.by.get(c.thumb);
-            if (te && te.usize <= 8 * 1024 * 1024) { const r = 'thumbs/' + ck + (/\.png$/i.test(c.thumb) ? '.png' : '.jpg'); try { await zipExtract(pk.file, te, cache.abs(r)); f.thumb = r; f.tsz = this.thumbSize(); } catch (e) { /* made again */ } }
+            if (te && te.usize <= 8 * 1024 * 1024) { const r = 'thumbs/' + ck + (/\.(png|webp)$/i.test(c.thumb) ? path.extname(c.thumb).toLowerCase() : '.jpg'); try { await zipExtract(pk.file, te, cache.abs(r)); f.thumb = r; f.tsz = this.thumbSize(); } catch (e) { /* made again */ } }
             const se = c.strip && pk.by.get(c.strip);
-            if (se && se.usize <= 16 * 1024 * 1024 && f.thumb) { const r = 'strips/' + ck + '.jpg'; try { await zipExtract(pk.file, se, cache.abs(r)); f.strip = r; f.sn = c.sn || STRIP_N; } catch (e) { /* made again */ } }
+            if (se && se.usize <= 16 * 1024 * 1024 && f.thumb) { const r = 'strips/' + ck + (/\.webp$/i.test(c.strip) ? '.webp' : '.jpg'); try { await zipExtract(pk.file, se, cache.abs(r)); f.strip = r; f.sn = c.sn || STRIP_N; } catch (e) { /* made again */ } }
             if (f.thumb || f.meta) { cache.items[ck] = f; c._ck = ck; c._sig = sig; }
           }
           cache.flush();
@@ -5137,10 +5641,10 @@
               const dir = this.aiIndexDir(root), ij = path.join(dir, 'index.json'), vf = path.join(dir, 'vectors.f16');
               const cur = readJson(ij, null);
               if (!cur || (cur.model === ai.model && cur.dim === ai.dim)) {
-                this.aiStop();
+                await this.aiStopped();   // the worker reads the vectors through a memory map: it has to be gone
                 const add = await zipRead(pk.file, ae);
                 let old = Buffer.alloc(0);
-                try { old = fs.readFileSync(vf); } catch (e) { /* new index */ }
+                try { old = fs.readFileSync(cur && cur.file ? path.join(dir, path.basename(cur.file)) : vf); } catch (e) { /* new index */ }
                 const rows = cur && Array.isArray(cur.rows) ? cur.rows.slice() : [];
                 const base = Math.floor(old.length / (ai.dim * 2));
                 const news = [];
@@ -5151,6 +5655,7 @@
                 fs.writeFileSync(ij + '.tmp', JSON.stringify({ v: 1, model: ai.model, dim: ai.dim, rows: rows.filter(r => !gone.has(r[0])).concat(news) }));
                 fs.renameSync(vf + '.tmp', vf);
                 fs.renameSync(ij + '.tmp', ij);
+                if (cur && cur.file && path.basename(cur.file) !== 'vectors.f16') { try { fs.unlinkSync(path.join(dir, path.basename(cur.file))); } catch (e) { /* ignore */ } }
               }
             } catch (e) { this.emit('error', new Error('AI index of the pack: ' + e.message)); }
           }
@@ -5163,8 +5668,36 @@
     fileDialog(o) { return winFileDialog(o); }
     _aiTouch() {
       clearTimeout(this._aiIdle);
-      const min = parseInt(this.settings.aiIdleMinutes, 10);
+      const min = parseFloat(this.settings.aiIdleMinutes);
       if (min > 0) this._aiIdle = setTimeout(() => { if (!this._aiIndexing) this.aiStop(); }, min * 60000);
+    }
+    get aiLoading() { return this.aiState === 'loading' || Object.keys(this.aiParts).some(k => this.aiParts[k] === 'loading'); }
+    // The model is in two parts, each loaded only when needed: text (words of a search) and vision (pictures: indexing,
+    // search by picture). A part that wasn't used for a while goes again – vision after 2 min, text after “Unload after”.
+    // Without parts the worker is small (no torch); characters, similar scenes and words searched before need no part.
+    _aiPartUsed(part) {
+      clearTimeout(this._aiPartT[part]);
+      const idle = parseFloat(this.settings.aiIdleMinutes);
+      if (!(idle > 0)) return;
+      const min = part === 'vision' ? Math.min(2, idle) : idle;
+      this._aiPartT[part] = setTimeout(() => this._aiPartIdle(part), min * 60000);
+    }
+    _aiPartIdle(part) {
+      if (!this.ai || !this.ai.running || this.aiParts[part] !== 'ready') return;
+      if (this._aiIndexing || this._aiTagging) { this._aiPartUsed(part); return; }
+      const other = part === 'text' ? 'vision' : 'text';
+      // the last part: the whole worker goes – with torch loaded it keeps about 1 GB even without the model
+      if (this.aiParts[other] === 'ready' || this.aiParts[other] === 'loading') this.ai.request('unload', { parts: [part] }, 60000).catch(() => {});
+      else this.aiStop();
+    }
+    // load a part in the background, e.g. the text part while a search is typed
+    aiWarm(parts) {
+      parts = (parts || ['text']).filter(p => !this.aiParts[p] || this.aiParts[p] === 'off' || this.aiParts[p] === 'error');
+      if (!parts.length || !this.aiEnv()) return;
+      this.aiStart().then(() => {
+        parts.forEach(p => this._aiPartUsed(p));
+        return this.ai.request('warm', { parts }, 30000);
+      }).catch(() => {});
     }
     async aiStart(envOverride) {
       if (this.aiState === 'ready' && this.ai && this.ai.running) { this._aiTouch(); return this.aiInfo; }
@@ -5183,6 +5716,17 @@
         this.ai.on('exit', why => {
           if (this.aiState === 'loading') { this.aiState = 'error'; this.aiError = why; }
           else if (this.aiState === 'ready') this.aiState = 'off';
+          this.aiParts = {};
+          Object.keys(this._aiPartT).forEach(k => clearTimeout(this._aiPartT[k]));
+          this.emit('ai');
+        });
+        this.ai.on('event', m => {
+          if (m.ev !== 'part' || !m.part) return;
+          this.aiParts[m.part] = m.state;
+          if (m.state === 'ready') this._aiPartUsed(m.part);
+          if (m.state === 'ready' && this.aiInfo) this.aiInfo.parts = Object.assign({}, this.aiInfo.parts, { [m.part]: true });
+          if (m.state === 'off' && this.aiInfo) this.aiInfo.parts = Object.assign({}, this.aiInfo.parts, { [m.part]: false });
+          if (m.state === 'ready' && m.secs != null) console.log('[tfrog] AI ' + m.part + ' part loaded in ' + m.secs + ' s');
           this.emit('ai');
         });
       }
@@ -5190,9 +5734,11 @@
         this.aiState = 'loading';
         this.aiError = '';
         this.emit('ai');
+        this.aiParts = {};
         this.ai.start(env);
-        const r = await this.ai.request('load', { model: this.aiModel(), allowDownload: !!this.settings.aiAllowDownload }, 20 * 60000);
-        this.aiInfo = { device: r.device, gpu: r.gpu, model: r.model, dim: r.dim, python: env.python, source: env.source };
+        // quick: the worker only notes the model – its parts load when a request needs them
+        const r = await this.ai.request('load', { model: this.aiModel(), allowDownload: !!this.settings.aiAllowDownload, cacheDir: path.join(this.dir, 'ai') }, 5 * 60000);
+        this.aiInfo = { device: r.device, gpu: r.gpu, model: r.model, dim: r.dim, parts: r.parts || {}, python: env.python, source: env.source };
         this.aiState = 'ready';
         this.emit('ai');
         this._aiTouch();
@@ -5207,10 +5753,19 @@
         throw e;
       } finally { this._aiStarting = null; }
     }
+    // stop the worker and wait until it is gone (at most 6 s)
+    aiStopped() {
+      const p = this.ai && this.ai.proc;
+      this.aiStop();
+      if (!p || p.exitCode !== null) return Promise.resolve();
+      return new Promise(res => { const t = setTimeout(res, 6000); p.once('exit', () => { clearTimeout(t); res(); }); });
+    }
     aiStop() {
       clearTimeout(this._aiIdle);
+      Object.keys(this._aiPartT).forEach(k => clearTimeout(this._aiPartT[k]));
       if (this.ai) this.ai.stop();
       this.aiState = 'off';
+      this.aiParts = {};
       this.emit('ai');
     }
     aiIndexDir(rootPath) { return path.join(this.cacheFor(rootPath).dir, 'ai'); }
@@ -5277,15 +5832,22 @@
         for (const j of jobs) {
           // a folder that wasn't read completely (subfolders off, unreadable) keeps its vectors
           if (!(j.r.partial && j.r.partial.length)) await this.ai.request('prune', { index: j.dir, keep: j.r.assets.map(a => a.ck) }, 60000);
-          for (let i = 0; i < j.todo.length; i += 24) {
-            const batch = j.todo.slice(i, i + 24);
+          // 64 clips per request: the worker reads the pictures of the next batch while the graphics card works
+          const B = 64;
+          for (let i = 0; i < j.todo.length; i += B) {
+            const batch = j.todo.slice(i, i + B);
             await this.ai.request('embed', { index: j.dir, items: batch }, 15 * 60000);
+            this._aiPartUsed('vision');
             this.aiLeft = Math.max(0, this.aiLeft - batch.length);
             this.emit('ai-progress', this.aiLeft);
-            if ((i / 24) % 20 === 19) await this.ai.request('save', { index: j.dir }, 120000);
+            if ((i / B) % 8 === 7) await this.ai.request('save', { index: j.dir }, 120000);
             this._aiTouch();
           }
           await this.ai.request('save', { index: j.dir }, 120000);
+        }
+        const added = jobs.reduce((n, j) => n + j.todo.length, 0);
+        if (this.settings.autoTags !== false && (added || this.autoTagsDue())) {
+          try { await this.aiAutoTag(); } catch (e) { this.emit('error', new Error('AI tags: ' + e.message)); }
         }
       } finally {
         this._aiIndexing = false;
@@ -5328,15 +5890,53 @@
       const only = roots.map(r => (!by || by.get(normKey(r.path)).rels.indexOf('') >= 0) ? null : r.assets.filter(a => this.inAiScope(a, by)).map(a => a.ck));
       const req = { indexes: roots.map(r => this.aiIndexDir(r.path)), only, text: text || '', limit: limit || 600 };
       if (query.like) req.like = { index: this.aiIndexDir(query.like.root), ck: query.like.ck };
+      if (query.likes) req.likes = query.likes.map(a => ({ index: this.aiIndexDir(a.root), ck: a.ck }));
       if (query.images) req.images = query.images;
       if (opts.dedupe) req.dedupe = opts.dedupe;
-      const res = await this.ai.request('search', req, 120000);
+      // a part of the model may have to load first (words not searched before: text, a picture: vision)
+      const res = await this.ai.request('search', req, 10 * 60000);
       this._aiTouch();
+      if (query.images) this._aiPartUsed('vision');
+      else if (!query.like && !query.likes) this._aiPartUsed('text');
       const maps = roots.map(r => new Map(r.assets.map(a => [a.ck, a])));
       const raw = (res.hits || []).map(h => ({ a: maps[h[0]] && maps[h[0]].get(h[1]), score: h[2], lead: h.length > 3 ? h[3] : -1 }));
       const out = raw.map(x => ({ a: x.a, score: x.score, dupOf: x.lead >= 0 && raw[x.lead] && raw[x.lead].a ? raw[x.lead].a.key : null }));
       return out.filter(x => x.a && !(query.like && x.a.key === query.like.key));
     }
+    get autoTagNames() { return AUTO_TAGS.map(t => t.name); }
+    // AI tags for every clip in the AI index (replaces the ones from before); -> how many clips got some
+    async aiAutoTag() {
+      if (this._aiTagging) return this._aiTagging;
+      const run = (async () => {
+        await this.aiStart();
+        const roots = this.roots.filter(r => !r.error);
+        const res = await this.ai.request('autotag', { indexes: roots.map(r => this.aiIndexDir(r.path)), tags: AUTO_TAGS }, 10 * 60000);
+        if (this.aiParts.text === 'ready') this._aiPartUsed('text');
+        const items = this._metaStore().items;
+        let n = 0;
+        roots.forEach((r, i) => {
+          const got = (res.tags && res.tags[i]) || {};
+          for (const a of r.assets) {
+            const t = got[a.ck], x = items[a.key];
+            if (t && t.length) { items[a.key] = Object.assign({}, x || {}, { a: t }); n++; }
+            else if (x && x.a) { const y = Object.assign({}, x); delete y.a; if (Object.keys(y).length) items[a.key] = y; else delete items[a.key]; }
+          }
+        });
+        this.settings.autoTagV = AUTO_TAG_V;
+        this.settings.autoTagAt = Date.now();
+        this.saveSettings();
+        this._tagCache = null;
+        clearTimeout(this._mT);
+        this._mT = setTimeout(() => this.flushMeta(), 400);
+        this._aiTouch();
+        this.emit('info', null);
+        this.emit('autotags', n);
+        return n;
+      })();
+      this._aiTagging = run;
+      try { return await run; } finally { this._aiTagging = null; }
+    }
+    autoTagsDue() { return this.settings.autoTags !== false && (this.settings.autoTagV || 0) < AUTO_TAG_V; }
     // a picture pasted/dropped for "search by picture" (the AI worker reads files)
     saveTempImage(buf, ext) {
       const p = path.join(os.tmpdir(), 'aelib-ai-query-' + Date.now() + '.' + (String(ext || 'png').replace(/[^a-z0-9]/gi, '') || 'png'));
@@ -5557,6 +6157,18 @@
       this.update = newer ? r : null;
       this.emit('update', this.update);
       return r;
+    }
+
+    // What's new: the CHANGELOG.md of the installed panel …
+    readChangelog() { return this.extPath ? readText(path.join(this.extPath, 'CHANGELOG.md')) : ''; }
+    // … and the one an update brings (from GitHub – empty when it has none, e.g. an old release)
+    async updateChangelog(upd) {
+      upd = upd || this.update;
+      if (!upd) return '';
+      try {
+        if (upd.dev) { const f = ((upd.info && upd.info.files) || []).find(x => x.path === 'CHANGELOG.md'); return f ? String(await this._devBlob(f.git)) : ''; }
+        return upd.base ? String(await httpGet(upd.base + REPO_PANEL_DIR + '/CHANGELOG.md?t=' + Date.now(), null, 15000)) : '';
+      } catch (e) { return ''; }
     }
 
     // o.manual: from the panel · o.exact: "newer" means "other files than installed" (back from the dev channel)
@@ -5783,7 +6395,7 @@
     FALLBACK_VERSION, UPDATE_REPO, IS_WIN, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
     AE_LABELS, labelId, nearestLabel, exrLayersOfFile, exrInfo, exrForFF, matchExrLayer, splitNames,
     PACK_EXT, PACK_NOTE, zipList, zipRead, ZipOut, crc32,
-    Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, shownVer, path,
+    Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, shownVer, parseChangelog, path,
     keyCodec, pathMapper, matchMoved, seqInput, zipExtract
   };
 });

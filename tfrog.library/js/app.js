@@ -129,8 +129,10 @@
     S.view = L.settings.lastView || { kind: 'all' };
     if (S.view.kind === 'pack' && !packGet(S.view.id)) S.view = { kind: 'packs' };
     initZoom();
+    initDropdowns();
     bindUI();
     applyPrefs();
+    undoStart();
     applyTheme();
     CEP.onThemeChange(() => applyTheme());
     L.on('scan-start', () => { $('#btnRefresh').classList.add('spin'); status(); });
@@ -139,7 +141,7 @@
       // the watcher woke the scan, but nothing in the library is different: nothing to draw, nothing to ask AE
       if (L.lastScan && L.lastScan.partial && !L.lastScan.changed) { status(); return; }
       blog('scan: ' + L.assets.length + ' assets' + (L.lastScan && L.lastScan.partial ? ' (one folder read again)' : ''));
-      labelsChanged(); onScan(); refreshAeNames(true); refreshInProject(true);
+      labelsChanged(); onScan(); refreshAeNames(true); refreshInProject(true); charAfterScan();
     });
     window.addEventListener('focus', () => { pollProject(false, true); if (Date.now() - lblAt > 1500) readAeLabels(true); L.retryUnreachable(); });
     document.documentElement.addEventListener('mouseenter', () => { refreshAeNames(); refreshInProject(); });
@@ -148,7 +150,8 @@
     L.on('meta', a => refreshCard(a.key));
     L.on('preview', a => onPreviewReady(a));
     L.on('progress', throttle(status, 250));
-    L.on('ffmpeg', () => status());
+    L.on('ffmpeg', () => { status(); WB.stats = null; webpBoxes(); });
+    L.on('webp', throttle(() => { status(); webpBoxes(); }, 300));
     L.on('update', () => status());
     L.on('ai', () => { status(); renderAiButton(); });
     L.on('ai-progress', throttle(status, 400));
@@ -165,27 +168,104 @@
     render();
     if (window.TF_BOOT) window.TF_BOOT.started();
     if (L.settings.justUpdated) {
-      toast('Library updated to ' + verLabel(L.settings.justUpdated) + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : ''));
+      toast('Library updated to ' + verLabel(L.settings.justUpdated) + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : '') + ' · Settings › What\'s new shows what changed');
       delete L.settings.justUpdated; delete L.settings.justUpdatedNotes; L.saveSettings();
     }
     // the update check doesn't wait for the scan: a scan that hangs (network drive) must not keep a fix away
     const askFf = !L.ff && !L.settings.ffmpegAsked;
     if (!askFf) autoCheckUpdate();
+    setInterval(memCheck, 10000);
     if (L.settings.roots.length) {
       // the library as the last scan left it is on screen at once; the scan then corrects what changed meanwhile
       try { await L.loadSnapshots(); } catch (e) { console.warn('[library] last scan:', e.message); }
+      memRestore();
       await L.scanAll();
-    }
+    } else memRestore();
     if (askFf) { L.settings.ffmpegAsked = true; L.saveSettings(); ffmpegDialog(); }
+  }
+
+  /* ---- Memory guard. A CEP panel that runs out of memory goes white. Every 10 s the panel looks at its memory:
+     getting full -> it lets go of what it can make again (undo steps beyond the last few, the open hover media,
+     pictures are no longer decoded in the panel); almost full -> it reloads itself as soon as nothing is going on,
+     and comes back where it was: folder, search, selection, scroll position, the open tool. ---- */
+  const MG = { level: 0, t: 0, freed: 0, waiting: false, last: null };
+  const GB = 1073741824;
+  function memNow() {
+    const pm = window.performance && performance.memory;
+    let rss = 0;
+    try { if (typeof process !== 'undefined' && process.memoryUsage) rss = process.memoryUsage().rss; } catch (e) { /* ignore */ }
+    return { heap: pm ? pm.usedJSHeapSize : 0, limit: pm ? pm.jsHeapSizeLimit : 0, rss };
+  }
+  // what the reload keeps – a small file next to the settings (a panel page may have no session storage)
+  const mgFile = () => Core.path.join(L.dir, 'library-reload.json');
+  const mgFs = () => (window.cep_node && window.cep_node.require ? window.cep_node.require : require)('fs');
+  function mgRead() { try { return JSON.parse(mgFs().readFileSync(mgFile(), 'utf8')); } catch (e) { return null; } }
+  function mgWrite(o) { try { mgFs().writeFileSync(mgFile(), JSON.stringify(o)); } catch (e) { /* ignore */ } }
+  function memLevel(m) {
+    const s = L.settings, soft = (+s.memSoftGB || 1.4) * GB, hard = (+s.memHardGB || 2.4) * GB, h = m.limit ? m.heap / m.limit : 0;
+    if (m.rss > hard || h > 0.82) return 2;
+    if (m.rss > soft || h > 0.6) return 1;
+    return 0;
+  }
+  const mgBusy = () => (window.TFTools && window.TFTools.busy()) || L.packBusy() || L.aiInstallRunning() || !!L._modelJob || L.scanning;
+  function memFree() {
+    let n = 0;
+    if (UNDO.past.length > 5) { n += UNDO.past.length - 5; UNDO.past.splice(0, UNDO.past.length - 5); }
+    if (UNDO.future.length) { n += UNDO.future.length; UNDO.future = []; }
+    S.cards.forEach(c => { if (c._media && S.hover !== c.dataset.k) { detachMedia(c); n++; } });
+    if (window.TFTools && window.TFTools.freeMemory) n += window.TFTools.freeMemory() || 0;
+    return n;
+  }
+  function memCheck() {
+    if (!L || L.settings.memGuard === false) return;
+    const m = memNow(), lv = memLevel(m);
+    MG.last = m;
+    if (lv !== MG.level) blog('memory: level ' + MG.level + ' -> ' + lv + ' (rss ' + Math.round(m.rss / 1048576) + ' MB, js ' + Math.round(m.heap / 1048576) + ' MB)');
+    MG.level = lv;
+    if (lv >= 1 && Date.now() - MG.freed > 30000) { MG.freed = Date.now(); const n = memFree(); if (n) blog('memory: let go of ' + n + ' things'); }
+    if (lv < 2) { MG.waiting = false; return; }
+    // a reload a moment ago did not help: no loop – say it once
+    const prev = (mgRead() || {}).at || 0;
+    if (Date.now() - prev < 180000) { if (!MG.warned) { MG.warned = true; toast('The panel is low on memory. Close other panels or restart After Effects if it goes white.', true); } return; }
+    if (modalOpen() || S.pd || menuOpen() || mgBusy() || QL.a) {
+      if (!MG.waiting) { MG.waiting = true; toast('Memory is almost full – the panel reloads itself when this is done (your view stays).', true); }
+      return;
+    }
+    memReload();
+  }
+  function memReload() {
+    const st = {
+      at: Date.now(), q: $('#q').value, aiMode: !!S.aiMode, sel: Array.from(S.sel).slice(0, 2000), anchor: S.anchor,
+      scroll: $('#gridwrap').scrollTop, tool: window.TFTools && window.TFTools.isOpen() ? window.TFTools.tab() : null
+    };
+    mgWrite(st);
+    blog('memory: reloading the panel to free its memory');
+    toast('Memory almost full – reloading the panel …', true);
+    setTimeout(reloadPanel, 900);
+  }
+  function memRestore() {
+    const st = mgRead();
+    // only right after such a reload – the time stays in the file (no reload loop), the state is used once
+    if (!st || st.used || Date.now() - st.at > 120000) return;
+    mgWrite({ at: st.at, used: true });
+    if (st.q) { const q = $('#q'); q.value = st.q; S.q = st.q.trim(); $('.search').classList.add('has'); }
+    S.sel = new Set((st.sel || []).filter(k => L.get(k)));
+    S.anchor = st.anchor && L.get(st.anchor) ? st.anchor : null;
+    render();
+    requestAnimationFrame(() => { $('#gridwrap').scrollTop = st.scroll || 0; renderRange(true); });
+    if (st.tool && window.TFTools) { window.TFTools.open(st.tool); markTools(st.tool); }
+    toast('The panel was reloaded to free memory – everything is where it was.');
   }
 
   /* Thumbnails of PNG, JPG and BMP: the panel scales the picture itself (the browser inside it reads these
      formats) – no ffmpeg start per picture. -> { data, w, h, alpha, png } or null (ffmpeg does it then). */
   function imageThumb(file, size) {
+    // memory getting short: ffmpeg makes it (its own process) – decoding a big picture here costs the panel's memory
+    if (MG.level) return Promise.resolve(null);
     return new Promise(resolve => {
       const img = new Image();
-      let done = false;
-      const end = v => { if (done) return; done = true; clearTimeout(t); img.onload = img.onerror = null; img.src = ''; resolve(v); };
+      let done = false, cv = null;
+      const end = v => { if (done) return; done = true; clearTimeout(t); img.onload = img.onerror = null; img.src = ''; if (cv) { cv.width = cv.height = 0; cv = null; } resolve(v); };
       const t = setTimeout(() => end(null), 30000);
       img.onerror = () => end(null);
       img.onload = () => {
@@ -193,7 +273,7 @@
           const w = img.naturalWidth, h = img.naturalHeight;
           if (!(w > 0) || !(h > 0) || w > 16000 || h > 16000) { end(null); return; }
           const k = Math.min(1, size / Math.max(w, h)), tw = Math.max(1, Math.round(w * k)), th = Math.max(1, Math.round(h * k));
-          const cv = document.createElement('canvas');
+          cv = document.createElement('canvas');
           cv.width = tw; cv.height = th;
           const g = cv.getContext('2d');
           g.imageSmoothingEnabled = true;
@@ -208,10 +288,10 @@
           cv.toBlob(b => {
             if (!b) { end(null); return; }
             const fr = new FileReader();
-            fr.onload = () => end({ data: new Uint8Array(fr.result), w, h, alpha, png: alpha });
+            fr.onload = () => end({ data: new Uint8Array(fr.result), w, h, alpha, png: alpha, ext: b.type === 'image/webp' ? '.webp' : '.jpg' });
             fr.onerror = () => end(null);
             fr.readAsArrayBuffer(b);
-          }, alpha ? 'image/png' : 'image/jpeg', 0.88);
+          }, alpha ? 'image/png' : L.thumbWebp ? 'image/webp' : 'image/jpeg', 0.88);
         } catch (e) { end(null); }
       };
       img.src = Core.fileUrl(file) + '?t=' + Date.now();
@@ -381,7 +461,8 @@
     const q = $('#q');
     const doSearch = debounce(() => {
       $('.search').classList.toggle('has', !!q.value);
-      if (S.aiMode) return; // AI search runs on Enter
+      if (q.value) closeTools();   // the results are in the clip grid
+      if (S.aiMode) { if (q.value.trim().length > 2) L.aiWarm(['text']); return; } // AI search runs on Enter; the model's text part loads while typing
       S.q = q.value.trim();
       renderGrid();
     }, 120);
@@ -400,6 +481,7 @@
     }, { passive: true });
     if (window.ResizeObserver) new ResizeObserver(debounce(() => { layoutGrid(); renderRange(true); }, 60)).observe($('#gridwrap'));
     $('#qAi').addEventListener('click', () => setAiMode(!S.aiMode));
+    $('#qName').addEventListener('click', () => { if (S.aiMode) setAiMode(false); else q.focus(); });
     q.addEventListener('keydown', e => {
       if (e.key !== 'Enter') return;
       if (S.aiMode) { e.preventDefault(); runAiSearch(q.value.trim()); return; }
@@ -412,11 +494,27 @@
     });
 
     $$('#chips button[data-t]').forEach(b => b.addEventListener('click', () => {
+      closeTools();
       S.type = b.dataset.t;
       $$('#chips button[data-t]').forEach(x => x.classList.toggle('on', x === b));
       renderGrid();
     }));
     $('#rec').addEventListener('change', e => setSubOn(e.target.checked));
+    $('#sortBtn').addEventListener('click', e => { e.stopPropagation(); sortMenu(e.currentTarget); });
+    S.atags = S.atags || new Set();
+    $('#aTagBtn').addEventListener('click', e => { e.stopPropagation(); atagMenu(e.currentTarget); });
+    L.on('autotags', () => renderAtagBtn());
+    renderAtagBtn();
+    renderSortBtn();
+    $('#btnView').addEventListener('click', () => setViewMode(L.settings.viewMode === 'list' ? 'grid' : 'list'));
+    $('#lhead').addEventListener('click', e => {
+      const c = e.target.closest('[data-sort]');
+      if (!c) return;
+      const by = c.dataset.sort;
+      if ((L.settings.sortBy || 'path') === by) L.settings.sortRev = !L.settings.sortRev; else { L.settings.sortBy = by; L.settings.sortRev = false; }
+      L.saveSettings(); renderSortBtn(); renderViewBtn(); renderGrid(true);
+    });
+    renderViewBtn();
     renderFilterChips();
     $('#fchips').addEventListener('click', e => {
       const b = e.target.closest('button[data-f]');
@@ -441,9 +539,44 @@
     $('#btnRefresh').addEventListener('click', () => rescan());
     $('#btnSettings').addEventListener('click', openSettings);
     $('#btnTools').addEventListener('click', e => { e.stopPropagation(); showMenu(e.currentTarget, toolMenuItems(null)); });
+    $('#toolBar').addEventListener('click', e => {
+      const b = e.target.closest('[data-tool]');
+      if (!b) return;
+      const t = b.dataset.tool;
+      blog('tools: ' + t + ' (header)');
+      qlClose();
+      if (t === 'packs') setView({ kind: 'packs' }); else window.TFTools.open(t);
+      markTools(t);
+    });
+    if (window.ResizeObserver) new ResizeObserver(() => { if (!fitTop.raf) fitTop.raf = requestAnimationFrame(() => { fitTop.raf = 0; fitTop(); }); }).observe($('#top'));
+    fitTop();
     $('#btnAdd').addEventListener('click', e => { e.stopPropagation(); showMenu(e.currentTarget, addMenuItems()); });
     $('#stRight').addEventListener('click', () => { if (L.update) openUpdate(L.update); else if (!L.ff) ffmpegDialog(); });
     $('#stLeft').addEventListener('click', e => { if (e.target.closest('[data-act="hidTog"]')) setShowHidden(!S.showHidden); });
+    $('#crumb').addEventListener('click', e => {
+      const b = e.target.closest('[data-act]');
+      if (!b) return;
+      const act = b.dataset.act;
+      if (act === 'unhideSel') { const l = selected(); if (!l.length) { toast('Select the clips to show again first.'); return; } setHidden(l, false); renderTree(); }
+      else if (act === 'unhideAll') { const l = L.assets.filter(a => L.isHidden(a)); if (l.length) { setHidden(l, false); renderTree(); } }
+      else if (act === 'dupHide') dupHide();
+      else if (act === 'cleanTab') { L.settings.cleanTab = b.dataset.v; L.saveSettings(); setView({ kind: b.dataset.v }); }
+      else if (act === 'hidDelAll') deleteClips(L.assets.filter(a => L.isHidden(a)));
+      else if (act === 'dupDel') dupDelete();
+      else if (act === 'dupBack') setView({ kind: 'dups' });
+      else if (act === 'dupGHide') dupGroupHide();
+      else if (act === 'dupGDel') dupGroupDelete(false);
+      else if (act === 'dupGAll') dupGroupDelete(true);
+      else if (act === 'dupGKeepAll') dupGroupKeepAll();
+      else if (act === 'dupAgain') findDups(true);
+      else if (act === 'dupScope') dupScopeMenu(b);
+      else if (act === 'chBack') { S.activeChar = null; S.ai = null; setView({ kind: 'chars' }); }
+      else if (act === 'chLv') { L.settings.charLevel = b.dataset.v; L.saveSettings(); renderGrid(); }
+      else if (act === 'chSort') { L.settings.charSort = b.dataset.v; L.saveSettings(); renderGrid(); }
+      else if (act === 'chEdit') charMenu(b, S.view.refs || S.ai.char.id);
+      else if (act === 'chAll') charOpen(b.dataset.id);
+    });
+    $('#stJobs').addEventListener('click', e => jobsMenu(e.currentTarget));
 
     const rz = $('#resizer');
     rz.addEventListener('mousedown', e => {
@@ -483,6 +616,16 @@
     const pk = $('#packs');
     pk.addEventListener('click', e => { const c = e.target.closest('.pkc'); S.pkSel = c ? c.dataset.pk : null; pk.querySelectorAll('.pkc').forEach(x => x.classList.toggle('sel', x.dataset.pk === S.pkSel)); });
     pk.addEventListener('dblclick', e => { const c = e.target.closest('.pkc'); if (c) openPack(c.dataset.pk); });
+    const chEl = $('#chars');
+    chEl.addEventListener('click', e => { const c = e.target.closest('.chc'); if (c) charOpen(c.dataset.ch); });
+    chEl.addEventListener('contextmenu', e => { const c = e.target.closest('.chc'); if (c) { e.preventDefault(); e.stopPropagation(); charMenu(e, c.dataset.ch); } });
+    $('#chbar').addEventListener('click', e => {
+      const b = e.target.closest('[data-ep]');
+      if (!b) return;
+      const x = charEps()[+b.dataset.ep];
+      const i = x ? S.list.findIndex(a => a.key === x.first) : -1;
+      if (i >= 0) { const wrap = $('#gridwrap'); wrap.scrollTop = $('#grid').offsetTop + Math.floor(i / G.vc) * G.rowH - topH() - 4; renderRange(false); }
+    });
     grid.addEventListener('pointerdown', onPointerDown);
     grid.addEventListener('mousemove', onGridMove);
     document.addEventListener('pointermove', onPointerMove);
@@ -586,8 +729,9 @@
     z = Math.max(0.5, Math.min(3, Math.round(z * 20) / 20));
     return Math.abs(z - 1) < 0.04 ? 1 : z;
   }
+  // 100 % unless a size was picked for this monitor – or “Automatic”
   function zoomFor(m) {
-    const man = (L.settings.uiZoom || {})[m.sig], z = man > 0 ? man : autoZoom(m);
+    const man = (L.settings.uiZoom || {})[m.sig], z = man === 'auto' ? autoZoom(m) : man > 0 ? man : 1;
     return z > 0 && isFinite(z) ? z : 1;
   }
   function sizeBody() {
@@ -608,6 +752,14 @@
     b.transform = z === 1 ? '' : 'scale(' + z + ')';
     sizeBody();
   }
+  // the header in the width it has: tools with their names → only icons → one "Tools" menu → the shortest labels
+  function fitTop() {
+    const top = $('#top');
+    if (!top) return;
+    const steps = ['ti', 'tm', 'tx'];
+    top.classList.remove.apply(top.classList, steps);
+    for (const c of steps) { if (top.scrollWidth <= top.clientWidth + 1) break; top.classList.add(c); }
+  }
   function initZoom() {
     applyZoom(true);
     window.addEventListener('resize', () => applyZoom());
@@ -622,6 +774,8 @@
     /* A change somewhere else in the library (the watcher read one folder): the folder list is drawn again (its
        numbers), the clips only when what is on screen is no longer what the library holds. Clips that didn't change
        are the same objects after such a scan, so comparing the two lists is all it takes. */
+    // the library as shown (the last scan when the panel opened) is what is there: nothing to draw again
+    if (L.lastScan && L.lastScan.same && !L.lastScan.moved) { status(); return; }
     if (L.lastScan && L.lastScan.partial) {
       const now = viewAssets();
       if (now.length === S.list.length && now.every((a, i) => a === S.list[i])) { renderTree(); if (S.view.kind === 'packs') renderPacks(); status(); return; }
@@ -638,7 +792,7 @@
     const wrap = $('#gridwrap');
     if (S.ai) S.aiBack = { ai: S.ai, q: $('#q').value, view: S.view, type: S.type, top: wrap.scrollTop, key: a.key };
     S.ai = null;
-    if (S.aiMode) { S.aiMode = false; document.body.classList.remove('ai-mode'); $('#q').placeholder = 'Search …'; renderAiButton(); }
+    if (S.aiMode) { S.aiMode = false; document.body.classList.remove('ai-mode'); $('#q').placeholder = 'Search'; renderAiButton(); }
     $('#q').value = ''; S.q = ''; $('.search').classList.remove('has');
     S.fsel = new Set();
     if (L.isHidden(a)) S.showHidden = true;
@@ -653,7 +807,7 @@
     if (i < 0) { toast('Not in this folder view (Subfolders switch?)', true); return; }
     S.sel.clear(); S.sel.add(a.key); S.anchor = a.key;
     // the scene in the middle of the panel, its neighbours around it
-    wrap.scrollTop = Math.max(0, $('#grid').offsetTop + Math.floor(i / G.cols) * G.rowH - (wrap.clientHeight - G.cardH) / 2);
+    wrap.scrollTop = Math.max(0, $('#grid').offsetTop + Math.floor(i / G.vc) * G.rowH - (wrap.clientHeight - G.cardH) / 2);
     renderRange(true);
     paintSel();
     status();
@@ -681,7 +835,18 @@
     S.sel.clear(); S.sel.add(b.key); S.anchor = b.key; paintSel(); status();
   }
 
+  // the header's tool buttons: the open tool – or Scene packs while they are shown
+  function markTools(tab) {
+    const t = tab || (!(window.TFTools && window.TFTools.isOpen()) && S.view && S.view.kind === 'packs' ? 'packs' : '');
+    $$('#toolBar [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+  }
+  const closeTools = () => { if (window.TFTools && window.TFTools.isOpen()) window.TFTools.close(); };
   function setView(v) {
+    closeTools();
+    qlClose();
+    S.activeChar = null;
+    // the scenes of a character belong to the Characters view – going elsewhere leaves them
+    if (S.ai && S.ai.char) S.ai = null;
     blog('view: ' + blogView(v));
     S.view = v;
     L.settings.lastView = v;
@@ -691,6 +856,8 @@
     if (v.kind === 'folder') expandTo(v.rootPath, v.rel);
     syncSubChip();
     render();
+    if (v.kind === 'dups' && !DUP.groups && !DUP.busy) findDups();
+    markTools(null);
     $('#gridwrap').scrollTop = 0;
   }
 
@@ -767,7 +934,26 @@
     const pl = vfPlaced();
     const out = x.n.children.map(c => fk(x.root, c.rel)).filter(ck => !v.moved.has(ck) && !pl.has(ck)).concat((v.into.get(k) || []).filter(ck => !pl.has(ck)));
     const lbl = ck => { const y = v.nodes.get(ck); return folderLabel(y.root, y.n.rel, y.n.name); };
-    return out.sort((a, b) => lbl(a).localeCompare(lbl(b), undefined, { numeric: true, sensitivity: 'base' }));
+    // an order set by dragging comes first (folders that came later: after them, A–Z)
+    const ord = (L.settings.folderOrder || {})[k], pos = Array.isArray(ord) ? new Map(ord.map((x, i) => [x, i])) : null;
+    return out.sort((a, b) => {
+      if (pos) { const ia = pos.has(a) ? pos.get(a) : 1e9, ib = pos.has(b) ? pos.get(b) : 1e9; if (ia !== ib) return ia - ib; }
+      return lbl(a).localeCompare(lbl(b), undefined, { numeric: true, sensitivity: 'base' });
+    });
+  }
+  // the library folders in the order the left bar shows them (dragged into an order, else as added)
+  function rootsInOrder() {
+    const ord = (L.settings.folderOrder || {})[''];
+    if (!Array.isArray(ord) || !ord.length) return L.roots;
+    const pos = new Map(ord.map((x, i) => [x, i]));
+    return L.roots.map((r, i) => [r, i]).sort((a, b) => ((pos.has(a[0].path) ? pos.get(a[0].path) : 1e9) - (pos.has(b[0].path) ? pos.get(b[0].path) : 1e9)) || a[1] - b[1]).map(x => x[0]);
+  }
+  // where a library folder is shown: 'top', 'c:<id>' (in one of My folders) or 'f:<key>' (in another library folder)
+  function parOf(k) {
+    const c = vfPlaced().get(k);
+    if (c) return 'c:' + c;
+    const p = vParent(k);
+    return p ? 'f:' + p : 'top';
   }
   // clips per library folder, counted where they are shown (dragged into another folder: there)
   const FC = { a: null, v: -1, h: -1, sh: false, m: null };
@@ -811,6 +997,9 @@
     h += special('all', 'All', '◆', S.showHidden ? L.assets.length : L.assets.length - L.hiddenCount());
     h += special('fav', 'Favorites', '★', countKeys(L.settings.favorites));
     h += special('recent', 'Recently used', '↺', countKeys(L.settings.recent));
+    // duplicates and hidden clips: one place to clean up (switch between them above the clips)
+    h += '<div class="tn' + (v.kind === 'dups' || v.kind === 'hidden' ? ' on' : '') + '" data-v="clean" style="padding-left:8px"' + TIP('Duplicates and hidden clips – keep, hide, show again or delete them, clip by clip') + '><span class="tw"></span><span class="ic">⧉</span><span class="nm">Duplicates & hidden</span><span class="ct">' + (L.hiddenCount() || '') + '</span></div>';
+    if (chars().length || L.settings.aiEnabled !== false) h += special('chars', 'Characters', '☺', chars().length || '');
     // the two add rows stay up here – what they make is listed below with the other folders
     h += '<div class="tn add" data-act="newVf" style="padding-left:8px"' + TIP('A folder that exists only in Library – nothing is created on disk. Drag clips or library folders into it.') + '><span class="tw"></span><span class="ic">+</span><span class="nm">New folder (only in Library)</span></div>';
     h += '<div class="tn add" data-act="addLib" style="padding-left:8px"><span class="tw"></span><span class="ic">+</span><span class="nm">Add library folder</span></div>';
@@ -818,27 +1007,84 @@
     const memo = new Map(), vt = vtree(), pl = vfPlaced();
     // My folders (only in Library) stand with the library folders – library folders can go inside them
     vfKids(null).forEach(c => { h += vfHtml(c, 0, memo); });
-    L.roots.forEach(r => {
+    rootsInOrder().forEach(r => {
       if (r.error) {
         h += '<div class="tn root err" data-root="' + esc(r.path) + '" data-rel="" data-broken="1" title="' + esc(r.error) + '" style="padding-left:8px"><span class="tw"></span><span class="ic">!</span><span class="nm">' + esc(r.name) + ' (not reachable)</span></div>';
       } else if (!vt.moved.has(fk(r.path, '')) && !pl.has(fk(r.path, ''))) h += nodeHtml(r.path, r.tree, 0, memo);
     });
     T.innerHTML = h;
   }
+  /* Folder settings are inherited setting by setting: what a folder doesn't set itself comes from the nearest folder
+     above that sets it, else from the general settings. Nothing is written into the subfolders – they only use it. */
+  const CFG_KEYS = [['blendMode', 'Blend mode'], ['fit', 'Scale'], ['label', 'Color'], ['sequences', 'Image sequences'], ['fps', 'Sequence fps'],
+    ['fill', 'Layer length'], ['loop', 'Repeat'], ['opacity', 'Opacity'], ['alpha', 'Alpha'], ['exrLayers', 'EXR preview layer']];
+  const cfgSet = (o, k) => !!o && o[k] !== undefined && o[k] !== '' && o[k] !== null && !(k === 'label' && !o[k]) && !(k === 'loop' && !(parseInt(o[k], 10) > 1));
+  const cfgName = k => (CFG_KEYS.find(x => x[0] === k) || [k, k])[1];
+  // -> { own: [keys], from: [{ rel, name, keys }] } – from: the folders above, nearest first
+  function cfgSources(root, rel) {
+    const chain = [];
+    for (let r = rel; ; r = r.indexOf('/') >= 0 ? r.slice(0, r.lastIndexOf('/')) : '') {
+      const n = findNode(root, r);
+      if (n) chain.push(n);
+      if (r === '') break;
+    }
+    const own = [], from = [];
+    for (const [k] of CFG_KEYS) {
+      const i = chain.findIndex(n => cfgSet(n.own, k));
+      if (i === 0) own.push(k);
+      else if (i > 0) {
+        let e = from.find(x => x.rel === chain[i].rel);
+        if (!e) { e = { rel: chain[i].rel, name: folderLabel(root, chain[i].rel, diskName(root, chain[i].rel)), keys: [] }; from.push(e); }
+        e.keys.push(k);
+      }
+    }
+    return { own, from };
+  }
+  // does any folder of this library folder have settings of its own (else no folder needs a look)
+  function cfgAny(root) {
+    const r = L.roots.find(x => x.path === root);
+    if (!r || !r.tree) return false;
+    if (r._cfgAny === undefined) { let any = false; (function walk(n) { if (any) return; if (n.own && CFG_KEYS.some(k => cfgSet(n.own, k[0]))) any = true; else n.children.forEach(walk); })(r.tree); r._cfgAny = any; }
+    return r._cfgAny;
+  }
+  // the little ⚙ in the folder list: own settings (blue) or the ones of a folder above (grey) – a click opens them
+  function cfgBadge(root, rel) {
+    if (!cfgAny(root)) return '';
+    const src = cfgSources(root, rel);
+    if (!src.own.length && !src.from.length) return '';
+    const lines = [];
+    if (src.own.length) lines.push('Own folder settings: ' + src.own.map(cfgName).join(', '));
+    src.from.forEach(f => lines.push('From “' + f.name + '”: ' + f.keys.map(cfgName).join(', ')));
+    lines.push('Everything else: the general settings');
+    lines.push(src.own.length ? 'Click: open the settings of this folder' : 'Click: open the settings of “' + src.from[0].name + '”');
+    return '<span class="cfgb' + (src.own.length ? ' own' : '') + '" data-cfg="' + esc(src.own.length ? rel : src.from[0].rel) + '"' + TIP(lines.join('\n')) + '>' + (src.own.length ? '⚙' : '↰⚙') + '</span>';
+  }
   function nodeHtml(root, n, depth, memo) {
-    const lbl = folderLabel(root, n.rel, n.name);
-    const k = fk(root, n.rel), kids = vChildren(k), moved = vtree().moved.has(k);
+    // a folder with nothing but one folder in it (Suzume › scenes): one row – it stands for the inner one
+    const top = n, chain = [];
+    if (L.settings.tidyNames !== false && n.rel !== '') {
+      for (let g = 0; g < 6; g++) {
+        const k0 = fk(root, n.rel), ks = vChildren(k0);
+        if (ks.length !== 1 || (folderCounts().get(k0) || 0) > 0) break;
+        const x = vtree().nodes.get(ks[0]);
+        if (!x || x.root !== root) break;
+        chain.push(folderLabel(root, n.rel, n.name));
+        n = x.n;
+      }
+    }
+    const lbl = chain.concat(folderLabel(root, n.rel, n.name)).join(' › ');
+    const k = fk(root, n.rel), kids = vChildren(k), moved = vtree().moved.has(k) || (top !== n && vtree().moved.has(fk(root, top.rel)));
     const open = isOpen(root, n.rel);
-    const on = S.view.kind === 'folder' && S.view.rootPath === root && S.view.rel === n.rel;
+    const on = S.view.kind === 'folder' && S.view.rootPath === root && (S.view.rel === n.rel || (top !== n && S.view.rel === top.rel));
     const col = n.cfg && n.cfg.label ? '<span class="dot" style="background:' + esc(labelColor(n.cfg.label)) + '"' + TIP(labelName(n.cfg.label) + ' – AE label ' + n.cfg.label) + '></span>' : '';
     const tip = [];
     if (n.cfg && n.cfg.blendMode) tip.push('Blend: ' + n.cfg.blendMode);
     if (n.cfg && n.cfg.fit && n.cfg.fit !== 'none') tip.push('Fit: ' + n.cfg.fit);
     const fs = S.fsel.size > 1 && S.fsel.has(fk(root, n.rel));
-    let h = '<div class="tn' + (n.rel === '' ? ' root' : '') + (on ? ' on' : '') + (fs ? ' fsel' : '') + '" data-root="' + esc(root) + '" data-rel="' + esc(n.rel) + '" style="padding-left:' + (8 + depth * 12) + 'px"' + (tip.length ? ' title="' + esc(tip.join(' · ')) + '"' : '') + '>' +
+    let h = '<div class="tn' + (n.rel === '' ? ' root' : '') + (on ? ' on' : '') + (fs ? ' fsel' : '') + '" data-root="' + esc(root) + '" data-rel="' + esc(n.rel) + '"' + (top !== n ? ' data-top="' + esc(top.rel) + '"' : '') + ' style="padding-left:' + (8 + depth * 12) + 'px"' + (tip.length ? ' title="' + esc(tip.join(' · ')) + '"' : '') + '>' +
       '<span class="tw' + (open ? ' open' : '') + '">' + (kids.length ? '▶' : '') + '</span>' +
       '<span class="ic">' + (n.rel === '' ? '▣' : '▤') + '</span>' + col +
-      '<span class="nm"' + (lbl !== n.name || moved ? ' data-tip="On disk: ' + esc(diskPath(root, n.rel)) + '"' : '') + '>' + esc(lbl) + '</span><span class="ct">' + vTotal(k, memo) + '</span></div>';
+      '<span class="nm"' + (lbl !== n.name || moved ? ' data-tip="On disk: ' + esc(diskPath(root, n.rel)) + '"' : '') + '>' + esc(lbl) + '</span>' + cfgBadge(root, n.rel) + '<span class="ct">' + vTotal(k, memo) + '</span></div>';
     if (open) for (const ck of kids) { const x = vtree().nodes.get(ck); h += nodeHtml(x.root, x.n, depth + 1, memo); }
     return h;
   }
@@ -951,7 +1197,8 @@
       // then loses a slot and every card after it jumps one place while scrolling: each clip once
       if (seen.has(a.key)) { twice++; ex = ex || a; continue; }
       seen.add(a.key);
-      if (L.isHidden(a)) { n++; if (S.showHidden) out.push(a); } else out.push(a);
+      // the overview of hidden clips and the duplicates show hidden clips too
+      if (L.isHidden(a) && S.view.kind !== 'hidden' && S.view.kind !== 'dups') { n++; if (S.showHidden) out.push(a); } else out.push(a);
     }
     if (twice) blog('list: ' + twice + ' clip(s) came twice and are shown once – e.g. ' + ex.path);
     S.nHidden = n;
@@ -964,16 +1211,27 @@
     if (S.ai) {
       // AI results: the folders were picked in "in: …" – only the type chips filter here
       const byType = a => S.type === 'all' || (S.type === 'other' ? (a.type === 'project' || a.type === 'preset') : a.type === S.type);
-      const fp0 = filterPred();
+      const fp0 = filterPred(), at0 = atagPred();
       const keys = [];
       S.ai.order.forEach(k => { keys.push(k); const d = S.ai.dups && S.ai.dups.get(k); if (d && (S.ai.all || S.ai.open.has(k))) keys.push.apply(keys, d); });
-      return keys.map(k => L.get(k)).filter(a => a && byType(a) && (!fp0 || fp0(a)));
+      if (S.ai.char) return charList(keys).filter(a => byType(a) && (!fp0 || fp0(a)) && (!at0 || at0(a)));
+      return keys.map(k => L.get(k)).filter(a => a && byType(a) && (!fp0 || fp0(a)) && (!at0 || at0(a)));
     }
     if (v.kind === 'fav') base = L.settings.favorites.map(k => L.get(k)).filter(Boolean);
     else if (v.kind === 'coll') base = vfKeys(v.id).map(k => L.get(k)).filter(Boolean);
-    else if (v.kind === 'packs') return [];
+    else if (v.kind === 'chars' && v.refs) { const c = chars().find(x => x.id === v.refs); base = c ? c.refs.map(k => L.get(k)).filter(Boolean) : []; }
+    else if (v.kind === 'packs' || v.kind === 'chars') return [];
     else if (v.kind === 'pack') base = packGet(v.id) ? packClips(packGet(v.id)) : [];
     else if (v.kind === 'recent') base = L.settings.recent.map(k => L.get(k)).filter(Boolean);
+    else if (v.kind === 'hidden') base = L.assets.filter(a => L.isHidden(a));
+    else if (v.kind === 'dups') {
+      // an open group: all its copies, the ones that are kept first · else one card per group (a stack)
+      const g = v.g ? dupGroupOf(v.g) : null;
+      let keys;
+      if (g) { const kept = dupKept(g); keys = kept.concat(g.filter(k => kept.indexOf(k) < 0)); }
+      else keys = (DUP.groups || []).map(x => dupKept(x)[0]);
+      return keys.map(k => L.get(k)).filter(a => a && (S.type === 'all' || a.type === S.type));
+    }
     else if (v.kind === 'folder') {
       const rec = subOn(v) || !!S.q;
       if (rec) {
@@ -989,12 +1247,154 @@
         const inf = L.info(a);
         const h = a._h || (a._h = norm(a.name + ' ' + aRel(a) + ' ' + a.file + ' ' + a.type + ' ' + aliasPath(a) + ' ' + inf.tags.join(' ')));
         if (!toks.every(t => h.indexOf(t) >= 0)) return false;
-        return !tags.length || tags.every(t => inf.tags.some(g => norm(g).indexOf(t) === 0));
+        return !tags.length || tags.every(t => inf.tags.some(g => norm(g).indexOf(t) === 0) || inf.atags.some(g => norm(g).indexOf(t) === 0));
       });
     }
     const fp = filterPred();
     if (fp) base = base.filter(fp);
-    return base;
+    const at = atagPred();
+    if (at) base = base.filter(at);
+    return sortList(base);
+  }
+  // AI tags picked in the filter bar (✦ Tags): a clip needs all of them
+  function atagPred() {
+    if (!S.atags || !S.atags.size) return null;
+    const want = Array.from(S.atags);
+    return a => { const t = L.info(a).atags; return want.every(g => t.indexOf(g) >= 0); };
+  }
+  /* ---- Sort (the bar under the header): folder & name (as on disk), name, length, newest, rating, size, random ---- */
+  const SORTS = [['path', 'Folder & name'], ['name', 'Name'], ['dur', 'Length'], ['new', 'Newest'], ['rating', 'Rating'], ['size', 'Size'], ['random', 'Random']];
+  const SORT_DESC = { new: true, rating: true, size: true };   // what comes first by default: the newest, best, biggest
+  const COLL = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  function sortList(list) {
+    const by = L.settings.sortBy || 'path', rev = !!L.settings.sortRev;
+    if (by === 'path' && !rev) return list;
+    const a = list.slice();
+    if (by === 'random') {
+      if (!S.rseed) S.rseed = 1 + Math.floor(Math.random() * 1e9);
+      const h = x => { let v = S.rseed ^ 0x9e3779b9; for (let i = 0; i < x.length; i++) v = Math.imul(v ^ x.charCodeAt(i), 0x01000193); return v >>> 0; };
+      const r = new Map(a.map(x => [x.key, h(x.key)]));
+      a.sort((p, q) => r.get(p.key) - r.get(q.key));
+    } else if (by !== 'path') {
+      const val = by === 'name' ? null : by === 'dur' ? x => (L.meta(x) || {}).dur || (x.type === 'sequence' ? x.seq.count / 24 : 0)
+        : by === 'new' ? x => x.mtime || 0 : by === 'rating' ? x => L.info(x).rating || 0 : x => x.size || 0;
+      const desc = !!SORT_DESC[by];
+      if (val) {
+        const v = new Map(a.map(x => [x.key, val(x)]));
+        a.sort((p, q) => { const d = desc ? v.get(q.key) - v.get(p.key) : v.get(p.key) - v.get(q.key); return d || COLL.compare(p.name, q.name); });
+      } else a.sort((p, q) => COLL.compare(p.name, q.name) || COLL.compare(p.path, q.path));
+    }
+    if (rev) a.reverse();
+    return a;
+  }
+  function renderSortBtn() {
+    const b = $('#sortBtn');
+    if (!b) return;
+    const by = L.settings.sortBy || 'path', o = SORTS.find(x => x[0] === by) || SORTS[0];
+    b.querySelector('span').textContent = o[1];
+    b.querySelector('i').textContent = by === 'random' ? '⤨' : (!!SORT_DESC[by] !== !!L.settings.sortRev ? '↓' : '↑');
+    b.classList.toggle('on', by !== 'path' || !!L.settings.sortRev);
+  }
+  function sortMenu(at) {
+    const by = L.settings.sortBy || 'path';
+    const set = (k, rev) => { L.settings.sortBy = k; L.settings.sortRev = rev; L.saveSettings(); renderSortBtn(); renderViewBtn(); renderGrid(); };
+    showMenu(at, [{ head: 'Sort by' }].concat(SORTS.map(x => ({ label: (x[0] === by ? '✓ ' : '\u2003') + x[1], act: () => set(x[0], false) })), [
+      { sep: true },
+      by === 'random' ? { label: 'Shuffle again', act: () => { S.rseed = 0; renderGrid(); } } : { label: (L.settings.sortRev ? '✓ ' : '\u2003') + 'Reverse order', act: () => set(by, !L.settings.sortRev) }
+    ]));
+  }
+
+  /* ---- How bright each frame of a clip is, from its hover strip (measured once, in the background, cards on
+     screen first): a card whose thumbnail is black shows the clip's best frame instead, and black / empty
+     clips (scene cut leftovers) can be found. ---- */
+  const LUM = { q: [], set: new Set(), busy: 0, cv: null, t: 0 };
+  const lumWanted = a => (a.type === 'video' || a.type === 'sequence') && !!L.stripFor(a) && !L.lumOf(a);
+  function lumQueue(list, first) {
+    for (const a of list) if (!LUM.set.has(a.key) && lumWanted(a)) { LUM.set.add(a.key); if (first) LUM.q.unshift(a); else LUM.q.push(a); }
+    lumKick();
+  }
+  function lumKick() {
+    if (LUM.t || !LUM.q.length) return;
+    LUM.t = setTimeout(lumRun, 30);
+  }
+  async function lumRun() {
+    LUM.t = 0;
+    while (LUM.busy < 4 && LUM.q.length) {
+      const a = LUM.q.shift();
+      LUM.busy++;
+      lumMeasure(a).then(r => {
+        LUM.busy--; LUM.set.delete(a.key);
+        if (r) { L.setLum(a, r); const c = S.cards.get(a.key); if (c) paintCard(c, a); }
+        lumKick();
+      });
+    }
+  }
+  function lumMeasure(a) {
+    const st = L.stripFor(a);
+    if (!st) return Promise.resolve(null);
+    return new Promise(res => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const n = st.n || 10, W = n * 8, H = 6;
+          const cv = LUM.cv || (LUM.cv = document.createElement('canvas'));
+          cv.width = W; cv.height = H;
+          const g = cv.getContext('2d', { willReadFrequently: true });
+          g.imageSmoothingQuality = 'high';
+          g.drawImage(img, 0, 0, W, H);
+          const d = g.getImageData(0, 0, W, H).data, m = [], sd = [];
+          for (let f = 0; f < n; f++) {
+            let sum = 0, sq = 0, k = 0;
+            for (let y = 0; y < H; y++) for (let x = f * 8; x < f * 8 + 8; x++) { const i = (y * W + x) * 4, l = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; sum += l; sq += l * l; k++; }
+            const mu = sum / k;
+            m.push(Math.round(mu)); sd.push(Math.round(Math.sqrt(Math.max(0, sq / k - mu * mu))));
+          }
+          res({ m, s: sd, ar: Math.round(img.naturalWidth / n / img.naturalHeight * 1000) / 1000, h: dhashes(img, n) });
+        } catch (e) { res(null); }
+      };
+      img.onerror = () => res(null);
+      img.src = Core.fileUrl(st.path) + '?v=' + st.v;
+    });
+  }
+  /* a fingerprint of each frame (dHash: 9×8 grey, is each pixel brighter than its right neighbour) – the same picture
+     at another size, quality or codec gives (nearly) the same 64 bits */
+  function dhashes(img, n) {
+    const W = n * 9, H = 8, cv = LUM.hcv || (LUM.hcv = document.createElement('canvas'));
+    cv.width = W; cv.height = H;
+    const g = cv.getContext('2d', { willReadFrequently: true });
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, 0, 0, W, H);
+    const d = g.getImageData(0, 0, W, H).data, out = [];
+    for (let f = 0; f < n; f++) {
+      let hi = 0, lo = 0, bit = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < 8; x++, bit++) {
+        const i = (y * W + f * 9 + x) * 4, l = d[i] * 3 + d[i + 1] * 6 + d[i + 2], r = d[i + 4] * 3 + d[i + 5] * 6 + d[i + 6];
+        if (l > r) { if (bit < 32) hi |= 1 << bit; else lo |= 1 << (bit - 32); }
+      }
+      out.push((hi >>> 0).toString(16).padStart(8, '0') + (lo >>> 0).toString(16).padStart(8, '0'));
+    }
+    return out;
+  }
+  // black / white / one flat color all through (every frame of the strip)
+  function blankKind(a) {
+    const r = L.lumOf(a);
+    if (!r) return null;
+    const mx = Math.max.apply(null, r.m), mn = Math.min.apply(null, r.m), ds = Math.max.apply(null, r.s);
+    if (ds > 9) return null;
+    if (mx < 22) return 'black';
+    if (mn > 233) return 'white';
+    if (mx - mn < 6 && ds < 4) return 'flat';
+    return null;
+  }
+  // the frame a card shows when its thumbnail is (nearly) black or flat: -1 = the thumbnail is fine
+  function bestFrame(a) {
+    const r = L.lumOf(a);
+    if (!r || blankKind(a)) return -1;
+    const n = r.m.length, t = (r.m[2] + r.m[3]) / 2, ts = (r.s[2] + r.s[3]) / 2;
+    if (t >= 24 && ts >= 6) return -1;
+    let best = -1, bs = 0;
+    for (let i = 0; i < n; i++) { if (r.m[i] < 25 || r.m[i] > 235) continue; const sc = r.s[i] - Math.abs(i - (n - 1) / 2) * 0.4; if (sc > bs) { bs = sc; best = i; } }
+    return best >= 0 && r.s[best] >= Math.max(10, ts * 2) ? best : -1;
   }
 
   /* ---- Virtual grid: only the visible rows exist as elements, so 7000+ clips stay smooth ---- */
@@ -1002,6 +1402,10 @@
     const wrap = $('#gridwrap');
     const st = keepScroll ? wrap.scrollTop : 0;
     S.list = viewAssets();
+    const types = new Set(), folders = new Set();
+    for (const a of S.list) { types.add(typeLabel(a)); if (folders.size < 2) folders.add(aRoot(a) + '\n' + aRel(a)); }
+    S.multiF = folders.size > 1;
+    $('#grid').classList.toggle('onetype', types.size <= 1);
     S.cards.forEach(c => detachMedia(c));
     S.cards.clear();
     $('#gridIn').textContent = '';
@@ -1013,11 +1417,22 @@
     renderPacks();
     status();
   }
+  const isList = () => L.settings.viewMode === 'list' && S.view.kind !== 'packs' && !(S.view.kind === 'chars' && !S.ai && !S.view.refs);
   function layoutGrid() {
     const grid = $('#grid');
     const W = grid.clientWidth || 1;
+    document.body.classList.toggle('listv', isList());
+    if (isList()) {
+      // the list: one row per clip
+      G.vc = 1; G.gap = 0; G.cardW = W; G.cardH = G.listH || 24; G.rowH = G.cardH;
+      document.documentElement.style.setProperty('--cols', 1);
+      grid.style.height = S.list.length ? S.list.length * G.rowH + 'px' : '0px';
+      return;
+    }
+    G.vc = G.cols;
     G.gap = parseFloat(getComputedStyle(document.body).getPropertyValue('--gap')) || 8;
     const cardW = (W - G.gap * (G.cols - 1)) / G.cols;
+    G.cardW = cardW;
     if (!G.nameH) G.nameH = Math.round((parseFloat(getComputedStyle(document.body).fontSize) || 12) * 1.35 + 9);
     G.cardH = Math.round(cardW * 9 / 16 + G.nameH + 2);
     G.rowH = G.cardH + G.gap;
@@ -1030,17 +1445,19 @@
     const n = S.list.length;
     if (!n) { inn.textContent = ''; S.cards.clear(); G.first = G.last = -1; L.visible([]); return; }
     const y0 = wrap.scrollTop - grid.offsetTop, y1 = y0 + wrap.clientHeight;
-    const rows = Math.ceil(n / G.cols);
+    const rows = Math.ceil(n / G.vc);
     const first = Math.max(0, Math.floor(y0 / G.rowH) - 2);
     const last = Math.min(rows - 1, Math.ceil(y1 / G.rowH) + 2);
     if (!force && first === G.first && last === G.last) return;
     G.first = first; G.last = last;
     const keep = new Map(), fresh = [];
     const frag = document.createDocumentFragment();
-    for (let i = first * G.cols, to = Math.min(n, (last + 1) * G.cols); i < to; i++) {
+    const list = isList();
+    for (let i = first * G.vc, to = Math.min(n, (last + 1) * G.vc); i < to; i++) {
       const a = S.list[i];
       let c = S.cards.get(a.key);
-      if (!c) { c = buildCard(a); fresh.push([c, a]); }
+      if (c && !!c._row !== list) c = null;
+      if (!c) { c = list ? buildRow(a) : buildCard(a); fresh.push([c, a]); }
       keep.set(a.key, c);
       frag.appendChild(c);
     }
@@ -1052,14 +1469,15 @@
     for (const [c, a] of fresh) paintCard(c, a);
     // the cards on screen that still wait for a thumbnail are made first – what scrolled away goes back in the queue
     const waiting = [];
-    for (let i = first * G.cols, to = Math.min(n, (last + 1) * G.cols); i < to; i++) { if (L.thumbState(S.list[i]) === 'pending') waiting.push(S.list[i]); }
+    for (let i = first * G.vc, to = Math.min(n, (last + 1) * G.vc); i < to; i++) { if (L.thumbState(S.list[i]) === 'pending') waiting.push(S.list[i]); }
     L.visible(waiting);
+    lumQueue(S.list.slice(first * G.vc, Math.min(n, (last + 1) * G.vc)), true);
     if (P.a && fresh.some(x => x[1].key === P.a.key)) paintPlayer();
     // the real card height may differ a bit from the estimate (font): measure once, then lay out again
     // (not while the panel is hidden – everything measures 0 there – and at most twice in a row)
     const c0 = inn.firstElementChild;
     if (c0 && c0.offsetHeight > 0 && (fix || 0) < 2 && Math.abs(c0.offsetHeight - G.cardH) > 0.5) {
-      G.nameH += c0.offsetHeight - G.cardH;
+      if (list) G.listH = c0.offsetHeight; else G.nameH += c0.offsetHeight - G.cardH;
       layoutGrid();
       G.first = -1;
       renderRange(true, (fix || 0) + 1);
@@ -1067,6 +1485,7 @@
   }
   function setCols(n) {
     n = Math.max(1, Math.min(12, n));
+    if (isList()) { setViewMode('grid'); return; }   // − / + in the list: back to the cards
     if (n === G.cols) return;
     const wrap = $('#gridwrap');
     const topIndex = G.rowH ? Math.floor(Math.max(0, wrap.scrollTop - $('#grid').offsetTop) / G.rowH) * G.cols : 0;
@@ -1079,10 +1498,12 @@
     G.first = -1;
     renderRange(true);
   }
+  // the height of the line above the clips (it stays at the top while scrolling, over the clips)
+  function topH() { const t = $('#topbar'); return t ? Math.max(0, t.offsetHeight - 8) : 0; }
   function ensureVisible(i) {
     const wrap = $('#gridwrap');
-    const y = $('#grid').offsetTop + Math.floor(i / G.cols) * G.rowH;
-    if (y < wrap.scrollTop) wrap.scrollTop = y - 4;
+    const y = $('#grid').offsetTop + Math.floor(i / G.vc) * G.rowH;
+    if (y < wrap.scrollTop + topH()) wrap.scrollTop = y - topH() - 4;
     else if (y + G.cardH > wrap.scrollTop + wrap.clientHeight) wrap.scrollTop = y + G.cardH - wrap.clientHeight + 4;
     renderRange(false);
   }
@@ -1097,11 +1518,11 @@
     c.className = 'card t-' + a.type + (S.sel.has(a.key) ? ' sel' : '') + (sn ? ' num' : '');
     c.dataset.k = a.key;
     c.draggable = false;
-    c.innerHTML = '<div class="th"><div class="ph">' + esc(phLabel(a)) + '</div><img alt="" draggable="false">' +
+    c.innerHTML = '<div class="th"><div class="ph">' + esc(phLabel(a)) + '</div><img alt="" draggable="false"><div class="bfr"><i></i></div>' +
       '<span class="b b-type">' + esc(typeLabel(a)) + '</span><span class="b b-dur"></span>' +
-      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-trk"></span><span class="b b-xl"></span><span class="b b-ae">AE</span><span class="b b-rate"></span><span class="b b-dup"></span><span class="b b-hid">hidden</span></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
+      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-trk"></span><span class="b b-xl"></span><span class="b b-ae">AE</span><span class="b b-rate"></span><span class="b b-dup"></span><span class="b b-hid">hidden</span><span class="b b-dm"></span></span><span class="qa"></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
       '<button class="pbtn" tabindex="-1">▶</button><div class="aprog"><i></i></div></div>' +
-      '<div class="nm">' + esc(a.name) + '</div>';
+      '<div class="nm"><span class="nmt">' + esc(a.name) + '</span><span class="nmf"></span></div>';
     c._img = c.querySelector('img');
     c._num = c.querySelector('.b-num');
     c._img.onerror = () => { c.classList.remove('has'); c.classList.add('noth'); };
@@ -1110,6 +1531,7 @@
     return c;
   }
   function paintCard(c, a) {
+    if (c._row) { paintRow(c, a); return; }
     const t = L.thumbFor(a);
     c.classList.remove('has', 'pending', 'noth');
     if (t) {
@@ -1144,8 +1566,40 @@
     if (lc) c.style.setProperty('--lbl', lc);
     c.classList.toggle('inproj', S.inProj.has(a.key));
     c.querySelector('.nm').title = inf.tags.length ? '#' + inf.tags.join('  #') : '';
+    // its folder next to the name, where clips of several folders are together (All, search, AI, favorites …)
+    c.querySelector('.nmf').textContent = S.multiF ? shortFolder(a) : '';
+    // a (nearly) black thumbnail: the best frame of the hover strip instead
+    const bf = L.thumbFor(a) ? bestFrame(a) : -1, bx = c.querySelector('.bfr');
+    c.classList.toggle('bframe', bf >= 0);
+    if (bf >= 0 && bx) {
+      // sized in % of the card (the column count can change without painting the card again)
+      const st = L.stripFor(a), r = L.lumOf(a), n = st.n || 10, ar = r.ar || 16 / 9, wide = ar >= 16 / 9;
+      Object.assign(bx.firstChild.style, { width: wide ? '100%' : 'auto', height: wide ? 'auto' : '100%', aspectRatio: String(ar),
+        backgroundImage: 'url("' + Core.fileUrl(st.path) + '?v=' + st.v + '")', backgroundSize: (n * 100) + '% 100%', backgroundPosition: (n > 1 ? bf / (n - 1) * 100 : 0) + '% 0' });
+    }
+    c.classList.toggle('blank', !!blankKind(a));
     c.classList.toggle('snd', canSound(a));
     c.classList.toggle('aplay', !!(P.a && P.a.key === a.key));
+    // Duplicates: one stack per clip (how many copies) – opened, every copy with what happens to it
+    const inDups = S.view.kind === 'dups' && !S.ai && DUP.role, dk = inDups ? DUP.role.get(a.key) : null, open = inDups && !!S.view.g;
+    const stack = !!dk && !open;
+    c.classList.toggle('dstack', stack);
+    c.classList.toggle('dkeep', !!dk && open && dk.keep);
+    c.classList.toggle('ddup', !!dk && open && !dk.keep);
+    if (dk) c.style.setProperty('--dg', DUP_COL[dk.g % DUP_COL.length]);
+    const dm = c.querySelector('.b-dm');
+    if (dm) dm.textContent = !dk ? '' : stack ? '⧉ ' + dk.n + (dk.go ? ' · ' + dk.go + ' to go' : ' · all kept') : dk.keep ? '' : dk.exact ? 'same file · goes' : 'duplicate · goes';
+    if (stack) c.title = dk.n + ' copies of this clip – click to see them and choose which stay';
+    // Duplicates (opened) & hidden: keep · hide / show · delete, right on the clip
+    const qa = c.querySelector('.qa'), clean = !S.ai && ((S.view.kind === 'dups' && open) || S.view.kind === 'hidden'), hid = inf.hidden;
+    c.classList.toggle('hasqa', clean);
+    if (qa) qa.innerHTML = !clean ? '' :
+      (open && dk ? (dk.keep ? '<b class="qk on" data-qa="unkeep"' + TIP(dk.nk > 1 ? 'Stays – click: let this one go too' : 'This one stays') + '>✓ Stays</b>'
+        : '<b class="qk" data-qa="keep"' + TIP('Keep this one instead – the others go') + '>Keep instead</b><b data-qa="keep2"' + TIP('Keep this one too') + '>+ Keep</b>') : '') +
+      (hid ? '<b data-qa="show"' + TIP('Show it again everywhere') + '>Show</b>' : '<b data-qa="hide"' + TIP('Hide it everywhere (the file stays)') + '>Hide</b>') +
+      '<b class="qd" data-qa="del"' + TIP('Delete the file' + (Core.IS_WIN ? ' (Recycle Bin)' : '') + ' with its thumbnail') + '>Delete</b>';
+    // an opened group: what tells the copies apart
+    if (open && dk) { const nf = c.querySelector('.nmf'); if (nf) nf.textContent = dupFacts(a); }
     const dl = S.ai && S.ai.dups ? S.ai.dups.get(a.key) : null, db = c.querySelector('.b-dup');
     c.classList.toggle('hasdup', !!(dl && dl.length));
     c.classList.toggle('isdup', !!(S.ai && S.ai.dups && !S.ai.order.includes(a.key) && S.ai.score.has(a.key)));
@@ -1153,6 +1607,76 @@
       db.textContent = dl && dl.length ? (S.ai.all || S.ai.open.has(a.key) ? '⧉ −' : '⧉ +' + dl.length) : '';
       db.title = dl && dl.length ? (S.ai.all || S.ai.open.has(a.key) ? 'Hide the look-alikes again' : dl.length + ' more that look the same (e.g. the opening in other episodes) – click to show them') : '';
     }
+  }
+  /* ---- List view: one row per clip with its details in columns (click a column name to sort by it) ---- */
+  const LCOLS = [['th', ''], ['name', 'Name', 'name'], ['folder', 'Folder', 'path'], ['dur', 'Length', 'dur'], ['res', 'Size'], ['fps', 'fps'], ['codec', 'Codec'],
+    ['bytes', 'File', 'size'], ['date', 'Modified', 'new'], ['rate', 'Rating', 'rating'], ['tags', 'Tags']];
+  function setViewMode(m) {
+    L.settings.viewMode = m === 'list' ? 'list' : 'grid';
+    L.saveSettings();
+    renderViewBtn();
+    renderGrid(true);
+  }
+  function renderViewBtn() {
+    const b = $('#btnView');
+    if (!b) return;
+    const list = L.settings.viewMode === 'list';
+    b.innerHTML = list ? '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>'
+      : '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M5.5 3.5h9M5.5 8h9M5.5 12.5h9"/><circle cx="2.4" cy="3.5" r=".9" fill="currentColor"/><circle cx="2.4" cy="8" r=".9" fill="currentColor"/><circle cx="2.4" cy="12.5" r=".9" fill="currentColor"/></svg>';
+    b.title = list ? 'Cards (grid)' : 'List with details';
+    const h = $('#lhead');
+    if (h) {
+      const by = L.settings.sortBy || 'path', arrow = !!SORT_DESC[by] !== !!L.settings.sortRev ? ' ↓' : ' ↑';
+      h.innerHTML = LCOLS.map(c => '<span class="lc c-' + c[0] + (c[2] ? ' srtable' : '') + (c[2] && c[2] === by ? ' on' : '') + '"' + (c[2] ? ' data-sort="' + c[2] + '"' : '') + '>' + esc(c[1]) + (c[2] && c[2] === by && by !== 'random' ? arrow : '') + '</span>').join('');
+    }
+  }
+  function buildRow(a) {
+    const c = document.createElement('div');
+    c.className = 'card lrow t-' + a.type + (S.sel.has(a.key) ? ' sel' : '');
+    c.dataset.k = a.key;
+    c._row = true;
+    c.innerHTML = LCOLS.map(x => '<span class="lc c-' + x[0] + '">' + (x[0] === 'th' ? '<img alt="" draggable="false">' : '') + '</span>').join('') + '<span class="b-num"></span>';
+    c._img = c.querySelector('img');
+    c._num = c.querySelector('.b-num');
+    c._img.onerror = () => { c._img.style.visibility = 'hidden'; };
+    c.addEventListener('mouseenter', () => { if (!c.title) c.title = tooltip(a); });
+    return c;
+  }
+  function paintRow(c, a) {
+    const t = L.thumbFor(a), m = L.meta(a) || {}, inf = L.info(a), q = k => c.querySelector('.c-' + k);
+    if (t) { const u = Core.fileUrl(t.path) + '?v=' + t.v; if (c._img._u !== u) { c._img._u = u; c._img.src = u; c._img.style.visibility = ''; } }
+    else c._img.style.visibility = 'hidden';
+    q('name').textContent = a.name + (a.type === 'sequence' ? ' [' + a.seq.count + 'f]' : '');
+    q('folder').textContent = shortFolder(a);
+    const io0 = TRIMMABLE.test(a.type) ? inf.io : null, d = durOf(a, m);
+    q('dur').textContent = io0 ? '✂ ' + fmtDur(io0[1] - io0[0]) : d ? fmtDur(d) : '';
+    q('res').textContent = m.w ? m.w + '×' + m.h : '';
+    q('fps').textContent = m.fps ? (Math.round(m.fps * 100) / 100) : a.type === 'sequence' && seqFps(a) ? seqFps(a) : '';
+    q('codec').textContent = (m.codec || a.ext || '').toUpperCase() + (m.alpha ? ' α' : '');
+    q('bytes').textContent = a.size ? fmtBytes(a.size) : '';
+    const dt = a.mtime ? new Date(a.mtime) : null;
+    q('date').textContent = dt ? dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0') + ' ' + String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0') : '';
+    q('rate').textContent = inf.rating ? '★'.repeat(inf.rating) : '';
+    q('tags').textContent = (inf.tags.length ? '#' + inf.tags.join(' #') : '') + (inf.atags.length ? (inf.tags.length ? '  ' : '') + '✦ ' + inf.atags.join(', ') : '');
+    const lc = labelColor(inf.label);
+    c.classList.toggle('lab', !!lc);
+    if (lc) c.style.setProperty('--lbl', lc);
+    c.classList.toggle('fav', L.isFav(a));
+    c.classList.toggle('hid', inf.hidden);
+    c.classList.toggle('inproj', S.inProj.has(a.key));
+    c.classList.toggle('blank', !!blankKind(a));
+  }
+
+  // the folder a clip comes from, short: its own – or the one above when it is called “scenes”, “clips” …
+  const GENERIC = /^(scenes?|clips?|shots?|cuts?|frames?|renders?|output|out|export|files?|video|videos|images?|seq|sequence|sequences)$/i;
+  function shortFolder(a) {
+    const root = aRoot(a), rel = aRel(a);
+    if (!rel) { const r = L.roots.find(x => x.path === root); return r ? r.name : ''; }
+    const segs = rel.split('/');
+    let i = segs.length - 1, name = folderLabel(root, segs.slice(0, i + 1).join('/'), segs[i]);
+    while (GENERIC.test(name) && i > 0) { i--; name = folderLabel(root, segs.slice(0, i + 1).join('/'), segs[i]); }
+    if (GENERIC.test(name) && i === 0) { const r = L.roots.find(x => x.path === root); if (r) name = folderLabel(root, '', r.name); }
+    return name;
   }
   function refreshCard(key) {
     const c = S.cards.get(key), a = L.get(key);
@@ -1181,6 +1705,8 @@
     if (m.codec) tech.push(m.codec + (m.alpha ? ' + alpha' : ''));
     if (a.type !== 'sequence') tech.push(fmtSize(a.size));
     if (tech.length) t.push(tech.join(' · '));
+    const at = L.info(a).atags;
+    if (at.length) t.push('✦ AI tags: ' + at.join(', '));
     const tr = a.type === 'video' ? L.tracksOf(a) : null;
     if (tr && tr.length > 1) {
       const ti = L.trackOf(a);
@@ -1197,19 +1723,28 @@
   function renderCrumb() {
     const v = S.view, el = $('#crumb');
     const scope = '<span class="scope" data-act="aiScope"' + TIP('Which folders AI search looks in – pick several or everything') + '>in: ' + esc(aiScopeLabel()) + ' ▾</span>';
+    const sv = '';
     if (S.ai) {
       const nd = S.ai.nDup || 0;
       const dup = nd ? ' <span class="scope" data-act="aiDup"' + TIP(S.ai.all ? 'Hide clips that look the same as a better match again' : 'Clips that look the same as a better match (the opening in every episode …) are hidden – the “+N” on a card shows them. Click to show all.') + '>' + (S.ai.all ? '⧉ hide look-alikes' : '⧉ ' + nd + ' look-alike' + (nd > 1 ? 's' : '') + ' hidden') + '</span>' : '';
-      el.innerHTML = '<b>✦ AI' + (S.ai.query ? '' : ':') + ' “' + esc(S.ai.q) + '”</b> · ' + plural(S.list.length, 'match', 'es') + ' ' + scope + dup + ' <span data-act="clearAi">✕ clear</span>';
+      if (S.ai.char) { el.innerHTML = charCrumb(); return; }
+      el.innerHTML = (S.ai.query && S.ai.query.likes ? '<b>' + esc(S.ai.q) + '</b> <span class="hint">– character (AI)</span>' : '<b>✦ AI' + (S.ai.query ? '' : ':') + ' “' + esc(S.ai.q) + '”</b>') + ' · ' + plural(S.list.length, 'match', 'es') + ' ' + scope + dup + ' <span data-act="clearAi">✕ clear</span>' + sv;
       return;
     }
-    if (S.aiMode) {
+    if (S.aiMode && v.kind !== 'chars') {
       el.innerHTML = '<b>✦ AI search</b> ' + scope + ' <span class="hint">– describe a scene and press Enter</span>';
       return;
     }
-    if (v.kind === 'all') { el.innerHTML = '<b>All assets</b>'; return; }
-    if (v.kind === 'fav') { el.innerHTML = '<b>Favorites</b>'; return; }
-    if (v.kind === 'recent') { el.innerHTML = '<b>Recently used</b>'; return; }
+    if (v.kind === 'all') { el.innerHTML = '<b>All assets</b>' + sv; return; }
+    if (v.kind === 'fav') { el.innerHTML = '<b>Favorites</b>' + sv; return; }
+    if (v.kind === 'recent') { el.innerHTML = '<b>Recently used</b>' + sv; return; }
+    if (v.kind === 'hidden') {
+      el.innerHTML = cleanSwitch('hidden') + ' <span class="hint">– not shown anywhere else</span>' + (S.list.length ? ' <span data-act="unhideAll">Show all again</span>' + (S.list.length > 1 ? ' <span data-act="hidDelAll" class="bad">Delete all …</span>' : '') : '');
+      return;
+    }
+    if (v.kind === 'dups') { el.innerHTML = dupCrumb(); return; }
+    if (v.kind === 'chars' && v.refs) { el.innerHTML = charRefsCrumb(v.refs); return; }
+    if (v.kind === 'chars') { el.innerHTML = '<b>☺ Characters</b> <span class="hint">– ' + plural(chars().length, 'character') + ' · the AI finds every scene with them</span>'; return; }
     if (v.kind === 'packs') {
       el.innerHTML = '<b>▣ Scene packs</b> <span class="hint">– ' + plural(packs().length, 'pack') + ', only in Library</span> <span data-pact="new">+ New …</span> <span data-pact="import">Import …</span>';
       return;
@@ -1221,7 +1756,7 @@
         (p ? ' <span data-pact="export"' + TIP('Make a .scenepack file of it to share') + '>⇪ Export …</span>' : '');
       return;
     }
-    if (v.kind === 'coll') { const ch = vfChain(v.id); el.innerHTML = '<b>▦ ' + (ch.length ? ch.map(c => esc(c.name)).join(' › ') : 'Folder') + '</b> <span class="hint">– only in Library</span>'; return; }
+    if (v.kind === 'coll') { const ch = vfChain(v.id); el.innerHTML = '<b>▦ ' + (ch.length ? ch.map(c => esc(c.name)).join(' › ') : 'Folder') + '</b> <span class="hint">– only in Library</span>' + sv; return; }
     let h = '';
     const segs = vChain(v.rootPath, v.rel).map(x => ({ root: x.root, rel: x.rel, name: folderLabel(x.root, x.rel, diskName(x.root, x.rel)) }));
     segs.forEach((s, i) => {
@@ -1229,7 +1764,7 @@
       h += i === segs.length - 1 ? '<b>' + esc(s.name) + '</b>' : '<span data-root="' + esc(s.root) + '" data-rel="' + esc(s.rel) + '">' + esc(s.name) + '</span>';
     });
     if (S.aiBack) h = '<span class="back" data-act="aiBack"' + TIP('Back to the AI search “' + S.aiBack.q + '”') + '>← AI results</span> ' + h;
-    el.innerHTML = h;
+    el.innerHTML = h + sv;
   }
 
   function renderEmpty() {
@@ -1244,6 +1779,9 @@
       else if (S.q) h = 'Nothing found for <b>“' + esc(S.q) + '”</b>.';
       else if (S.view.kind === 'fav') h = 'No favorites yet.<br>Right-click an asset → <b>Add to favorites</b> (or press F).';
       else if (S.view.kind === 'recent') h = 'Nothing used yet.';
+      else if (S.view.kind === 'hidden') h = 'Nothing is hidden.';
+      else if (S.view.kind === 'chars') h = '';
+      else if (S.view.kind === 'dups') h = DUP.busy ? 'Looking for duplicates … <b>' + DUP.pct + ' %</b><br><span class="hint">' + esc(DUP.msg || '') + '</span>' : DUP.groups ? 'No duplicates found.' + (DUP.miss ? '<br><span class="hint">' + plural(DUP.miss, 'clip') + ' without a hover strip yet were only compared as files.</span>' : '') : '';
       else if (S.filt.size) h = 'Nothing matches the filter buttons that are on.';
       else if (S.view.kind === 'packs') h = packs().length ? '' : 'No scene packs yet.<br>Make one, then right-click clips anywhere in the library › <b>Add to scene pack</b>.<br><button class="btn pri" data-pact="new">New scene pack …</button> <button class="btn" data-pact="import">Import scene pack …</button>';
       else if (S.view.kind === 'pack') h = 'This scene pack is empty.<br>Right-click clips anywhere in the library › <b>Add to scene pack</b>.';
@@ -1276,7 +1814,8 @@
     const right = $('#stRight');
     let r = '';
     if (p.previewsLeft && !p.thumbsLeft) r = 'Previews · ' + p.previewsLeft;
-    else if (L.aiState === 'loading') r = 'AI: loading model …';
+    else if (L.webpJob) r = (L.webpJob.to === 'jpg' ? 'JPG' : 'WebP') + ' · ' + L.webpJob.done + ' / ' + L.webpJob.total;
+    else if (L.aiLoading) r = 'AI: loading model …';
     else if (L.aiLeft) r = 'AI index · ' + L.aiLeft;
     right.classList.remove('warn', 'upd');
     const dev = L.devChannel ? '  ·  DEV ' + (String(L.settings.devCommit || '').slice(0, 7) || '…') : '';
@@ -1296,6 +1835,65 @@
       right.textContent = (r ? r + '  ·  ' : '') + verLabel(L.version) + dev;
       right.title = (dev ? 'Dev channel: updates come from the dev branch (Settings › About)\n' : '') + 'ffmpeg ' + L.ff.version + ' · ' + L.ff.path;
     }
+  }
+
+  /* ---- Tools at work (tools.js): the one running, the queue, finished ones not looked at yet – in the status bar
+     and as marks on the header's tool buttons. They go on with the tools closed. ---- */
+  let jobsT = null;
+  const agoTxt = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : Math.round(m / 60) + ' h ago'; };
+  function renderJobs() {
+    const J = window.TFTools && window.TFTools.jobs ? window.TFTools.jobs() : null;
+    $$('#toolBar [data-tool]').forEach(b => {
+      const t = b.dataset.tool, r = J && J.run && J.run.tab === t, d = J && J.recent.find(x => x.tab === t);
+      b.classList.toggle('jrun', !!r);
+      if (r) b.style.setProperty('--jp', J.run.pct.toFixed(1) + '%');
+      b.classList.toggle('jq', !r && !!(J && J.queue.some(q => q.tab === t)));
+      b.classList.toggle('jdone', !r && !!d && !d.fail);
+      b.classList.toggle('jerr', !r && !!d && !!d.fail);
+    });
+    const el = $('#stJobs');
+    if (!el) return;
+    if (!J || (!J.run && !J.queue.length && !J.recent.length)) {
+      el.classList.remove('on'); el.innerHTML = '';
+      if (jobsT) { clearInterval(jobsT); jobsT = null; }
+      return;
+    }
+    let h = '';
+    if (J.run) h = '<i class="jb-sp"></i><span>' + esc(J.run.name) + (J.run.n ? ' ' + J.run.i + '/' + J.run.n + ' · ' + Math.floor(J.run.pct) + ' %' : ' …') + '</span><span class="jb-bar"><i style="width:' + J.run.pct.toFixed(1) + '%"></i></span>';
+    if (J.queue.length) h += '<span class="jb-q">+' + J.queue.length + ' in the queue</span>';
+    if (!J.run && J.recent.length) {
+      const r = J.recent[0];
+      h += '<span class="' + (r.fail ? 'jb-err' : 'jb-ok') + '">' + (r.fail ? '⚠ ' : '✓ ') + esc(r.name) + ' · ' + r.ok + ' done' + (r.fail ? ' · ' + r.fail + ' failed' : '') + (r.stop ? ' · stopped' : '') + '</span>' +
+        (J.recent.length > 1 ? '<span class="jb-q">+' + (J.recent.length - 1) + '</span>' : '');
+    }
+    el.innerHTML = h;
+    el.classList.add('on');
+    if (J.run && !jobsT) jobsT = setInterval(renderJobs, 1000);
+    else if (!J.run && jobsT) { clearInterval(jobsT); jobsT = null; }
+  }
+  function jobsMenu(at) {
+    const T = window.TFTools;
+    if (!T || !T.jobs) return;
+    const J = T.jobs(), items = [];
+    const go = tab => () => { qlClose(); T.open(tab); markTools(tab); };
+    if (J.run) {
+      items.push({ head: 'Working' });
+      items.push({ label: J.run.name + (J.run.n ? ' – clip ' + J.run.i + ' of ' + J.run.n : ''), hint: Math.floor(J.run.pct) + ' %', act: go(J.run.tab) });
+      items.push({ label: 'Stop ' + J.run.name, act: () => T.stop(J.run.tab) });
+    }
+    if (J.queue.length) {
+      items.push({ head: 'In the queue – start by themselves' });
+      J.queue.forEach(q => {
+        items.push({ label: q.name, hint: plural(q.n, 'clip'), act: go(q.tab) });
+        items.push({ label: 'Take ' + q.name + ' (' + plural(q.n, 'clip') + ') out of the queue', act: () => T.unqueue(q.id) });
+      });
+    }
+    if (J.recent.length) {
+      items.push({ head: 'Finished' });
+      J.recent.forEach(r => items.push({ label: (r.fail ? '⚠ ' : '✓ ') + r.name + ' – ' + r.ok + ' done' + (r.fail ? ', ' + r.fail + ' failed' : '') + (r.stop ? ', stopped' : ''), hint: agoTxt(r.at), act: go(r.tab) }));
+      items.push({ sep: true }, { label: 'Clear finished', act: () => T.seenAll() });
+    }
+    showMenu(at, items);
   }
 
   /* ================= Selection / interaction ================= */
@@ -1327,6 +1925,9 @@
     if (!c) return;
     const k = c.dataset.k;
     if (e.target.closest('.pbtn')) { e.stopPropagation(); playSound(L.get(k)); return; }
+    const qb = e.target.closest('[data-qa]');
+    if (qb) { e.stopPropagation(); cleanAct(qb.dataset.qa, L.get(k)); return; }
+    if (S.view.kind === 'dups' && !S.view.g && !S.ai && !e.shiftKey && !e.ctrlKey && !e.metaKey && DUP.role && DUP.role.has(k)) { dupOpen(k); return; }
     if (e.target.closest('.b-dup') && S.ai) { e.stopPropagation(); if (S.ai.all) { S.ai.all = false; S.ai.open.clear(); } else if (S.ai.open.has(k)) S.ai.open.delete(k); else S.ai.open.add(k); renderGrid(); return; }
     // click into the waveform of the sound that is playing: jump there
     if (P.a && P.a.key === k && P.a.type === 'audio' && e.target.closest('.th') && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
@@ -1353,6 +1954,7 @@
   }
   function onGridDbl(e) {
     if (e.target.closest && e.target.closest('.pbtn')) return;
+    if (S.view.kind === 'dups' && !S.ai) return; // a click opens a group, a click on a button acts
     const c = cardOf(e);
     if (!c) return;
     const a = L.get(c.dataset.k);
@@ -1670,7 +2272,7 @@
      (like a double-click). Let go on a folder on the left = the clips are shown there (only in Library, the files stay). Esc cancels. */
   function onPointerDown(e) {
     if (e.button !== 0) return;
-    if (e.target.closest && e.target.closest('.pbtn')) return;
+    if (e.target.closest && e.target.closest('.pbtn, [data-qa]')) return;
     const c = cardOf(e);
     if (!c) return;
     S.pd = { x: e.clientX, y: e.clientY, id: e.pointerId, card: c, active: false };
@@ -1793,7 +2395,7 @@
     if (!hasFiles(e)) { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; return; }
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
-    if (window.TFTools && window.TFTools.isOpen()) return;
+    if (window.TFTools && window.TFTools.isOpen() && !tn) { hiTree(null); return; }
     if (tn) { hiTree(tn); hideDZ(); } else { hiTree(null); showDZ(currentLabel()); }
   }
   async function onDocDrop(e) {
@@ -1804,7 +2406,7 @@
     // a scene pack: the import dialog (dropped on a folder: that folder is offered first)
     const pack = Array.prototype.slice.call(e.dataTransfer.files || []).map(f => f.path).find(p => p && /\.scenepack$/i.test(p));
     if (pack) { importPackFile(pack, tn && !tn.dataset.coll && tn.dataset.rel !== undefined ? nodeDir(tn) : null); return; }
-    if (window.TFTools && window.TFTools.isOpen()) { window.TFTools.onDrop(e); return; }
+    if (window.TFTools && window.TFTools.isOpen() && !tn) { window.TFTools.onDrop(e); return; }
     if (e.target.closest && e.target.closest('.search')) { searchByPicture(e.dataTransfer); return; }
     const dir = tn ? nodeDir(tn) : currentDir();
     if (!dir) { toast('Pick a folder on the left first.', true); return; }
@@ -1865,7 +2467,11 @@
   function onTreeClick(e) {
     const tn = e.target.closest('.tn');
     if (!tn) return;
+    const cb = e.target.closest('.cfgb');
+    if (cb && tn.dataset.root) { e.stopPropagation(); folderSettings(tn.dataset.root, cb.dataset.cfg); return; }
     if (tn.dataset.act) { runAct(tn.dataset.act); return; }
+    if (tn.dataset.char) { charOpen(tn.dataset.char); return; }
+    if (tn.dataset.v === 'clean') { S.fsel = new Set(); setView({ kind: L.settings.cleanTab === 'hidden' ? 'hidden' : 'dups' }); return; }
     if (tn.dataset.v) { S.fsel = new Set(); setView({ kind: tn.dataset.v }); return; }
     if (tn.dataset.vroot) return;
     if (tn.dataset.coll) {
@@ -1918,7 +2524,9 @@
     ];
     const selList = S.fsel.size > 1 && S.fsel.has(fk(root, rel)) ? Array.from(S.fsel).map(fkSplit) : [{ root, rel }];
     items.push({ label: 'Delete 1-frame clips …' + (selList.length > 1 ? ' (' + selList.length + ' folders)' : ''), hint: 'scene cut leftovers', act: () => deleteOneFrame(selList) });
-    if (selList.some(x => aePlacement(x.root, x.rel) || folderLabel(x.root, x.rel, diskName(x.root, x.rel)) !== diskName(x.root, x.rel)))
+    items.push({ label: 'Find black / empty clips …' + (selList.length > 1 ? ' (' + selList.length + ' folders)' : ''), hint: 'black, white, one color', act: () => findBlank(selList) });
+    items.push({ label: 'Find duplicates …', hint: 'the same clip twice', act: () => dupIn({ root: selList[0].root, rel: selList[0].rel }) });
+    if (selList.some(x => aePlacement(x.root, x.rel) || aeLabel(x.root, x.rel, diskName(x.root, x.rel)) !== diskName(x.root, x.rel)))
       items.push({ label: 'Back to library structure in AE' + (selList.length > 1 ? ' (' + selList.length + ')' : ''), act: () => resetAePlacement(selList) });
     if (rel === '') {
       const o = L.rootOpt(root), miss = L.thumbsMissing(root);
@@ -1965,6 +2573,13 @@
       items.push({ label: n > 1 ? 'Add ' + n + ' assets to comp' : 'Add to comp', hint: '↵', act: () => insert(list) });
       if (n > 1) items.push({ label: 'Add one after another', hint: 'Ctrl+↵', act: () => insert(list, 'insert', undefined, true) });
       if (n === 1 && /^(video|sequence|image)$/.test(a.type) && L.settings.aiEnabled !== false) items.push({ label: 'Find similar scenes', hint: '✦ AI', act: () => runAiSearch('', { like: a }, 'like ' + a.name) });
+      // characters: these clips show someone – find every scene with them
+      const vis = list.filter(x => /^(video|sequence|image)$/.test(x.type));
+      if (vis.length && L.settings.aiEnabled !== false) {
+        items.push({ label: 'New character from ' + (vis.length > 1 ? 'these ' + vis.length + ' clips' : 'this clip') + ' …', hint: '☺ AI', act: () => charNew(vis) });
+        if (S.view.kind === 'chars' && S.view.refs) { const c0 = chars().find(x => x.id === S.view.refs); if (c0) items.push({ label: 'Doesn\'t show “' + c0.name + '”', hint: '☺ take out', sub: true, act: () => charRemove(c0.id, vis) }); }
+        else chars().slice(0, 8).forEach(c => items.push({ label: 'Shows “' + c.name + '”', hint: '☺ add', sub: true, act: () => charAdd(c.id, vis) }));
+      }
       if (L.isExr(a) && list.every(x => L.isExr(x))) {
         const ls = L.exrLayersOf(a) || [];
         if (ls.length > 1) {
@@ -1999,8 +2614,17 @@
     if (!inFolder) items.push({ sep: true }, { label: 'Show in its folder', hint: 'scenes around it', act: () => revealAsset(a), dis: n !== 1 });
     items.push({ sep: true });
     items.push({ label: allFav ? 'Remove from favorites' : 'Add to favorites', hint: 'F', act: () => toggleFav(list) });
+    const dk = S.view.kind === 'dups' && !S.ai && DUP.role ? DUP.role.get(a.key) : null;
+    if (dk && n === 1 && !S.view.g) {
+      const gl = dupGoing(dupGroupOf(a.key));
+      items.push({ sep: true }, { label: 'Show its ' + dk.n + ' copies', act: () => dupOpen(a.key) });
+      if (gl.length) items.push({ label: 'Hide its duplicates (' + gl.length + ')', act: () => { setHidden(gl, true); renderTree(); renderCrumb(); } },
+        { label: 'Delete its duplicates (' + gl.length + ') …', cls: 'bad', act: () => deleteClips(gl) });
+    } else if (dk && n === 1 && !dk.keep) items.push({ sep: true }, { label: 'Keep this one instead', hint: 'the others go', act: () => cleanAct('keep', a) }, { label: 'Keep this one too', act: () => cleanAct('keep2', a) });
+    else if (dk && n === 1 && dk.nk > 1) items.push({ sep: true }, { label: 'Let this one go too', act: () => cleanAct('unkeep', a) });
     const allHid = list.every(x => L.isHidden(x));
     items.push({ label: allHid ? 'Show again' + (n > 1 ? ' (' + n + ')' : '') : 'Hide' + (n > 1 ? ' ' + n + ' clips' : ''), hint: 'H', act: () => setHidden(list, !allHid) });
+    items.push({ label: 'Delete from disk …' + (n > 1 ? ' (' + n + ')' : ''), hint: 'Del', cls: 'bad', act: () => deleteClips(list) });
     const inf0 = L.info(a);
     items.push({ label: 'Rating', row: [1, 2, 3, 4, 5].map(i => ({ t: '★', on: inf0.rating >= i, tip: plural(i, 'star') + ' (key ' + i + ')', act: () => setRating(list, n === 1 && inf0.rating === i ? 0 : i) })).concat([{ t: '✕', tip: 'No rating (key 0)', act: () => setRating(list, 0) }]) });
     const ldot = l => ({ cls: 'dot', color: l[2], on: inf0.label === l[0], tip: l[1] + ' (AE label ' + l[0] + ')', act: () => setLabel(list, n === 1 && inf0.label === l[0] ? 0 : l[0]) });
@@ -2126,6 +2750,9 @@
     ].concat(list ? [] : [
       { sep: true },
       { label: 'Color correct selected layers', hint: 'beta', act: () => colorCorrect(false) },
+      { label: 'Find duplicates …', hint: 'the same clip twice', act: () => dupIn(null) },
+      { label: 'Command palette', hint: 'Ctrl+K', act: () => cmdOpen() },
+      { label: 'Keyboard shortcuts', hint: '?', act: () => showKeys() },
       { head: 'Scene packs' },
       { label: 'My scene packs', hint: String(packs().length), sub: true, act: () => setView({ kind: 'packs' }) },
       { label: 'New scene pack …', sub: true, act: () => newPackAsk() },
@@ -2504,7 +3131,33 @@
     ]);
   }
   // the packs as cards: up to 4 clips as the cover
+  function renderChars() {
+    const el = $('#chars'), bar = $('#chbar');
+    const on = S.view.kind === 'chars' && !S.ai && !S.view.refs;
+    el.classList.toggle('on', on);
+    // the scenes of one character: a chip per episode (folder) – a click jumps there
+    const cs = S.ai && S.ai.char ? charEps() : null;
+    bar.classList.toggle('on', !!(cs && cs.length > 1));
+    bar.innerHTML = cs && cs.length > 1 ? cs.map(x => '<button data-ep="' + x.i + '"' + TIP(x.full) + '>' + esc(x.label) + '<i>' + x.n + '</i></button>').join('') : '';
+    if (!on) { if (el.firstChild) el.textContent = ''; return; }
+    const q = norm(S.q || '').trim();
+    const list = chars().filter(c => !q || norm(c.name).indexOf(q) >= 0);
+    el.innerHTML = '<p class="hint">Click a character: every scene with them. New one: select clips that show someone › right-click › <b>New character from these clips …</b></p>' + list.map(c => {
+      const refs = c.refs.map(k => L.get(k)).filter(Boolean);
+      const cov = refs.slice(0, 4).map(a => {
+        const t = L.thumbFor(a);
+        if (!t && L.thumbState(a) === 'pending') L.prioritize(a);
+        return t ? '<img src="' + esc(Core.fileUrl(t.path) + '?v=' + t.v) + '" alt="" draggable="false">' : '<i>' + esc(phLabel(a)) + '</i>';
+      }).join('');
+      const last = c.last ? plural(c.last.n, 'scene') + (c.last.eps > 1 ? ' in ' + c.last.eps + ' folders' : '') : 'not searched yet';
+      return '<div class="card pkc chc" data-ch="' + esc(c.id) + '"' + TIP(c.name + '\nFrom ' + plural(refs.length, 'clip') + ' that show them\nClick: every scene with them · right-click: add clips, rename, delete') + '><div class="th"><div class="pk-cov n' + Math.min(4, refs.length) + '">' + cov + '</div>' +
+        '<span class="b b-type">☺</span><span class="b b-dur">' + refs.length + '</span></div><div class="nm"><b>' + esc(c.name) + '</b><small>' + esc(last) + '</small></div></div>';
+    }).join('');
+    if (!chars().length) el.innerHTML = '<p class="hint">No characters yet.<br>Select a few clips that show someone (different shots are best) › right-click › <b>New character from these clips …</b><br>Then a click here shows every scene with them (AI).</p>';
+    else if (q && !list.length) el.innerHTML = '<p class="hint">No character called “' + esc(S.q) + '”.</p>';
+  }
   function renderPacks() {
+    renderChars();
     const el = $('#packs');
     const on = S.view.kind === 'packs' && !S.ai;
     el.classList.toggle('on', on);
@@ -2598,6 +3251,8 @@
         return null;
       },
       installAi: () => window.TFAI && window.TFAI.installDialog(),
+      toolShown: tab => markTools(tab),
+      jobsChanged: () => renderJobs(),
       onAiChange: () => { L.aiStop(); if (window.TFTools && window.TFTools._T) window.TFTools._T.check = null; status(); renderAiButton(); }
     };
   }
@@ -2666,7 +3321,7 @@
         });
       }
       else {
-        d.className = 'mi' + (it.dis ? ' dis' : '') + (it.sub ? ' sub' : '');
+        d.className = 'mi' + (it.dis ? ' dis' : '') + (it.sub ? ' sub' : '') + (it.cls ? ' ' + it.cls : '');
         d.innerHTML = '<span>' + esc(it.label) + '</span>' + (it.hint ? '<span class="k">' + esc(it.hint) + '</span>' : '');
         d.addEventListener('click', () => { closeMenu(); blog('menu: ' + it.label + ' (' + S.sel.size + ' selected)'); it.act(); });
       }
@@ -2686,6 +3341,123 @@
     m.style.top = y + 'px';
   }
   function closeMenu() { $('#menu').classList.remove('on'); }
+
+  /* ================= Drop-down lists =================
+     A <select>'s list opens as the panel's own list right under it. Chromium's own list lands elsewhere on the screen
+     in After Effects (a docked panel on a scaled 4K monitor, several monitors: at the top of the window). The <select>
+     stays what it is – its value, the change event, arrow keys – only the list is ours. */
+  const DD = { box: null, sel: null, items: [], hi: -1, find: '', findT: 0 };
+  function ddClose(focus) {
+    if (!DD.box) return;
+    const s = DD.sel;
+    DD.box.remove();
+    DD.box = null; DD.sel = null; DD.items = []; DD.hi = -1;
+    if (s) { s.classList.remove('dd-open'); if (focus) { try { s.focus({ preventScroll: true }); } catch (e) { s.focus(); } } }
+  }
+  function ddPick(i) {
+    const s = DD.sel, it = DD.items[i];
+    if (!s || !it || it.dis) return;
+    ddClose(true);
+    if (s.selectedIndex === it.idx) return;
+    s.selectedIndex = it.idx;
+    s.dispatchEvent(new Event('input', { bubbles: true }));
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function ddHi(i, scroll) {
+    if (!DD.box) return;
+    DD.hi = i;
+    $$('.ddo', DD.box).forEach(el => el.classList.toggle('hi', +el.dataset.i === i));
+    const el = DD.box.querySelector('.ddo[data-i="' + i + '"]');
+    if (el && scroll) {
+      if (el.offsetTop < DD.box.scrollTop) DD.box.scrollTop = el.offsetTop - 4;
+      else if (el.offsetTop + el.offsetHeight > DD.box.scrollTop + DD.box.clientHeight) DD.box.scrollTop = el.offsetTop + el.offsetHeight - DD.box.clientHeight + 4;
+    }
+  }
+  function ddOpen(s) {
+    ddClose();
+    if (!s || s.disabled) return;
+    const items = [];
+    let html = '';
+    const add = o => {
+      if (o.hidden || o.style.display === 'none') return;
+      // a disabled line of dashes is how a list sets groups apart
+      if (o.disabled && /^[─—–-]{3,}$/.test(o.text.trim())) { html += '<div class="dds"></div>'; return; }
+      const i = items.length;
+      items.push({ idx: o.index, dis: o.disabled, t: o.text.trim().toLowerCase() });
+      html += '<div class="ddo' + (o.disabled ? ' dis' : '') + (o.index === s.selectedIndex ? ' on' : '') + '" data-i="' + i + '">' + esc(o.text) + '</div>';
+    };
+    Array.from(s.children).forEach(c => {
+      if (c.tagName === 'OPTGROUP') { html += c.label ? '<div class="ddg">' + esc(c.label) + '</div>' : '<div class="dds"></div>'; Array.from(c.children).forEach(add); }
+      else if (c.tagName === 'OPTION') add(c);
+    });
+    if (!items.length) return;
+    const box = document.createElement('div');
+    box.className = 'ddl';
+    box.innerHTML = html;
+    box.style.fontSize = getComputedStyle(s).fontSize;
+    document.body.appendChild(box);
+    DD.box = box; DD.sel = s; DD.items = items;
+    s.classList.add('dd-open');
+    // under the field, as wide as it – above it when there is more room there
+    const r = s.getBoundingClientRect(), W = zx(window.innerWidth), H = zx(window.innerHeight);
+    const top = zx(r.top), bot = zx(r.bottom), below = H - bot - 6, above = top - 6;
+    box.style.minWidth = Math.max(80, zx(r.width)) + 'px';
+    box.style.maxWidth = Math.max(zx(r.width), Math.min(420, W - 8)) + 'px';
+    const h = box.offsetHeight, up = h > below && above > below;
+    box.style.maxHeight = Math.max(80, up ? above : below) + 'px';
+    box.style.top = (up ? Math.max(4, top - 2 - Math.min(h, above)) : bot + 2) + 'px';
+    box.style.left = Math.max(4, Math.min(zx(r.left), W - box.offsetWidth - 4)) + 'px';
+    const cur = items.findIndex(x => x.idx === s.selectedIndex);
+    ddHi(cur, false);
+    const onEl = box.querySelector('.ddo.on');
+    if (onEl) box.scrollTop = Math.max(0, onEl.offsetTop - box.clientHeight / 2 + onEl.offsetHeight / 2);
+    box.addEventListener('mousedown', e => e.preventDefault());   // the field keeps the focus
+    box.addEventListener('click', e => { const o = e.target.closest('.ddo'); if (o) ddPick(+o.dataset.i); });
+    box.addEventListener('mousemove', e => { const o = e.target.closest('.ddo'); if (o && +o.dataset.i !== DD.hi) ddHi(+o.dataset.i, false); });
+  }
+  function ddKey(e) {
+    const n = DD.items.length, step = d => { let i = DD.hi; for (let k = 0; k < n; k++) { i = Math.max(0, Math.min(n - 1, i + d)); if (!DD.items[i].dis) break; } return i; };
+    const k = e.key;
+    if (k === 'Escape' || k === 'Tab') { e.preventDefault(); e.stopPropagation(); ddClose(true); return; }
+    if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); if (e.altKey) { ddPick(DD.hi); return; } ddHi(DD.hi < 0 ? step(1) : step(k === 'ArrowDown' ? 1 : -1), true); return; }
+    if (k === 'PageDown' || k === 'PageUp') { e.preventDefault(); e.stopPropagation(); ddHi(step(k === 'PageDown' ? 8 : -8), true); return; }
+    if (k === 'Home' || k === 'End') { e.preventDefault(); e.stopPropagation(); DD.hi = k === 'Home' ? -1 : n; ddHi(step(k === 'Home' ? 1 : -1), true); return; }
+    if (k === 'Enter' || k === ' ' || k === 'F4') { e.preventDefault(); e.stopPropagation(); if (DD.hi >= 0) ddPick(DD.hi); else ddClose(true); return; }
+    // typing: the next entry that starts with it
+    if (k.length === 1 && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault(); e.stopPropagation();
+      const now = Date.now();
+      DD.find = now - DD.findT < 800 ? DD.find + k.toLowerCase() : k.toLowerCase();
+      DD.findT = now;
+      for (let j = 1; j <= n; j++) {
+        const i = (DD.hi + (DD.find.length > 1 ? 0 : 1) + j - 1 + n) % n;
+        if (!DD.items[i].dis && DD.items[i].t.indexOf(DD.find) === 0) { ddHi(i, true); break; }
+      }
+    }
+  }
+  function initDropdowns() {
+    document.addEventListener('mousedown', e => {
+      const s = e.target && e.target.closest ? e.target.closest('select') : null;
+      if (DD.box && DD.box.contains(e.target)) return;
+      const same = !!s && s === DD.sel;
+      if (DD.box) ddClose();
+      if (!s || s.multiple || s.size > 1 || e.button !== 0) return;
+      e.preventDefault();               // no list of Chromium's own
+      if (same || s.disabled) return;   // a second click on the field closes it
+      try { s.focus({ preventScroll: true }); } catch (x) { s.focus(); }
+      ddOpen(s);
+    }, true);
+    document.addEventListener('keydown', e => {
+      if (DD.box) { ddKey(e); return; }
+      const s = e.target;
+      if (!s || s.tagName !== 'SELECT' || s.multiple || s.size > 1) return;
+      if ((e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) || e.key === 'F4' || e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); ddOpen(s); }
+    }, true);
+    // scrolled, resized, the panel lost the focus: the list closes (it would hang in the air)
+    document.addEventListener('scroll', e => { if (DD.box && !(e.target && e.target.nodeType === 1 && DD.box.contains(e.target))) ddClose(); }, true);
+    window.addEventListener('resize', () => ddClose());
+    window.addEventListener('blur', () => ddClose());
+  }
   const menuOpen = () => $('#menu').classList.contains('on');
 
   /* ================= Dialogs ================= */
@@ -3035,6 +3807,44 @@
     toast(plural(n, 'clip') + (Core.IS_WIN ? ' moved to the Recycle Bin' : ' deleted') + (n < found.length ? ' · ' + (found.length - n) + ' could not be removed (open in another program?)' : ''), n < found.length);
     L.scanAll();
   }
+  // clips that are black, white or one flat color all through (from the brightness of their hover strip)
+  async function findBlank(folders) {
+    const keys = new Set();
+    folders.forEach(f => vDescendants(fk(f.root, f.rel)).forEach(k => keys.add(k)));
+    const assets = L.assets.filter(a => (a.type === 'video' || a.type === 'sequence') && keys.has(fk(aRoot(a), aRel(a))));
+    if (!assets.length) { toast('No videos in there.'); return; }
+    const noStrip = assets.filter(a => !L.stripFor(a)).length, todo = assets.filter(lumWanted);
+    if (todo.length) {
+      toast('Looking at ' + plural(todo.length, 'clip') + ' …');
+      await Promise.all(todo.map(a => lumMeasure(a).then(r => { if (r) L.setLum(a, r); })));
+    }
+    const found = assets.filter(a => blankKind(a)), where = folders.length > 1 ? folders.length + ' folders' : '“' + folderLabel(folders[0].root, folders[0].rel, diskName(folders[0].root, folders[0].rel)) + '”';
+    const miss = noStrip ? ' (' + plural(noStrip, 'clip') + ' without a hover strip yet – not looked at)' : '';
+    if (!found.length) { toast('No black or empty clips in ' + where + '.' + miss); return; }
+    const kind = { black: 'black', white: 'white', flat: 'one color' };
+    const inAe = found.filter(a => S.inProj.has(a.key)).length;
+    const names = found.slice(0, 14).map(a => esc(a.name) + ' <span class="hint">· ' + kind[blankKind(a)] + '</span>').join('<br>') + (found.length > 14 ? '<br>… and ' + (found.length - 14) + ' more' : '');
+    const v = await openModal('Black / empty clips',
+      '<p>' + plural(found.length, 'clip') + ' in ' + esc(where) + ' ' + (found.length > 1 ? 'are' : 'is') + ' black, white or one color all the way through' + esc(miss) + ':</p>' +
+      '<p class="hint mono" style="max-height:180px;overflow:auto">' + names + '</p>' +
+      '<p class="hint"><b>Hide</b> keeps the files (right-click › Show again brings them back). <b>Delete</b>: ' + (Core.IS_WIN ? 'to the Recycle Bin.' : 'deleted.') +
+      (inAe ? ' <b class="bad">' + inAe + ' of them ' + (inAe > 1 ? 'are' : 'is') + ' used in the open After Effects project.</b>' : '') + '</p>',
+      [{ label: 'Select them', value: 'sel' }, { label: 'Cancel', value: false }, { label: 'Hide them', value: 'hide' }, { label: 'Delete', pri: true, value: true }]);
+    if (v === 'sel') {
+      const f = folders[0];
+      setView({ kind: 'folder', rootPath: f.root, rel: f.rel });
+      S.sel.clear(); found.forEach(a => S.sel.add(a.key));
+      paintSel(); status();
+      const i = S.list.findIndex(a => S.sel.has(a.key));
+      if (i >= 0) ensureVisible(i);
+      return;
+    }
+    if (v === 'hide') { setHidden(found, true); return; }
+    if (!v) return;
+    const n = await L.trashFiles(found.map(a => a.path));
+    toast(plural(n, 'clip') + (Core.IS_WIN ? ' moved to the Recycle Bin' : ' deleted') + (n < found.length ? ' · ' + (found.length - n) + ' could not be removed (open in another program?)' : ''), n < found.length);
+    L.scanAll();
+  }
   async function newFolder(dir) {
     if (!dir) { toast('Pick a folder on the left first.', true); return; }
     const n = await askText('New folder', 'Name', '');
@@ -3068,15 +3878,19 @@
     const parent = rel ? findNode(root, parentRel) : null;
     const pc = parent ? parent.cfg : {};
     const lbl = (list, v) => { const f = list.find(o => o[0] === v); return f ? f[1] : v; };
-    const inhB = 'inherited' + (pc.blendMode ? ' (' + lbl(Core.BLEND_MODES, pc.blendMode) + ')' : ' (Normal)');
-    const inhF = 'inherited' + (pc.fit ? ' (' + lbl(Core.FIT_MODES, pc.fit) + ')' : ' (default)');
+    // an empty choice takes the setting from the nearest folder above that sets it (named), else the general settings
+    const ps = rel ? cfgSources(root, parentRel) : { own: [], from: [] };
+    const srcOf = k => ps.own.indexOf(k) >= 0 ? folderLabel(root, parentRel, diskName(root, parentRel)) : ((ps.from.find(f => f.keys.indexOf(k) >= 0) || {}).name || '');
+    const inhT = k => srcOf(k) ? 'from “' + srcOf(k) + '”' : 'inherited';
+    const inhB = (srcOf('blendMode') ? inhT('blendMode') : 'inherited') + (pc.blendMode ? ' (' + lbl(Core.BLEND_MODES, pc.blendMode) + ')' : ' (Normal)');
+    const inhF = (srcOf('fit') ? inhT('fit') : 'general') + (pc.fit ? ' (' + lbl(Core.FIT_MODES, pc.fit) + ')' : ' (' + lbl(Core.FIT_MODES, L.settings.fit || 'none') + ')');
     const seqV = own.sequences === true ? 'on' : own.sequences === false ? 'off' : '';
-    const inhL = pc.label ? 'inherited (' + labelName(pc.label) + ')' : 'none';
-    const inhFps = seqFpsSet(pc.fps) ? 'inherited (' + seqFpsSet(pc.fps) + ')' : seqFpsSet(L.settings.seqFps) ? 'from the settings (' + seqFpsSet(L.settings.seqFps) + ')' : 'as in After Effects';
+    const inhL = pc.label ? inhT('label') + ' (' + labelName(pc.label) + ')' : 'none';
+    const inhFps = seqFpsSet(pc.fps) ? inhT('fps') + ' (' + seqFpsSet(pc.fps) + ')' : seqFpsSet(L.settings.seqFps) ? 'general settings (' + seqFpsSet(L.settings.seqFps) + ')' : 'as in After Effects';
     const ALPHA = [['straight', 'Straight (unmatted)'], ['premul', 'Premultiplied (matted with black)'], ['ignore', 'Ignore']];
-    const inhA = pc.alpha ? 'inherited (' + lbl(ALPHA, pc.alpha).split(' ')[0] + ')' : 'as After Effects reads it';
-    const inhLoop = parseInt(pc.loop, 10) > 1 ? 'inherited (' + parseInt(pc.loop, 10) + '×)' : '1×';
-    const inhOp = parseFloat(pc.opacity) >= 0 && parseFloat(pc.opacity) < 100 ? 'inherited (' + parseFloat(pc.opacity) + ' %)' : '100 %';
+    const inhA = pc.alpha ? inhT('alpha') + ' (' + lbl(ALPHA, pc.alpha).split(' ')[0] + ')' : 'as After Effects reads it';
+    const inhLoop = parseInt(pc.loop, 10) > 1 ? inhT('loop') + ' (' + parseInt(pc.loop, 10) + '×)' : '1×';
+    const inhOp = parseFloat(pc.opacity) >= 0 && parseFloat(pc.opacity) < 100 ? inhT('opacity') + ' (' + parseFloat(pc.opacity) + ' %)' : '100 %';
     const fillV = own.fill === true ? 'on' : own.fill === false ? 'off' : '';
     // the empty choice is what the folder does without a setting of its own – the list only offers the other one
     const FILL_ON = ['on', 'Until the end of the comp (repeats)'], FILL_OFF = ['off', 'As long as the clip'];
@@ -3086,11 +3900,18 @@
     const fAssets = L.assets.filter(a => a.root === root && (!rel || a.folder === rel || (a.folder || '').indexOf(rel + '/') === 0));
     const xc = fAssets.some(a => L.isExr(a)) ? await L.exrLayerCounts(fAssets) : null;
     const xRow = xc && xc.layers.length
-      ? '<div class="fr"><label>EXR preview layer</label><input type="text" id="fXl" spellcheck="false" placeholder="' + esc(pc.exrLayers || L.settings.exrLayers || 'C, Combined, beauty') + '" value="' + esc(own.exrLayers || '') + '"></div>' +
+      ? '<div class="fr"' + TIP(pc.exrLayers && srcOf('exrLayers') ? 'Empty: the list of “' + srcOf('exrLayers') + '” (shown in grey)' : 'Empty: the list of Settings › Thumbnails (shown in grey)') + '><label>EXR preview layer</label><input type="text" id="fXl" spellcheck="false" placeholder="' + esc(pc.exrLayers || L.settings.exrLayers || 'C, Combined, beauty') + '" value="' + esc(own.exrLayers || '') + '"></div>' +
         '<div class="xlc">' + xc.layers.map(x => '<button class="chip" data-xl="' + esc(L.exrLayerName(x[0])) + '"' + TIP('Click: put first in the list') + '>' + esc(L.exrLayerName(x[0])) + ' <i>×' + x[1] + '</i></button>').join('') + '</div>' +
         '<p class="hint">Render layers in ' + plural(xc.files, 'EXR file') + ' here. The thumbnail shows the first name of the list that a file has (empty: Settings › Thumbnails). Only for the preview – After Effects gets the EXR as it is.</p>'
       : '';
-    const body =
+    // what this folder uses now: its own settings, those of folders above (a click opens them), the general ones
+    const ms = cfgSources(root, rel), node0 = findNode(root, rel);
+    const srcLine = '<div class="fsrc">' +
+      (ms.own.length ? '<span><b>Own:</b> ' + esc(ms.own.map(cfgName).join(', ')) + '</span>' : '') +
+      ms.from.map(f => '<span><b>From</b> <a data-fsrc="' + esc(f.rel) + '"' + TIP('Open the settings of “' + f.name + '”') + '>“' + esc(f.name) + '”</a>: ' + esc(f.keys.map(cfgName).join(', ')) + '</span>').join('') +
+      '<span><b>' + (ms.own.length || ms.from.length ? 'Everything else' : 'Everything') + ':</b> <a data-fsrc="*"' + TIP('Open the general settings') + '>general settings</a></span>' +
+      (node0 && node0.children.length ? '<span class="hint">Subfolders take what is set here, unless they set it themselves – nothing is written into them.</span>' : '') + '</div>';
+    const body = srcLine +
       '<div class="fr"><label>Blend mode</label><select id="fBlend">' + opt(Core.BLEND_MODES, own.blendMode || '', inhB) + '</select></div>' +
       '<div class="fr"><label>Scale</label><select id="fFit">' + opt(Core.FIT_MODES, own.fit || '', inhF) + '</select></div>' +
       '<div class="fr"><label>Color</label>' + labelSelect('fLbl', own.label || 0, inhL) + '</div>' +
@@ -3121,6 +3942,12 @@
           });
         }
       }], md => {
+        // where a setting comes from: open that folder's settings (or the general ones)
+        $$('[data-fsrc]', md).forEach(a => a.addEventListener('click', () => {
+          const r2 = a.dataset.fsrc;
+          closeModal(null);
+          setTimeout(() => { if (r2 === '*') openSettings('ae'); else folderSettings(root, r2); }, 50);
+        }));
         // a layer name clicked: first in this folder's list
         $$('[data-xl]', md).forEach(b => b.addEventListener('click', () => {
           const inp = $('#fXl', md), nm = b.dataset.xl;
@@ -3148,7 +3975,8 @@
   const TIP = t => ' data-tip="' + esc(t) + '"';
   const srow = (label, ctl, tip, cls) => '<div class="srow' + (cls ? ' ' + cls : '') + '"' + (tip ? TIP(tip) : '') + '><label>' + label + (tip ? '<i class="qm">?</i>' : '') + '</label><div class="sctl">' + ctl + '</div></div>';
   const schk = (id, on, label, tip) => '<label class="schk"' + (tip ? TIP(tip) : '') + '><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '><span>' + label + '</span>' + (tip ? '<i class="qm">?</i>' : '') + '</label>';
-  const sgroup = (title, html) => '<div class="sgrp"><h3>' + title + '</h3>' + html + '</div>';
+  const sgroup = (title, html, tip) => '<div class="sgrp"><h3' + (tip ? TIP(tip) : '') + '>' + title + (tip ? '<i class="qm">?</i>' : '') + '</h3>' + html + '</div>';
+  const sadv = html => '<details class="sadv"><summary>Advanced</summary>' + html + '</details>';
   const THUMB_MODES = [['fast', 'Create now (fast)'], ['slow', 'In the background (slow)'], ['later', 'Later (only what you look at)']];
   const IMPORT_PRESETS = [
     ['Library/{root}/{folder}', 'Library › library folder › subfolders'],
@@ -3173,6 +4001,46 @@
   }
   function fmtBytes(n) { return n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? Math.round(n / 1e6) + ' MB' : Math.round(n / 1e3) + ' KB'; }
 
+  /* Settings › Thumbnails › Format and System › ffmpeg › WebP: can this ffmpeg write WebP, how many thumbnails are
+     still JPG – and converting them (in the background, the status bar shows how far) */
+  const WB = { stats: null, busy: false };
+  function webpBoxes() {
+    const caps = document.querySelectorAll('.webpcap'), boxes = document.querySelectorAll('.webpbox');
+    if (!caps.length && !boxes.length) { WB.stats = null; return; }
+    // System › ffmpeg: can it write WebP
+    const cap = !L.ff ? '<span class="hint bad">No ffmpeg yet.</span>'
+      : L.canWebp ? '<span class="hint ok">✓ Yes – this ffmpeg can write WebP</span><span class="hint"> (Thumbnails › Format: ' + (L.thumbFormat === 'jpg' ? 'JPG picked' : 'WebP') + ')</span>'
+      : '<span class="hint bad">✗ No – this ffmpeg can\'t write WebP</span><span class="hint"> – thumbnails are JPG. <b>Download ffmpeg …</b> gets one that can.</span>';
+    caps.forEach(b => { b.innerHTML = cap; });
+    // Thumbnails › Format: what new ones are, the ones made before in the other format, converting them
+    const j = L.webpJob, last = L.webpLast, to = L.thumbFormat, TO = to === 'jpg' ? 'JPG' : 'WebP', FROM = to === 'jpg' ? 'WebP' : 'JPG';
+    let h;
+    if (!L.ff) h = '';
+    else if (to === 'webp' && !L.canWebp) h = '<span class="hint bad">This ffmpeg can\'t write WebP – new thumbnails are JPG.</span><span class="hint"> <b>Download ffmpeg …</b> under System gets one that can.</span>';
+    else {
+      h = '<span class="hint">New thumbnails and hover strips are <b>' + TO + '</b>' + (to === 'webp' ? ' – about half the size of a JPG' : '') + '.</span>';
+      if (j) {
+        h += '<div class="row"><span class="hint">Converting to ' + (j.to === 'jpg' ? 'JPG' : 'WebP') + ' … <b>' + j.done + ' / ' + j.total + '</b>' + (j.before ? ' · ' + fmtBytes(j.before) + ' → ' + fmtBytes(j.after) : '') + '</span><button class="btn sm" data-wb="stop">Stop</button></div>';
+      } else {
+        if (!WB.stats && !WB.busy) { WB.busy = true; L.webpStats().then(st => { WB.stats = st; WB.busy = false; webpBoxes(); }, () => { WB.busy = false; }); }
+        const st = WB.stats && WB.stats.to === to ? WB.stats : null;
+        if (!st) h += '<div class="hint">Counting the ' + FROM + ' ones …</div>';
+        else if (st.n) h += '<div class="row"><span class="hint">' + (st.n > 1 ? st.n + ' thumbnails and hover strips made before are' : '1 thumbnail made before is') + ' still ' + FROM + ' (' + fmtBytes(st.bytes) + ')</span>' +
+          '<button class="btn sm" data-wb="go"' + TIP('Converts them to ' + TO + ' in the background – the same pictures' + (to === 'webp' ? ', about half the space' : '') + '. The clips keep everything else (fingerprints, AI index).') + '>Convert to ' + TO + '</button></div>';
+        else h += '<div class="hint">All thumbnails are ' + TO + (to === 'webp' ? ' (or PNG with see-through parts)' : '') + '.</div>';
+        if (last && last.done) h += '<div class="hint">Last conversion: ' + plural(last.done - last.failed, 'file') + ' to ' + (last.to === 'jpg' ? 'JPG' : 'WebP') + (last.before ? ', ' + fmtBytes(last.before) + ' → ' + fmtBytes(last.after) : '') + (last.stop ? ' (stopped)' : '') + '</div>';
+      }
+    }
+    boxes.forEach(b => { b.innerHTML = h; });
+  }
+  async function webpGo() {
+    WB.stats = null;
+    const p = L.convertWebp();
+    webpBoxes(); status();
+    try { const j = await p; toast((j.to === 'jpg' ? 'JPG' : 'WebP') + ': ' + plural(j.done - j.failed, 'file') + ' converted' + (j.before ? ' – ' + fmtBytes(j.before) + ' → ' + fmtBytes(j.after) : '')); }
+    catch (e) { toast('Converting: ' + e.message, true); }
+    WB.stats = null; webpBoxes(); status();
+  }
   async function openSettings(tab) {
     const s = L.settings;
     const rootsBefore = s.roots.slice();
@@ -3200,67 +4068,72 @@
     const presetVal = IMPORT_PRESETS.some(p => p[0] === pat) ? pat : '*';
     const sample = L.assets.find(a => a.folder) || L.assets[0];
 
+    // the long explanations are in the tooltips (hover a row, or its ?) – the page shows only what to set
     const tabs = [
-      ['general', 'General',
+      ['general', 'General', '⚙',
         sgroup('Look',
-          srow('Hover on videos', '<select id="sHover">' + opt([['scrub', 'Scrub through frames (fast)'], ['clip', 'Play the clip itself (no extra files)'], ['video', 'Play a preview video']], s.hoverMode || 'scrub') + '</select>',
+          srow('Hover on videos', '<select id="sHover">' + opt([['scrub', 'Scrub through frames (fast)'], ['clip', 'Play the clip itself'], ['video', 'Play a preview video']], s.hoverMode || 'scrub') + '</select>',
             'Scrub: moving the mouse over a clip shows 10 frames of it (a small strip image per clip, ≈ 35 KB) – instant, even with thousands of clips. Play the clip itself: plays the original file in the card, the mouse position jumps in it – no extra files on disk; clips the panel can\'t play (ProRes, HEVC, alpha) still get a strip. Preview video: a small video per clip, made on first hover.') +
           schk('sAudio', s.audioHover, 'Play audio on hover', 'Plays audio files (and the sound of preview videos) while the mouse is over them.') +
           (() => {
             const m = monitorInfo(), man = (s.uiZoom || {})[m.sig], au = autoZoom(m), pc = z => Math.round(z * 100) + ' %';
             const sizes = [0.75, 0.9, 1, 1.1, 1.25, 1.33, 1.5, 1.75, 2, 2.25, 2.5];
             if (man > 0 && sizes.indexOf(man) < 0) sizes.push(man);
-            return srow('Panel size', '<select id="sZoom">' + opt([['auto', 'Automatic – ' + pc(au) + ' here']].concat(sizes.sort((a, b) => a - b).map(z => [String(z), pc(z)])), man > 0 ? String(man) : 'auto') + '</select>',
-              'The same text size on every monitor: on a monitor with more pixels (4K) the panel is scaled up so it\'s as big as on your Full HD monitor. A size you pick here is only for this monitor (' + m.sig.replace('@', ', Windows scaling ') + ' %) and remembered.');
-          })()) +
+            return srow('Panel size', '<select id="sZoom">' + opt([['auto', 'Automatic – ' + pc(au) + ' here']].concat(sizes.sort((a, b) => a - b).map(z => [String(z), pc(z)])), man === 'auto' ? 'auto' : man > 0 ? String(man) : '1') + '</select>',
+              '100 % to start with. Automatic: the same text size on every monitor – on a monitor with more pixels (4K) the panel is scaled up so it\'s as big as on your Full HD monitor. What you pick here is only for this monitor (' + m.sig.replace('@', ', Windows scaling ') + ' %) and remembered.');
+          })() +
+          schk('sTidy', s.tidyNames !== false, 'Tidy folder names', 'Only in the panel: no ID at the end (Suzume_7d1a172f → Suzume), not the name of the folder above again (YourLieInApril_E05 → E05), spaces for underscores – and a folder that holds nothing but one folder shares its row (Suzume › scenes). On disk and in After Effects the names stay.')) +
         sgroup('Library',
-          schk('sWatch', s.watch, 'Watch folders', 'New, changed or deleted files in your library folders are picked up automatically. Off: press F5 to rescan.') +
-          schk('sPair', s.pairThumbs !== false, 'Pictures named like a clip are its thumbnail (AMVerge)', 'clip_0001.mp4 + clip_0001.jpg: the JPG is not shown as an extra asset or image sequence – it becomes the thumbnail of the clip, so no second thumbnail is made (saves disk space). Scene cutters like AMVerge save such a picture for every scene.'))],
-      ['folders', 'Folders',
-        sgroup('Library folders', '<div id="sRoots">' + rootsHtml() + '</div><div class="row"><button class="btn sm" id="sAddRoot">+ Add folder …</button></div>') +
+          schk('sWatch', s.watch, 'Watch folders for changes', 'New, changed or deleted files in your library folders are picked up automatically. Off: press F5 to rescan.') +
+          schk('sPair', s.pairThumbs !== false, 'A picture with the same name is the clip\'s thumbnail', 'clip_0001.mp4 + clip_0001.jpg: the JPG is not shown as an extra asset or image sequence – it becomes the thumbnail of the clip, so no second thumbnail is made (saves disk space). Scene cutters like AMVerge save such a picture for every scene.'))],
+      ['folders', 'Library folders', '▤',
+        sgroup('Library folders', '<div id="sRoots">' + rootsHtml() + '</div><div class="row"><button class="btn sm pri" id="sAddRoot">+ Add folder …</button></div>') +
         sgroup('New folders',
           srow('Thumbnails', '<select id="sNewThumbs">' + opt(THUMB_MODES, s.newFolderThumbs || 'fast') + '</select>', 'What happens when you add a folder (you\'re also asked each time).'))],
-      ['thumbs', 'Thumbnails',
+      ['thumbs', 'Thumbnails', '▦',
         sgroup('Thumbnails',
           srow('Size', '<select id="sRes">' + opt([['small', 'Small – fastest (192 px)'], ['medium', 'Medium (320 px)'], ['large', 'Large (480 px)']], s.thumbRes || 'medium') + '</select>', 'Size of the thumbnail images. Small is fastest and needs the least disk space; Large looks sharper with few columns. Changing it rebuilds all thumbnails in the background.') +
-          srow('Parallel jobs', '<select id="sConc">' + opt([['0', 'Automatic (' + L.autoConcurrency() + ')']].concat([1, 2, 3, 4, 6, 8].map(n => [String(n), String(n)])), String(s.concurrency || 0)) + '</select>', 'How many files ffmpeg works on at the same time in “fast” mode. More = faster, but busier CPU. “Background” mode always uses one.') +
-          srow('GPU decoding', '<select id="sGpu">' + opt([['auto', 'Automatic (big & long clips)'], ['on', 'Always'], ['off', 'Off (CPU only)']], s.gpuDecode || 'auto') + '</select>', 'Decodes H.264/HEVC/AV1 on the graphics card (NVIDIA/AMD/Intel). Automatic: for 4K and long clips. Always: also for short clips – worth trying with many short scenes, because the GPU starts once per batch of 8 clips. Falls back to the CPU by itself if a file doesn\'t work on the GPU.') +
-          schk('sBatch', s.batchThumbs !== false, 'Several short clips per ffmpeg run (faster)', 'Up to 8 clips under a minute are done in one ffmpeg run instead of one run each – starting ffmpeg (and the GPU) once instead of 8 times. Broken files are retried one by one.') +
           srow('Stored', '<select id="sCacheMode">' + opt([['central', 'In one thumbnail folder (recommended)'], ['library', 'Inside each library folder (hidden)']], s.cacheMode === 'library' ? 'library' : 'central') + '</select>',
             'One thumbnail folder: everything in one place, with one subfolder per library folder (e.g. “030_Grunge-1a2b3c4d”) – your library folders stay clean. Inside each library folder: a hidden “' + Core.CACHE_DIR + '” folder that moves along with the library (e.g. on a shared drive). Switching moves the existing thumbnails, nothing is made twice.') +
           '<div id="sCacheBox"' + (s.cacheMode === 'library' ? ' style="display:none"' : '') + '>' +
-          srow('Thumbnail folder', '<input id="sCachePath" type="text" placeholder="' + esc(L.defaultThumbDir()) + '" value="' + esc(s.cachePath || '') + '"><button class="btn sm" id="sCachePick">…</button><button class="btn sm" id="sCacheOpen">Open</button>',
+          srow('Folder', '<input id="sCachePath" type="text" placeholder="' + esc(L.defaultThumbDir()) + '" value="' + esc(s.cachePath || '') + '"><button class="btn sm" id="sCachePick">…</button><button class="btn sm" id="sCacheOpen">Open</button>',
             'Empty = the default folder shown in grey (on your system drive, not synced). Pick e.g. a fast SSD – existing thumbnails move along.') + '</div>' +
+          srow('Format', '<select id="sThFmt">' + opt([['webp', 'WebP – small (recommended)'], ['jpg', 'JPG']], L.thumbFormat) + '</select><div class="webpbox"></div>',
+            'What thumbnails and hover strips are saved as. WebP: about half the size of a JPG with the same picture (needs an ffmpeg that can write it – else JPG). Ones with see-through parts stay PNG. Thumbnails made before stay as they are until you convert them.') +
           '<div class="row"><button class="btn sm" id="sThumbAll"' + TIP('Creates all missing thumbnails now (also for folders set to “later”).') + '>Create all missing now</button>' +
           '<button class="btn sm" id="sCacheClean"' + TIP('Deletes thumbnails of folders that are no longer in the library.') + '>Clean up</button>' +
-          '<button class="btn sm" id="sClear"' + TIP('Deletes all thumbnails, strips and preview videos and builds them again.') + '>Rebuild all</button></div>') +
-        sgroup('EXR preview layer',
+          '<button class="btn sm" id="sClear"' + TIP('Deletes all thumbnails, strips and preview videos and builds them again.') + '>Rebuild all</button></div>' +
+          sadv(srow('Parallel jobs', '<select id="sConc">' + opt([['0', 'Automatic (' + L.autoConcurrency() + ')']].concat([1, 2, 3, 4, 6, 8].map(n => [String(n), String(n)])), String(s.concurrency || 0)) + '</select>', 'How many files ffmpeg works on at the same time in “fast” mode. More = faster, but busier CPU. “Background” mode always uses one.') +
+            srow('GPU decoding', '<select id="sGpu">' + opt([['auto', 'Automatic (big & long clips)'], ['on', 'Always'], ['off', 'Off (CPU only)']], s.gpuDecode || 'auto') + '</select>', 'Decodes H.264/HEVC/AV1 on the graphics card (NVIDIA/AMD/Intel). Automatic: for 4K and long clips. Always: also for short clips – worth trying with many short scenes, because the GPU starts once per batch of 8 clips. Falls back to the CPU by itself if a file doesn\'t work on the GPU.') +
+            schk('sBatch', s.batchThumbs !== false, 'Several short clips per ffmpeg run', 'Up to 8 clips under a minute are done in one ffmpeg run instead of one run each – starting ffmpeg (and the GPU) once instead of 8 times. Broken files are retried one by one.') +
+            schk('sBg', s.bgPreviews, 'Make preview videos in advance', 'Only for hover mode “Play a preview video”: makes the small videos for all clips in advance instead of on the first hover.'))) +
+        sgroup('EXR preview',
           srow('Preferred layers', '<input id="sXl" type="text" spellcheck="false" placeholder="C, Combined, beauty" value="' + esc(s.exrLayers || '') + '">',
-            'Multi-layer EXRs (Karma, Blender, Redshift …): the thumbnail and hover preview show the first of these render layers that a file has – e.g. “C, Albedo, Combined”. “Combined” also finds “ViewLayer.Combined”; “RGBA” is the plain R/G/B. None found: the plain RGBA, else the first layer. Folder settings can have their own list, right-click › Preview layer picks one per file. Only the panel\'s preview – After Effects gets the EXR as it is.') ) +
-        sgroup('Audio track copies',
-          '<p class="hint">Clips with another audio track picked (right-click › Audio track) come into After Effects as a copy with that track first – or as a WAV of the track. They are all kept in this one folder. You can delete them any time to free space: the panel makes them again when you add such a clip next time. After Effects projects that use them show them as missing until you add the clips again.</p>' +
-          srow('Folder', '<input id="sTrkPath" type="text" placeholder="' + esc(L.defaultTrackDir()) + '" value="' + esc(s.trackPath || '') + '"><button class="btn sm" id="sTrkPick">…</button><button class="btn sm" id="sTrkOpen">Open</button>',
-            'Empty = the default folder shown in grey. Another folder: new copies go there, the existing ones stay where they are (projects keep finding them).') +
-          '<div class="row"><span class="hint" id="sTrkSize">…</span><button class="btn sm" id="sTrkClear"' + TIP('Deletes all copies and WAVs in this folder.') + '>Delete all</button></div>') +
-        sgroup('ffmpeg',
-          srow('ffmpeg path', '<input id="sFf" type="text" placeholder="find automatically" value="' + esc(s.ffmpeg || '') + '"><button class="btn sm" id="sFfPick">…</button><button class="btn sm" id="sFfTest">Check</button>', 'ffmpeg makes all thumbnails and previews. Empty = found automatically (PATH, WinGet, Scoop, the panel\'s own download).') +
-          '<div id="sFfState">' + ffState() + '</div>' +
-          (Core.IS_WIN ? '<div class="row"><button class="btn sm" id="sFfDl">Download ffmpeg …</button></div>' : '') +
-          schk('sBg', s.bgPreviews, 'Build preview videos in the background', 'Only for hover mode “Play a preview video”: makes the small videos for all clips in advance instead of on the first hover.'))],
-      ['ai', 'AI search',
-        sgroup('AI search (SigLIP 2)',
-          '<div id="sAiState"><p class="hint">Checking …</p></div>' +
-          schk('sAiAuto', s.aiAutoIndex, 'Index new clips automatically', 'After the thumbnails are made, the AI looks at them once and remembers what is in each clip. Needed for AI search; runs on the GPU.') +
-          srow('Python', '<input id="sAiPy" type="text" placeholder="automatic (own AI or AMVerge)" value="' + esc(s.aiPython || '') + '"><button class="btn sm" id="sAiPyPick">…</button>', 'Empty: the panel\'s own AI (⚙ › Updates › Install AI) or AMVerge\'s Scene Scout. Or any python.exe with torch, transformers, pillow and numpy.') +
-          srow('Model cache', '<input id="sAiHf" type="text" placeholder="automatic" value="' + esc(s.aiHfHome || '') + '">', 'Folder with the downloaded model (HF_HOME). Empty = AMVerge\'s or the default Hugging Face folder.') +
-          srow('Unload after', '<input id="sAiIdle" type="number" min="0" max="600" value="' + (s.aiIdleMinutes == null ? 15 : s.aiIdleMinutes) + '" style="width:60px"> <span class="hint">min</span>', 'Frees the graphics memory (≈ 2 GB) when the AI wasn\'t used for this long. 0 = keep it loaded.') +
-          schk('sAiDl', s.aiAllowDownload, 'Allow downloading the model if it\'s missing (≈ 4.5 GB)', 'Only needed without AMVerge: downloads google/siglip2-so400m from Hugging Face once.') +
-          srow('Look-alikes', '<select id="sAiDup">' + opt([['0', 'Show all'], ['0.97', 'Hide only identical ones'], ['0.95', 'Hide look-alikes (openings …)'], ['0.92', 'Hide very similar ones too']], String(s.aiDedupe == null ? 0.95 : s.aiDedupe)) + '</select>', 'The same scene several times – the opening or ending of every episode, a recap – is shown once in AI results, the best match. “+N” on its card shows the others.') +
-          '<div class="row"><button class="btn sm" id="sAiLoad">Load model</button><button class="btn sm" id="sAiIndex">Build AI index now</button><button class="btn sm" id="sAiStop">Unload</button></div>' +
-          '<p class="hint">Which folders AI search looks in: switch on ✦ AI in the search field, then click “in: …” above the results.</p>')],
-      ['ae', 'After Effects',
-        sgroup('Project folders',
-          srow('Folders in AE', '<select id="sImpMode">' + opt([['pattern', 'Automatic (by pattern)'], ['custom', 'Own structure (edit yourself)']], s.importMode === 'custom' ? 'custom' : 'pattern') + '</select>',
+            'Multi-layer EXRs (Karma, Blender, Redshift …): the thumbnail and hover preview show the first of these render layers that a file has – e.g. “C, Albedo, Combined”. “Combined” also finds “ViewLayer.Combined”; “RGBA” is the plain R/G/B. None found: the plain RGBA, else the first layer. Folder settings can have their own list, right-click › Preview layer picks one per file. Only the panel\'s preview – After Effects gets the EXR as it is.'))],
+      ['ae', 'After Effects', '◩',
+        sgroup('Adding layers',
+          schk('sAbove', s.aboveSelection, 'Above the selected layer', 'New layers go directly above the selected layer instead of on top of the comp.') +
+          schk('sPlay', s.atPlayhead, 'At the playhead', 'New layers start at the current time instead of at 0.') +
+          srow('Scale', '<select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select>', 'Scales new layers to the comp. Folder settings (right-click a folder) can override this per folder.') +
+          srow('Still images', '<input id="sStill" type="number" min="0" max="600" step="0.1" value="' + stillSecs() + '"><span class="unit">s</span>',
+            'One after another (Ctrl): a still image gets this length, so the next clip follows right after it. 0 = the length After Effects gives it (as long as the comp).') +
+          srow('Image sequences', '<input id="sSeqFps" type="number" min="0" max="99" step="0.001" value="' + (seqFpsSet(s.seqFps) || 0) + '"><span class="unit">fps</span>',
+            'Image sequences (PNG, EXR …) come into After Effects with this frame rate. 0 = the one set in After Effects (Preferences › Import › Sequence Footage – 30 by default). Folder settings (right-click a folder) can set it per folder.')) +
+        sgroup('Labels',
+          schk('sAeLbl', s.aeLabels !== false, 'Colors become layer labels', 'The color of a clip (right-click › Label) or of its folder (Folder settings) is the same label in After Effects: the layer – and the footage in the project panel – get it when you add the clip. Clip color first, then folder.') +
+          '<div class="srow"' + TIP('The panel uses After Effects\' 16 label colors and names (AE › Preferences › Labels). Changed them in AE? Read them again – they are also read every time the panel opens.') + '><label>Label colors<i class="qm">?</i></label><div class="sctl"><span id="sLblPal" class="lblpal">' + labelPalHtml() + '</span><button class="btn sm" id="sLblRead">Read from AE</button></div></div>') +
+        sgroup('Audio tracks',
+          srow('Track', '<select id="sTrkMode">' + opt([['first', 'First track (as After Effects does)'], ['number', 'Track number …'], ['name', 'Track whose name contains …']], (s.audioTrack && s.audioTrack.mode) || 'first') + '</select>' +
+            '<input id="sTrkN" type="number" min="1" max="32" value="' + ((s.audioTrack && s.audioTrack.n) || 2) + '">' +
+            '<input id="sTrkText" type="text" spellcheck="false" placeholder="e.g. no music, dialogue" value="' + esc((s.audioTrack && s.audioTrack.text) || '') + '">',
+            'After Effects plays only the first audio track of a video. For clips with several tracks (e.g. from RawPrep: the AI version, the original, other languages) the panel can use another one. Track number: e.g. 2 = always the second track. Name: the first track whose name or language contains one of the words (comma-separated, e.g. “no music, japanese”). Right-click a clip › Audio track picks one for that clip.') +
+          srow('Comes in as', '<select id="sTrkHow">' + opt([['clip', 'One clip – a copy with that track first'], ['wav', 'The clip + a WAV of the track under it']], s.audioTrackHow || 'clip') + '</select>',
+            'One clip: the panel copies the clip once with the picked track as its first track (picture and sound copied, not re-encoded – takes a few seconds and the clip\'s size on disk). In After Effects it is one normal layer. MOV and MP4; other files get the WAV. The clip + a WAV: the track as a WAV right under the clip, the clip\'s own sound muted – saves disk space with long episodes.') +
+          srow('Copies folder', '<input id="sTrkPath" type="text" placeholder="' + esc(L.defaultTrackDir()) + '" value="' + esc(s.trackPath || '') + '"><button class="btn sm" id="sTrkPick">…</button><button class="btn sm" id="sTrkOpen">Open</button>',
+            'Where those copies and WAVs are kept. You can delete them any time to free space: the panel makes them again when you add such a clip next time (projects that use them show them as missing until then). Empty = the default folder shown in grey; another folder: new copies go there, the existing ones stay.') +
+          '<div class="row"><span class="hint" id="sTrkSize">…</span><button class="btn sm" id="sTrkClear"' + TIP('Deletes all copies and WAVs in this folder.') + '>Delete all copies</button></div>') +
+        sgroup('Folders in the project panel',
+          srow('Folders', '<select id="sImpMode">' + opt([['pattern', 'Automatic (by pattern)'], ['custom', 'Own structure (edit yourself)']], s.importMode === 'custom' ? 'custom' : 'pattern') + '</select>',
             'Automatic: the folders in the project panel follow a rule (pattern) and change by themselves when your library changes. Own structure: you build the folder tree yourself – new folders, other names (only in AE, not on disk), different order.') +
           '<div id="sImpPatBox"' + (s.importMode === 'custom' ? ' style="display:none"' : '') + '>' +
           srow('Preset', '<select id="sImpPreset">' + opt(IMPORT_PRESETS.concat([['*', 'Custom pattern …']]), presetVal) + '</select>', 'Ready-made patterns – the field below shows the pattern it uses.') +
@@ -3268,50 +4141,53 @@
           '</div>' +
           '<p class="hint" id="sImpPrev"></p>' +
           '<div class="row"><button class="btn sm" id="sStruct"' + TIP('Shows the folder tree for the project panel: create folders, rename them (only in AE), drag them to rearrange. Saving switches to “own structure”.') + '>Edit structure …</button>' +
-          '<button class="btn sm" id="sOrganize"' + TIP('Moves everything that was already imported from your library into the current structure (one undo step). Empty folders left behind are removed.') + '>Sort imported items now</button></div>') +
-        sgroup('Adding layers',
-          schk('sAbove', s.aboveSelection, 'Add above the selected layer', 'New layers go directly above the selected layer instead of on top of the comp.') +
-          schk('sPlay', s.atPlayhead, 'Start at the playhead', 'New layers start at the current time instead of at 0.') +
-          srow('Still images', '<input id="sStill" type="number" min="0" max="600" step="0.1" style="width:60px" value="' + stillSecs() + '"> s',
-            'One after another (Ctrl): a still image gets this length, so the next clip follows right after it. 0 = the length After Effects gives it (as long as the comp).') +
-          srow('Sequence frame rate', '<input id="sSeqFps" type="number" min="0" max="99" step="0.001" style="width:72px" value="' + (seqFpsSet(s.seqFps) || 0) + '"> fps',
-            'Image sequences (PNG, EXR …) come into After Effects with this frame rate. 0 = the one set in After Effects (Preferences › Import › Sequence Footage – 30 by default). Folder settings (right-click a folder) can set it per folder.') +
-          srow('Scale', '<select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select>', 'Scales new layers to the comp. Folder settings (right-click a folder) can override this per folder.') +
-          schk('sAeLbl', s.aeLabels !== false, 'Colors become layer labels in After Effects', 'The color of a clip (right-click › Label) or of its folder (Folder settings) is the same label in After Effects: the layer – and the footage in the project panel – get it when you add the clip. Clip color first, then folder.') +
-          '<div class="srow"><label>Label colors</label><div class="sctl"><span id="sLblPal" class="lblpal">' + labelPalHtml() + '</span><button class="btn sm" id="sLblRead"' + TIP('The panel uses After Effects\' 16 label colors and names (AE › Preferences › Labels). Changed them in AE? Read them again here – they are also read every time the panel opens.') + '>Read from AE</button></div></div>' +
-          srow('Audio track', '<select id="sTrkMode">' + opt([['first', 'First track (as After Effects does)'], ['number', 'Track number …'], ['name', 'Track whose name contains …']], (s.audioTrack && s.audioTrack.mode) || 'first') + '</select>' +
-            ' <input id="sTrkN" type="number" min="1" max="32" style="width:52px" value="' + ((s.audioTrack && s.audioTrack.n) || 2) + '">' +
-            ' <input id="sTrkText" type="text" spellcheck="false" placeholder="e.g. no music, dialogue" value="' + esc((s.audioTrack && s.audioTrack.text) || '') + '">',
-            'After Effects plays only the first audio track of a video. For clips with several tracks (e.g. from RawPrep: the AI version, the original, other languages) the panel can use another one. Track number: e.g. 2 = always the second track. Name: the first track whose name or language contains one of the words (comma-separated, e.g. “no music, japanese”). Right-click a clip › Audio track picks one for that clip.') +
-          srow('… comes in as', '<select id="sTrkHow">' + opt([['clip', 'One clip – a copy with that track first'], ['wav', 'The clip + a WAV of the track under it']], s.audioTrackHow || 'clip') + '</select>',
-            'One clip: the panel copies the clip once with the picked track as its first track (picture and sound copied, not re-encoded – takes a few seconds and the clip\'s size on disk). In After Effects it is one normal layer. MOV and MP4; other files get the WAV. The clip + a WAV: the track as a WAV right under the clip, the clip\'s own sound muted – saves disk space with long episodes. Both are kept in one folder – ⚙ › Thumbnails › Audio track copies (open it, move it, or delete them to free space).'))],
-      ['updates', 'Updates',
+          '<button class="btn sm" id="sOrganize"' + TIP('Moves everything that was already imported from your library into the current structure (one undo step). Empty folders left behind are removed.') + '>Sort imported items now</button></div>')],
+      ['ai', 'AI', '✦',
+        sgroup('AI search', '<div id="sAiState"><p class="hint">Checking …</p></div>' +
+          schk('sAiAuto', s.aiAutoIndex, 'Index new clips by themselves', 'After the thumbnails are made, the AI looks at them once and remembers what is in each clip. Needed for AI search; runs on the GPU.') +
+          srow('Look-alikes', '<select id="sAiDup">' + opt([['0', 'Show all'], ['0.97', 'Hide only identical ones'], ['0.95', 'Hide look-alikes (openings …)'], ['0.92', 'Hide very similar ones too']], String(s.aiDedupe == null ? 0.95 : s.aiDedupe)) + '</select>', 'The same scene several times – the opening or ending of every episode, a recap – is shown once in AI results, the best match. “+N” on its card shows the others.') +
+          '<div class="row"><button class="btn sm" id="sAiLoad"' + TIP('Loads both parts of the model now (words and pictures). Normally they load by themselves when needed.') + '>Load model</button><button class="btn sm" id="sAiIndex">Build AI index now</button><button class="btn sm" id="sAiStop">Unload</button></div>' +
+          sadv(srow('Unload after', '<input id="sAiIdle" type="number" min="0" max="600" value="' + (s.aiIdleMinutes == null ? 15 : s.aiIdleMinutes) + '"><span class="unit">min</span>', 'The model loads in two parts, only when needed: words (text search) and pictures (indexing, search by picture – goes again after 2 min). After this long without a search the AI frees its graphics memory and RAM completely. 0 = keep it loaded.') +
+            srow('Python', '<input id="sAiPy" type="text" placeholder="automatic (own AI or AMVerge)" value="' + esc(s.aiPython || '') + '"><button class="btn sm" id="sAiPyPick">…</button>', 'Empty: the panel\'s own AI (installed below) or AMVerge\'s Scene Scout. Or any python.exe with torch, transformers, pillow and numpy.') +
+            srow('Model cache', '<input id="sAiHf" type="text" placeholder="automatic" value="' + esc(s.aiHfHome || '') + '">', 'Folder with the downloaded model (HF_HOME). Empty = AMVerge\'s or the default Hugging Face folder.') +
+            schk('sAiDl', s.aiAllowDownload, 'Download the model if it\'s missing (≈ 4.5 GB)', 'Only needed without AMVerge: downloads google/siglip2-so400m from Hugging Face once.')),
+          'Which folders AI search looks in: switch on ✦ AI in the search field, then click “in: …” above the results.') +
+        sgroup('AI install and models', '<div id="sAiBox"></div>', 'Search, Upscale, Depth map, Scene cut and Slow motion use one AI folder (≈ 8 GB, independent of AMVerge) – or AMVerge 2\'s AI tools when they are there.')],
+      ['system', 'System', '⛭',
         sgroup('Updates',
-          '<p class="hint">Installed: <b>' + esc(verLabel(L.version)) + '</b> · updates come from GitHub (see About)</p>' +
           srow('New versions', '<select id="sUpdMode">' + opt([['auto', 'Install automatically'], ['notify', 'Only show a notice'], ['off', 'Don\'t check']], updMode) + '</select>', 'Install automatically: when the panel opens it checks GitHub (at most once an hour), installs a new version and reloads itself – no new installation, settings and library stay.') +
-          '<div class="row"><button class="btn sm" id="sUpd">Check now</button></div><div id="sUpdState"></div>' +
-          '<p class="hint">' + (kind === 'dev' ? 'This copy runs from a git checkout – update it with git pull.'
-            : kind === 'readonly' ? 'This copy is write-protected (ZXP Installer). The next update is installed into your user folder; from then on updates install themselves.'
-            : 'Panel folder: <span class="mono">' + esc(CEP.extPath || '') + '</span>') + '</p>') +
-        sgroup('AI – search, upscale, depth map, scene cut', '<div id="sAiBox"></div>') +
-        sgroup('Tags, ratings, favorites',
+          '<div class="row"><span class="hint">Installed: <b>' + esc(verLabel(L.version)) + '</b></span><button class="btn sm" id="sUpd">Check now</button><button class="btn sm" id="sNewsGo"' + TIP('What changed in each version – and what an update brings') + '>What\'s new</button></div><div id="sUpdState"></div>',
+          kind === 'dev' ? 'This copy runs from a git checkout – update it with git pull.' : kind === 'readonly' ? 'This copy is write-protected (ZXP Installer). The next update is installed into your user folder; from then on updates install themselves.' : 'Panel folder: ' + (CEP.extPath || '')) +
+        sgroup('ffmpeg',
+          '<div id="sFfState">' + ffState() + '</div>' +
+          (Core.IS_WIN ? '<div class="row"><button class="btn sm" id="sFfDl">Download ffmpeg …</button></div>' : '') +
+          srow('WebP', '<div class="webpcap"></div>', 'Whether this ffmpeg can write WebP pictures. With it, thumbnails and hover strips take about half the space (Thumbnails › Format).') +
+          sadv(srow('ffmpeg path', '<input id="sFf" type="text" placeholder="find automatically" value="' + esc(s.ffmpeg || '') + '"><button class="btn sm" id="sFfPick">…</button><button class="btn sm" id="sFfTest">Check</button>', 'ffmpeg makes all thumbnails and previews. Empty = found automatically (PATH, WinGet, Scoop, the panel\'s own download).')),
+          'ffmpeg makes the thumbnails, hover strips and preview videos.') +
+        sgroup('Backup of tags, ratings, favorites',
           '<div class="row"><button class="btn sm" id="sInfoOut"' + TIP('Writes tags, ratings, labels, In/Out and favorites of all clips into one file – a backup, or to take them to another computer. Clips are named by their path inside the library folder, so the file fits wherever the folders lie there.') + '>Save to a file …</button>' +
           '<button class="btn sm" id="sInfoIn"' + TIP('Reads such a file: tags are added to the ones a clip has, ratings and labels from the file replace them. A folder of the file goes to the library folder with the same path – or the same name.') + '>Read from a file …</button></div>') +
-        sgroup('Maintenance',
+        sgroup('Panel',
+          schk('sMemGuard', s.memGuard !== false, 'Memory guard', 'When the panel\'s memory gets full (that makes a panel go white), it lets go of what it can make again – and if that is not enough, it reloads itself as soon as nothing is going on. Folder, search, selection and the open tool stay.') +
+          '<p class="hint" id="sMem"></p>' +
           '<div class="row"><button class="btn sm" id="sReload"' + TIP('Reloads the panel (like closing and opening it).') + '>Reload panel</button><button class="btn sm" id="sCfg"' + TIP('Opens the folder with the settings, the tags and the downloaded ffmpeg.') + '>Settings folder</button><button class="btn sm" id="sLog"' + TIP('The panel keeps a small log of what it did last (library-log.txt) and of the session before (library-log-previous.txt). If the panel went white or stopped, send library-log-previous.txt to the developer.') + '>Show log</button></div>')],
-      ['about', 'About',
+      ['news', 'What\'s new' + (newsUnseen() ? '<span class="wn-dot"></span>' : ''), '✦', '<div class="wn" id="sNews"><div id="sNewsUpd"></div>' + newsHtml(L.readChangelog()) + '</div>'],
+      ['about', 'About', 'ⓘ',
         sgroup(esc(Core.APP_NAME),
           '<p>Version <b id="sVer">' + esc(Core.shownVer(L.version)) + '</b>' + (L.devChannel ? ' <span class="hint mono">· dev ' + esc(String(s.devCommit || '').slice(0, 7) || '…') + '</span>' : '') + '</p>' +
           '<p>Made by <b>tfrog</b> – <a href="#" data-url="https://tfrog.de">tfrog.de</a></p>' +
-          '<p>Source code and updates: <a href="#" data-url="https://github.com/' + esc(L.updateRepo) + '">github.com/' + esc(L.updateRepo) + '</a></p>' +
-          '<p class="hint">Free to use. Built with ffmpeg; the AI tools use AMVerge\'s open AI tools, SigLIP 2, TransNetV2 and Depth Anything V2. Fonts: Space Grotesk and JetBrains Mono (SIL Open Font License).</p>') +
+          '<p>Source code and updates: <a href="#" data-url="https://github.com/' + esc(L.updateRepo) + '">github.com/' + esc(L.updateRepo) + '</a></p>',
+          'Free to use. Built with ffmpeg; the AI tools use AMVerge\'s open AI tools, SigLIP 2, TransNetV2 and Depth Anything V2. Fonts: Space Grotesk and JetBrains Mono (SIL Open Font License).') +
         (L.devChannel ? sgroup('Dev channel',
-          '<p class="hint">This panel loads unreleased versions from the private repo <span class="mono">' + esc(L.devRepo) + '</span> with the token saved on this computer. Other panels only get releases.</p>' +
-          '<div class="row"><button class="btn sm pri" id="sDevGet">Load newest dev version</button><button class="btn sm" id="sDevOff">Back to release</button></div><div id="sDevState"></div>') : '')]
+          '<div class="row"><button class="btn sm pri" id="sDevGet">Load newest dev version</button><button class="btn sm" id="sDevOff">Back to release</button></div><div id="sDevState"></div>',
+          'This panel loads unreleased versions from the private repo ' + L.devRepo + ' with the token saved on this computer. Other panels only get releases.') : '')]
     ];
-    const cur = (typeof tab === 'string' && tab) || S.settingsTab || 'general';
-    const body = '<div class="stabs">' + tabs.map(t => '<button data-tab="' + t[0] + '"' + (t[0] === cur ? ' class="on"' : '') + '>' + t[1] + '</button>').join('') + '</div>' +
-      '<div class="spanes">' + tabs.map(t => '<div class="spane' + (t[0] === cur ? ' on' : '') + '" data-pane="' + t[0] + '">' + t[2] + '</div>').join('') + '</div>';
+    const old = { updates: 'system' };
+    let cur = old[tab] || (typeof tab === 'string' && tab) || old[S.settingsTab] || S.settingsTab || 'general';
+    if (!tabs.some(t => t[0] === cur)) cur = 'general';
+    const body = '<div class="stabs"><input type="search" id="sFind" placeholder="Search settings" spellcheck="false" autocomplete="off">' +
+      tabs.map(t => '<button data-tab="' + t[0] + '"' + (t[0] === cur ? ' class="on"' : '') + '><i>' + t[2] + '</i>' + t[1] + '</button>').join('') + '</div>' +
+      '<div class="spanes">' + tabs.map(t => '<div class="spane' + (t[0] === cur ? ' on' : '') + '" data-pane="' + t[0] + '"><div class="spt">' + t[1] + '</div>' + t[3] + '</div>').join('') + '<p class="snone hint">Nothing found.</p></div>';
 
     await openModal('Settings', body, [{ label: 'Done', pri: true, value: true }], md => {
       md.querySelector('.dlg').classList.add('settings');
@@ -3320,14 +4196,44 @@
         const b = e.target.closest('[data-tab]');
         if (!b) return;
         S.settingsTab = b.dataset.tab;
+        if (b.dataset.tab === 'news') newsSeen(b);
+        const f = $('#sFind', md); if (f.value) { f.value = ''; sFind(''); }
         $$('.stabs button', md).forEach(x => x.classList.toggle('on', x === b));
         $$('.spane', md).forEach(p => p.classList.toggle('on', p.dataset.pane === b.dataset.tab));
       });
+      // search: every page at once, only the rows (and groups) whose name or explanation has the words
+      const sFind = q => {
+        const db = $('.dbody', md), words = norm(q).split(/\s+/).filter(Boolean);
+        db.classList.toggle('finding', !!words.length);
+        let any = false;
+        $$('.spane', md).forEach(p => {
+          let paneHit = false;
+          $$('.sgrp', p).forEach(g => {
+            const h3 = g.querySelector('h3'), gt = norm((h3 ? h3.textContent + ' ' + (h3.dataset.tip || '') : ''));
+            const gHit = words.length && words.every(w => gt.indexOf(w) >= 0);
+            let n = 0;
+            $$('.srow, .schk', g).forEach(r => {
+              const t = norm(r.textContent + ' ' + (r.dataset.tip || '') + ' ' + Array.from(r.querySelectorAll('option')).map(o => o.textContent).join(' '));
+              const hit = !words.length || gHit || words.every(w => t.indexOf(w) >= 0);
+              r.classList.toggle('fhide', !hit);
+              if (hit) n++;
+            });
+            const show = !words.length || gHit || n > 0;
+            g.classList.toggle('fhide', !show);
+            if (show) { paneHit = true; if (words.length) $$('details.sadv', g).forEach(d => { if (d.querySelector('.srow:not(.fhide), .schk:not(.fhide)')) d.open = true; }); }
+          });
+          p.classList.toggle('fhit', !!words.length && paneHit);
+          if (paneHit) any = true;
+        });
+        $('.snone', md).style.display = words.length && !any ? 'block' : 'none';
+      };
+      $('#sFind', md).addEventListener('input', e => sFind(e.target.value));
       const bindChk = (id, key, after) => $(id, md).addEventListener('change', e => { s[key] = e.target.checked; L.saveSettings(); if (after) after(); });
       const bindSel = (id, key, after) => $(id, md).addEventListener('change', e => { s[key] = e.target.value; L.saveSettings(); if (after) after(e.target.value); });
       bindChk('#sBg', 'bgPreviews', () => { if (s.bgPreviews) L.queueAll(); });
       bindChk('#sWatch', 'watch', () => L.setupWatchers());
       bindChk('#sAudio', 'audioHover');
+      bindChk('#sTidy', 'tidyNames', () => { labelsChanged(); renderTree(); renderCrumb(); renderGrid(true); });
       bindChk('#sPair', 'pairThumbs', () => L.scanAll());
       bindChk('#sBatch', 'batchThumbs');
       bindChk('#sAbove', 'aboveSelection');
@@ -3337,7 +4243,7 @@
       bindSel('#sHover', 'hoverMode', () => L.queueAll());
       $('#sZoom', md).addEventListener('change', e => {
         const m = monitorInfo(), map = s.uiZoom || (s.uiZoom = {});
-        if (e.target.value === 'auto') delete map[m.sig]; else map[m.sig] = +e.target.value;
+        if (e.target.value === '1') delete map[m.sig]; else map[m.sig] = e.target.value === 'auto' ? 'auto' : +e.target.value;
         L.saveSettings();
         applyZoom(true);
       });
@@ -3435,6 +4341,7 @@
         $('#sFfState', md).innerHTML = '<span class="hint">Searching …</span>';
         await L.detectFfmpeg();
         $('#sFfState', md).innerHTML = ffState();
+        WB.stats = null; webpBoxes();
         if (L.ff) L.queueAll();
         status();
       };
@@ -3452,6 +4359,18 @@
       const offAi = () => aiRefresh();
       L.on('ai', offAi);
       md._cleanup = () => L.removeListener('ai', offAi);
+      WB.stats = null;
+      webpBoxes();
+      $('#sThFmt', md).addEventListener('change', e => {
+        if (L.webpJob) { e.target.value = L.thumbFormat; toast('Wait until the conversion is done (or stop it).', true); return; }
+        L.setThumbFormat(e.target.value); WB.stats = null; webpBoxes();
+      });
+      md.addEventListener('click', e => {
+        const b = e.target.closest('[data-wb]');
+        if (!b) return;
+        if (b.dataset.wb === 'go') webpGo();
+        else if (b.dataset.wb === 'stop') { L.stopWebp(); toast('Stopping after the files being converted …'); }
+      });
       bindChk('#sAiAuto', 'aiAutoIndex', () => { if (s.aiAutoIndex && L.aiEnv()) L.aiIndex({ auto: true }).catch(() => {}); });
       bindChk('#sAiDl', 'aiAllowDownload');
       $('#sAiPy', md).addEventListener('change', e => { s.aiPython = e.target.value.trim(); L.saveSettings(); L.aiStop(); aiRefresh(); });
@@ -3459,7 +4378,7 @@
       $('#sAiHf', md).addEventListener('change', e => { s.aiHfHome = e.target.value.trim(); L.saveSettings(); L.aiStop(); aiRefresh(); });
       $('#sAiIdle', md).addEventListener('change', e => { s.aiIdleMinutes = Math.max(0, parseInt(e.target.value, 10) || 0); L.saveSettings(); });
       $('#sAiDup', md).addEventListener('change', e => { s.aiDedupe = +e.target.value; L.saveSettings(); });
-      $('#sAiLoad', md).addEventListener('click', () => L.aiStart().catch(() => {}).then(aiRefresh));
+      $('#sAiLoad', md).addEventListener('click', () => { L.aiWarm(['text', 'vision']); setTimeout(aiRefresh, 300); });
       $('#sAiIndex', md).addEventListener('click', () => { L.aiIndex().catch(e => toast('AI index: ' + e.message, true)); setTimeout(aiRefresh, 300); });
       $('#sAiStop', md).addEventListener('click', () => { L.aiStop(); aiRefresh(); });
 
@@ -3491,7 +4410,16 @@
       });
       $('#sOrganize', md).addEventListener('click', organizeProject);
 
-      // updates
+      // updates · What's new (and what an update that is there brings)
+      $('#sNewsGo', md).addEventListener('click', () => { const b = $('.stabs [data-tab="news"]', md); if (b) b.click(); });
+      if (cur === 'news') newsSeen($('.stabs [data-tab="news"]', md));
+      if (L.update) updateNews(L.update).then(secs => {
+        const el = $('#sNewsUpd', md);
+        if (!el || !secs.length) return;
+        el.innerHTML = '<div class="wn-upd"><div class="row"><span>Update <b>' + esc(verLabel(L.update.version)) + '</b> is there – not installed yet</span><button class="btn sm pri" id="sNewsInst">Install …</button></div>' + newsList(secs, 'new') + '</div>';
+        $('#sNewsInst', el).addEventListener('click', () => { const u = L.update; closeModal(true); if (u) openUpdate(u); });
+        bindUrls(el);
+      }).catch(() => { /* offline */ });
       $('#sUpd', md).addEventListener('click', async () => {
         const st = $('#sUpdState', md);
         st.innerHTML = '<span class="hint">Checking …</span>';
@@ -3531,12 +4459,15 @@
         devUpdate(false);
       });
       $('#sReload', md).addEventListener('click', reloadPanel);
+      bindChk('#sMemGuard', 'memGuard');
+      const memTxt = () => { const m = memNow(), mb = v => Math.round(v / 1048576); const el = $('#sMem', md); if (el) el.textContent = 'Now: ' + (m.rss ? mb(m.rss) + ' MB in use' : '') + (m.limit ? ' · scripts ' + mb(m.heap) + ' of ' + mb(m.limit) + ' MB' : '') + (MG.level ? ' · ' + (MG.level > 1 ? 'almost full' : 'getting full') : ' · fine'); };
+      memTxt();
       $('#sLog', md).addEventListener('click', () => { const pv = Core.path.join(L.dir, 'library-log-previous.txt'); L.reveal(BB.fs && BB.fs.existsSync(pv) ? pv : Core.path.join(L.dir, 'library-log.txt')); });
       $('#sInfoOut', md).addEventListener('click', () => { closeModal(true); exportInfoAsk(); });
       $('#sInfoIn', md).addEventListener('click', () => { closeModal(true); importInfoAsk(); });
       $('#sCfg', md).addEventListener('click', () => L.openFolder(L.dir));
-      // About: links open in the browser
-      $$('[data-url]', md).forEach(a => a.addEventListener('click', e => { e.preventDefault(); openUrl(a.dataset.url); }));
+      // About, What's new: links open in the browser
+      bindUrls(md);
       // audio track copies
       const trkSize = async () => {
         const el = $('#sTrkSize', md);
@@ -3707,7 +4638,34 @@
   /* ---- AE names in the panel: a folder renamed for After Effects (here or in AE itself) shows that name
      in the left bar, the breadcrumb and the search – the folder on disk keeps its name ---- */
   const AEN = { names: new Map(), t: 0, busy: false, cache: new Map() };
-  function folderLabel(root, rel, diskName) {
+  /* The name a folder is shown with: its name in After Effects, else its own name, tidied (⚙ › General ›
+     Tidy folder names): no ID at the end (Suzume_7d1a172f → Suzume), not the folder above's name again
+     (YourLieInApril_E05 in “Your Lie In April” → E05), spaces for underscores. Only here – disk and AE keep theirs. */
+  function folderLabel(root, rel, disk) {
+    const l = aeLabel(root, rel, disk);
+    if (l !== disk || L.settings.tidyNames === false || !rel) return l;   // library folders themselves keep their name
+    const k = 't|' + fkey(root, rel);
+    if (AEN.cache.has(k)) return AEN.cache.get(k);
+    const up = rel ? (rel.indexOf('/') >= 0 ? rel.slice(0, rel.lastIndexOf('/')).split('/').pop() : ((L.roots.find(r => r.path === root) || {}).name || '')) : '';
+    const t = tidyName(disk, up);
+    AEN.cache.set(k, t);
+    return t;
+  }
+  function tidyName(n, parent) {
+    const noId = x => { const m = /^(.*?)[ _.-]+([0-9a-f]{8})$/i.exec(x); return m && m[1] && /[a-f]/i.test(m[2]) && /\d/.test(m[2]) ? m[1] : x; };
+    let s = noId(String(n));
+    const p = noId(String(parent || '')).toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (p.length >= 3) {
+      // the parent's letters in front, separators ignored: cut them off (if something is left)
+      let i = 0, j = 0;
+      const low = s.toLowerCase();
+      while (i < low.length && j < p.length) { if (/[a-z0-9]/.test(low[i])) { if (low[i] !== p[j]) break; j++; } i++; }
+      if (j === p.length) { const rest = s.slice(i).replace(/^[ _.\-–—:]+/, ''); if (/[a-z0-9]/i.test(rest)) s = rest; }
+    }
+    if (s.indexOf(' ') < 0 && s.indexOf('_') >= 0) s = s.replace(/_+/g, ' ');
+    return s.trim() || String(n);
+  }
+  function aeLabel(root, rel, diskName) {
     const k = fkey(root, rel);
     if (AEN.cache.has(k)) return AEN.cache.get(k);
     let label = diskName;
@@ -3996,8 +4954,8 @@
       if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const tn = e.target.closest('.tn[data-rel]');
       if (!tn || tn.dataset.broken || e.target.closest('.tw')) return;
-      const k = fk(tn.dataset.root, tn.dataset.rel);
-      const list = S.fsel.size > 1 && S.fsel.has(k) ? Array.from(S.fsel).map(fkSplit) : [fkSplit(k)];
+      const k = fk(tn.dataset.root, tn.dataset.top !== undefined ? tn.dataset.top : tn.dataset.rel);
+      const list = S.fsel.size > 1 && S.fsel.has(fk(tn.dataset.root, tn.dataset.rel)) ? Array.from(S.fsel).map(fkSplit) : [fkSplit(k)];
       TD.d = { list, x: e.clientX, y: e.clientY, on: false, id: e.pointerId, el: tn };
     });
     document.addEventListener('pointermove', e => {
@@ -4017,12 +4975,15 @@
       }
       d.g.style.transform = 'translate(' + (zx(e.clientX) + 12) + 'px,' + (zx(e.clientY) + 10) + 'px)';
       const t = treeTarget(e);
-      $$('#tree .tn.aedrop').forEach(x => { if (x !== t) x.classList.remove('aedrop'); });
-      if (t) t.classList.add('aedrop');
+      dropMark(t ? t.row : null, t ? (t.mode === 'into' ? 'aedrop' : 'd' + t.mode) : '');
       const out = !t && outOfVf(e);
       d.g.classList.toggle('no', !t && !out);
       const hint = d.g.querySelector('i');
-      if (hint) hint.textContent = t && t.dataset.coll ? 'only in Library' : out ? 'back to its place' : 'here + in AE, not on disk';
+      const keys = d.list.map(x => fk(x.root, x.rel));
+      if (hint) hint.textContent = !t ? (out ? 'back to its place' : 'here + in AE, not on disk')
+        : t.row.dataset.coll || (t.par && t.par.indexOf('c:') === 0) ? 'only in Library'
+        : t.mode !== 'into' && keys.every(k => parOf(k) === t.par) ? 'new order – only in Library'
+        : 'here + in AE, not on disk';
     });
     const end = e => {
       const d = TD.d;
@@ -4034,10 +4995,11 @@
       setTimeout(() => { S.swallowClick = false; }, 50);
       document.body.classList.remove('treedrag');
       if (d.g) d.g.remove();
-      $$('#tree .tn.aedrop').forEach(x => x.classList.remove('aedrop'));
+      dropMark(null);
       const keys = d.list.map(x => fk(x.root, x.rel));
-      if (t && t.dataset.coll) vfPlace(t.dataset.coll, d.list);
-      else if (t) { vfUnplace(keys); aeMoveFolders(d.list, t.dataset.root, t.dataset.rel); }
+      if (t && t.mode !== 'into') dropBetween(d.list, t);
+      else if (t && t.row.dataset.coll) vfPlace(t.row.dataset.coll, d.list);
+      else if (t) { vfUnplace(keys); aeMoveFolders(d.list, t.row.dataset.root, t.row.dataset.rel); }
       else if (e && e.type === 'pointerup' && outOfVf(e)) { const n = vfUnplace(keys); if (n) toast('Back to its place in the left bar'); }
     };
     document.addEventListener('pointerup', end);
@@ -4050,34 +5012,45 @@
       const el = document.elementFromPoint(e.clientX, e.clientY);
       return !(el && el.closest && el.closest('#tree .tn'));
     }
+    // into a folder (middle of its row), or between two (upper / lower part of a row: before / after it)
     function treeTarget(e) {
-      const el = document.elementFromPoint(e.clientX, e.clientY);
-      const vt = el && el.closest ? el.closest('#tree .tn[data-coll]') : null;
-      if (vt) return vt;
-      const t = el && el.closest ? el.closest('#tree .tn[data-rel]') : null;
-      if (!t || t.dataset.broken) return null;
+      const s = dropSpot(e);
+      if (!s) return null;
+      if (s.row.dataset.coll) return { row: s.row, mode: 'into' };   // My folders: library folders go inside
       // not onto one of the dragged folders or into one of their subfolders (as the left bar shows them)
-      const tk = fk(t.dataset.root, t.dataset.rel);
-      if (TD.d.list.some(s => vDescendants(fk(s.root, s.rel)).has(tk))) return null;
-      return t;
+      const tk = fk(s.row.dataset.root, s.row.dataset.rel);
+      if (TD.d.list.some(x => vDescendants(fk(x.root, x.rel)).has(tk))) return null;
+      if (s.zone === 'into') return { row: s.row, mode: 'into' };
+      const tt = s.row.dataset.top !== undefined ? fk(s.row.dataset.root, s.row.dataset.top) : tk;
+      if (tt !== tk && TD.d.list.some(x => vDescendants(fk(x.root, x.rel)).has(tt))) return null;
+      const par = parOf(tt);
+      // only library folders themselves stand at the top – a subfolder dropped there goes inside instead
+      if (par === 'top' && TD.d.list.some(x => x.rel !== '')) return { row: s.row, mode: 'into' };
+      return { row: s.row, mode: s.zone, par, tk: tt };
     }
   }
   // My folders: drag one onto another to put it inside, onto "My folders" for the top level
   function bindVfDrag(tree) {
     let d = null;
     const TOP = { top: true, classList: { add() {}, remove() {} }, dataset: { vroot: '1' } };
+    // a My folder goes into another one, between two (before / after), or next to the library folders at the top
     const target = e => {
       if (!d) return null;
       const el = document.elementFromPoint(e.clientX, e.clientY);
-      const t = el && el.closest ? el.closest('#tree .tn[data-coll]') : null;
-      if (!t) {
+      const s = dropSpot(e);
+      if (!s) {
         // free space in the left bar: to the top level
         const r = tree.getBoundingClientRect(), inTree = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-        return inTree && !(el && el.closest && el.closest('#tree .tn')) && (vfGet(d.id) || {}).parent ? TOP : null;
+        return inTree && !(el && el.closest && el.closest('#tree .tn')) && (vfGet(d.id) || {}).parent ? { row: TOP, top: true, mode: 'into' } : null;
       }
-      const id = t.dataset.coll;
-      if (id === d.id || vfDesc(d.id).some(x => x.id === id)) return null;
-      return t;
+      if (s.row.dataset.coll) {
+        const id = s.row.dataset.coll;
+        if (id === d.id || vfDesc(d.id).some(x => x.id === id)) return null;
+        return { row: s.row, mode: s.zone, id };
+      }
+      // a library folder at the top: My folders stand above them – this one goes last among them
+      if (parOf(fk(s.row.dataset.root, s.row.dataset.rel)) !== 'top') return null;
+      return { row: s.row, mode: s.zone === 'after' ? 'after' : 'before', lib: true };
     };
     tree.addEventListener('pointerdown', e => {
       if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -4099,8 +5072,7 @@
       }
       d.g.style.transform = 'translate(' + (zx(e.clientX) + 12) + 'px,' + (zx(e.clientY) + 10) + 'px)';
       const t = target(e);
-      $$('#tree .tn.vdrop').forEach(x => { if (x !== t) x.classList.remove('vdrop'); });
-      if (t) t.classList.add('vdrop');
+      dropMark(t && !t.top ? t.row : null, t ? (t.mode === 'into' ? 'vdrop' : 'd' + t.mode) : '');
       d.g.classList.toggle('no', !t);
     });
     const end = e => {
@@ -4111,27 +5083,100 @@
       S.swallowClick = true;
       setTimeout(() => { S.swallowClick = false; }, 50);
       if (cur.g) cur.g.remove();
-      $$('#tree .tn.vdrop').forEach(x => x.classList.remove('vdrop'));
-      if (t) vfMove(cur.id, t.dataset.vroot ? null : t.dataset.coll);
+      dropMark(null);
+      if (!t) return;
+      if (t.top) vfMove(cur.id, null);
+      else if (t.mode === 'into') vfMove(cur.id, t.id);
+      else vfBetween(cur.id, t);
     };
     document.addEventListener('pointerup', end);
     document.addEventListener('pointercancel', end);
   }
 
-  // the AE folders of the library folders in `list` go inside the AE folder of (droot, drel)
-  async function aeMoveFolders(list, droot, drel) {
+  /* ---- dropping into the left bar: where, and the line that shows it ---- */
+  function dropSpot(e) {
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const row = el && el.closest ? el.closest('#tree .tn[data-coll], #tree .tn[data-rel]') : null;
+    if (!row || row.dataset.broken) return null;
+    const r = row.getBoundingClientRect(), f = (e.clientY - r.top) / Math.max(1, r.height);
+    return { row, zone: f < 0.3 ? 'before' : f > 0.7 ? 'after' : 'into' };
+  }
+  function dropMark(row, cls) {
+    $$('#tree .tn.aedrop, #tree .tn.vdrop, #tree .tn.dbefore, #tree .tn.dafter').forEach(x => { if (x !== row || !x.classList.contains(cls)) x.classList.remove('aedrop', 'vdrop', 'dbefore', 'dafter'); });
+    if (row && cls) { row.style.setProperty('--ind', (parseFloat(row.style.paddingLeft) || 8) + 14 + 'px'); row.classList.add(cls); }
+  }
+  // `sibs` with the ones in `keys` moved before / after `anchor`
+  function reordered(sibs, keys, anchor, after) {
+    const rest = sibs.filter(k => keys.indexOf(k) < 0);
+    let i = rest.indexOf(anchor);
+    i = i < 0 ? rest.length : i + (after ? 1 : 0);
+    rest.splice.apply(rest, [i, 0].concat(keys.filter(k => sibs.indexOf(k) >= 0)));
+    return rest;
+  }
+  function setFolderOrder(pkey, list) {
+    if (!L.settings.folderOrder || typeof L.settings.folderOrder !== 'object') L.settings.folderOrder = {};
+    L.settings.folderOrder[pkey] = list;
+  }
+  /* library folders dropped between two folders: they go where those are (in the left bar and in AE, like a drop
+     into their parent) and stand there in that order – the order itself is only in Library (AE sorts by name) */
+  async function dropBetween(list, t) {
+    const keys = list.map(x => fk(x.root, x.rel)), after = t.mode === 'after', par = t.par;
+    if (par.indexOf('c:') === 0) {
+      const id = par.slice(2), c = vfGet(id);
+      if (!c) return;
+      if (!keys.every(k => parOf(k) === par)) vfPlace(id, list);
+      c.folders = reordered((c.folders || []).slice(), keys, t.tk, after);
+      L.saveSettings(); renderTree();
+      return;
+    }
+    if (!keys.every(k => parOf(k) === par)) {
+      vfUnplace(keys);
+      if (!keys.every(k => parOf(k) === par)) {
+        if (par === 'top') await aeMoveFolders(list, null, null, { beside: fkSplit(t.tk) });
+        else { const p = fkSplit(par.slice(2)); await aeMoveFolders(list, p.root, p.rel); }
+      }
+      if (!keys.every(k => parOf(k) === par)) return;   // it could not go there (the toast said why)
+    }
+    if (par === 'top') {
+      const sibs = rootsInOrder().map(r => r.path), paths = list.map(x => x.root);
+      setFolderOrder('', reordered(sibs, paths, fkSplit(t.tk).root, after));
+    } else setFolderOrder(par.slice(2), reordered(vChildren(par.slice(2)), keys, t.tk, after));
+    L.saveSettings();
+    renderTree();
+  }
+  // a My folder dropped between two: into their parent, at that place
+  function vfBetween(id, t) {
+    const c = vfGet(id);
+    if (!c) return;
+    const anchor = t.lib ? null : vfGet(t.id), parent = anchor ? anchor.parent || null : null;
+    if ((c.parent || null) !== parent && !vfMove(id, parent)) return;
+    const arr = vfs(), from = arr.indexOf(c);
+    if (from < 0) return;
+    arr.splice(from, 1);
+    let i = anchor ? arr.indexOf(anchor) : -1;
+    i = i < 0 ? arr.length : i + (t.mode === 'after' ? 1 : 0);
+    arr.splice(i, 0, c);
+    L.saveSettings();
+    renderTree();
+  }
+
+  /* the AE folders of the library folders in `list` go inside the AE folder of (droot, drel) –
+     o.beside: next to that folder instead (same AE parent, the top level if it has none) */
+  async function aeMoveFolders(list, droot, drel, o) {
     let t = JSON.parse(JSON.stringify(L.settings.importMode === 'custom' ? aeTree() : treeFromPattern(L.settings.importPattern || '', null)));
     t = syncTree(t);
     let ix = treeIndex(t);
-    const dn = ix.bySrc.get(fkey(droot, drel));
-    if (!dn) { toast('That folder has no folder of its own in the AE structure (Settings › After Effects).', true); return; }
+    const bn = o && o.beside ? ix.bySrc.get(fkey(o.beside.root, o.beside.rel)) : null;
+    if (o && o.beside && !bn) { toast('That folder has no folder of its own in the AE structure (Settings › After Effects).', true); return; }
+    const dn = bn ? (bn.parent ? ix.byId.get(bn.parent) || null : null) : ix.bySrc.get(fkey(droot, drel));
+    if (!dn && !bn) { toast('That folder has no folder of its own in the AE structure (Settings › After Effects).', true); return; }
     // a selected subfolder of another selected folder moves along with it anyway
     const top = list.filter(s => !list.some(o => o !== s && !(o.root === s.root && o.rel === s.rel) && vDescendants(fk(o.root, o.rel)).has(fk(s.root, s.rel))));
     const done = [], skipped = [];
     for (const s of top) {
       const nm = s.rel ? s.rel.split('/').pop() : (L.roots.find(r => r.path === s.root) || {}).name;
       const sn = ix.bySrc.get(fkey(s.root, s.rel));
-      if (!sn || sn === dn || sn.parent === dn.id) { skipped.push(nm); continue; }
+      if (!sn || sn === dn || (dn ? sn.parent === dn.id : !sn.parent)) { skipped.push(nm); continue; }
       let cyc = false;
       for (let p = dn; p; p = p.parent ? ix.byId.get(p.parent) : null) if (p === sn) { cyc = true; break; }
       if (cyc) { skipped.push(nm); continue; }
@@ -4140,15 +5185,15 @@
         const k = fkey(s.root, s.rel);
         sn.srcs = sn.srcs.filter(x => x !== k);
         t.n = (t.n || 0) + 1;
-        t.nodes.push({ id: 'u' + Date.now().toString(36) + t.n, name: nm, parent: dn.id, srcs: [k] });
+        t.nodes.push({ id: 'u' + Date.now().toString(36) + t.n, name: nm, parent: dn ? dn.id : '', srcs: [k] });
         ix = treeIndex(t);
-      } else sn.parent = dn.id;
+      } else sn.parent = dn ? dn.id : '';
       done.push(folderLabel(s.root, s.rel, nm));
     }
     if (!done.length) { toast(skipped.length ? 'Already there in After Effects.' : 'Nothing to move.'); return; }
     saveTree(t);
     renderTree();
-    const into = nodeChain(t, treeIndex(t), dn).map(x => x.n).join(' › ');
+    const into = dn ? nodeChain(t, treeIndex(t), dn).map(x => x.n).join(' › ') : 'top level';
     toast((done.length > 1 ? done.length + ' folders' : '“' + done[0] + '”') + ' → ' + into + ' (here and in After Effects – on disk nothing changes)');
     if (CEP.available) organizeProject(true);
   }
@@ -4261,7 +5306,9 @@
     const b = $('#qAi');
     if (!b) return;
     b.classList.toggle('on', S.aiMode);
-    b.classList.toggle('busy', L.aiState === 'loading');
+    b.classList.toggle('busy', L.aiLoading);
+    const nb = $('#qName');
+    if (nb) nb.classList.toggle('on', !S.aiMode);
     b.title = S.aiMode ? 'AI search on – describe a scene and press Enter (click: back to name search)' : 'AI search – describe a scene, e.g. “girl crying in the rain”';
   }
   function setAiMode(on) {
@@ -4270,14 +5317,14 @@
     S.aiMode = on;
     closePop();
     const q = $('#q');
-    q.placeholder = on ? 'Describe a scene … ↵' : 'Search …';
+    q.placeholder = on ? 'Describe a scene … ↵' : 'Search';
     document.body.classList.toggle('ai-mode', on);
     if (!on && S.ai) { S.ai = null; S.q = q.value.trim(); renderGrid(); }
     else if (!on) { S.q = q.value.trim(); renderGrid(); }
     else {
       S.q = '';
       renderGrid();
-      L.aiStart().catch(() => {}); // load the model while typing
+      L.aiStart().catch(() => {}); // quick: the model's parts load when needed (the text part while typing)
     }
     renderAiButton();
     renderCrumb();
@@ -4292,6 +5339,7 @@
   // text search, or query = { like: asset } ("similar scenes") / { images: [path] } ("search by picture")
   async function runAiSearch(text, query, label) {
     if (!text && !query) { clearAi(); return; }
+    closeTools();
     if (!S.aiMode) {
       if (!L.aiEnv()) { aiSetupDialog(); return; }
       S.aiMode = true;
@@ -4300,11 +5348,12 @@
     }
     if (query) { $('#q').value = ''; $('.search').classList.remove('has'); }
     renderAiButton();
-    toast(L.aiState === 'ready' ? 'Searching …' : 'Loading the AI model … (first search takes a moment)');
+    toast(text && !query && L.aiParts.text !== 'ready' ? 'Searching … (new words load the AI model first – a few seconds)' : 'Searching …');
     try {
       const dd = L.settings.aiDedupe == null ? 0.95 : +L.settings.aiDedupe;
-      blog('AI search: ' + (text ? '"' + text + '"' : query && query.like ? 'similar to ' + query.like.name : 'by picture') + ' in ' + aiScopeLabel());
-      const hits = await L.aiSearch(text, 600, aiScopeKeys(), query, { dedupe: dd });
+      blog('AI search: ' + (text ? '"' + text + '"' : query && query.like ? 'similar to ' + query.like.name : query && query.likes ? 'character ' + label + ' (' + query.likes.length + ' clips)' : 'by picture') + ' in ' + aiScopeLabel());
+      const ch = query && query.likes && S.activeChar ? S.activeChar : null;
+      const hits = await L.aiSearch(text, ch ? 2500 : 600, aiScopeKeys(), query, { dedupe: dd });
       blog('AI results: ' + hits.length);
       // look-alikes (the opening in every episode …) sit behind the best one: “+3” on its card
       // each clip once: the same file can come from two indexes (a library folder inside another one)
@@ -4319,6 +5368,7 @@
       });
       if (seen.size < hits.length) blog('AI results: ' + (hits.length - seen.size) + ' came twice (same file in two indexes)');
       S.ai = { q: label || text, query: query || null, order, dups, open: new Set(), all: false, nDup, score: new Map(hits.map(h => [h.a.key, h.score])) };
+      if (ch) charResults(ch, hits);
       S.aiBack = null;
       $('#gridwrap').scrollTop = 0;
       renderGrid();
@@ -4346,10 +5396,16 @@
       h += '<p class="hint">' + (env.source === 'amverge' ? 'Using AMVerge\'s Scene Scout environment' : env.source === 'own' ? 'Using the panel\'s own AI' : 'Using your Python') +
         ' · model ' + (env.modelReady ? '<span class="ok">downloaded</span>' : '<span class="bad">not downloaded yet</span>') + '<br><span class="mono">' + esc(env.python) + '</span></p>';
     }
-    if (L.aiState === 'ready' && L.aiInfo) h += '<p class="hint ok">✓ Ready on ' + esc(L.aiInfo.gpu || L.aiInfo.device) + (L.aiLeft ? ' · indexing ' + L.aiLeft + ' clips' : '') + '</p>';
-    else if (L.aiState === 'loading') h += '<p class="hint">Loading the model …</p>';
+    if (L.aiState === 'ready' && L.aiInfo) {
+      const dev = L.aiInfo.gpu || (L.aiInfo.device && L.aiInfo.device !== 'fake' ? L.aiInfo.device : '');
+      const pn = { text: 'words', vision: 'pictures' };
+      const part = k => L.aiParts[k] === 'loading' ? pn[k] + ' (loading …)' : L.aiParts[k] === 'ready' ? pn[k] : '';
+      const inMem = ['text', 'vision'].map(part).filter(Boolean);
+      h += '<p class="hint ok">✓ Ready' + (dev ? ' on ' + esc(dev) : '') + (L.aiLeft ? ' · indexing ' + L.aiLeft + ' clips' : '') + '</p>' +
+        '<p class="hint">' + (inMem.length ? 'Model in memory: ' + inMem.join(', ') : 'Model not in memory – it loads when needed (a few seconds). Characters, similar scenes and words searched before don\'t need it.') + '</p>';
+    } else if (L.aiState === 'loading') h += '<p class="hint">Starting …</p>';
     else if (L.aiState === 'error') h += '<p class="hint bad">' + esc(L.aiError) + '</p>';
-    else h += '<p class="hint">Model not loaded (loads on the first AI search' + (L.settings.aiAutoIndex ? ' or for indexing' : '') + ').</p>';
+    else h += '<p class="hint">Not running – starts in a moment with the first AI search' + (L.settings.aiAutoIndex ? ' or for indexing' : '') + '. The model loads only when needed.</p>';
     return h;
   }
 
@@ -4479,10 +5535,11 @@
     const dev = kind === 'dev';
     const body =
       '<p>Installed: <b>' + esc(verLabel(L.version)) + '</b> → new: <b>' + esc(verLabel(upd.version)) + '</b></p>' +
-      (upd.notes ? '<p class="hint">' + esc(upd.notes) + '</p>' : '') +
+      '<div id="uNews" class="wn">' + (upd.notes ? '<p class="hint">' + esc(upd.notes) + '</p>' : '') + '</div>' +
       (dev ? '<p class="hint bad">This panel runs from a git checkout / linked folder. Update it with <span class="mono">git pull</span>.</p>' : '') +
       (kind === 'readonly' ? '<p class="hint">This copy was installed with the ZXP Installer into a write-protected folder. The update goes into your user folder instead – After Effects uses the newer one, and from then on updates install themselves. Restart After Effects afterwards.</p>' : '') +
       '<div id="uState" class="hint"></div>';
+    updateNews(upd).then(secs => { const el = $('#uNews'); if (el && secs.length) { el.innerHTML = '<h3>What\'s new</h3>' + newsList(secs); bindUrls(el); } }).catch(() => { /* the notes stay */ });
     openModal('Update available', body, [
       { label: 'Later', value: null },
       {
@@ -4517,8 +5574,49 @@
     ]);
   }
 
+  /* ================= What's new ================= */
+  // the panel's CHANGELOG.md as a list per version; an update's own list shows what it brings before it is installed
+  const bindUrls = el => $$('[data-url]', el).forEach(a => { if (a._u) return; a._u = 1; a.addEventListener('click', e => { e.preventDefault(); openUrl(a.dataset.url); }); });
+  function mdInline(t) {
+    return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[^*\w])\*([^*\s](?:[^*]*?[^*\s])?)\*(?![*\w])/g, '$1<i>$2</i>')
+      .replace(/`([^`]+)`/g, '<span class="mono">$1</span>')
+      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="#" data-url="$2">$1</a>');
+  }
+  function newsList(secs, tag) {
+    const cur = Core.shownVer(L.version);
+    return secs.map(x => '<div class="wn-v' + (tag ? ' new' : '') + '"><h4>' + esc(x.dev ? 'In development (dev)' : x.title) +
+      (tag ? '<span class="wn-tag">' + esc(tag) + '</span>' : !L.devChannel && !x.old && x.ver === cur ? '<span class="wn-tag cur">installed</span>' : L.devChannel && x.dev ? '<span class="wn-tag cur">installed</span>' : '') + '</h4>' +
+      '<ul>' + x.items.map(i => '<li' + (/^ {2}/.test(i) ? ' class="sub"' : '') + '>' + mdInline(i.trim()) + '</li>').join('') + '</ul></div>').join('');
+  }
+  function newsHtml(md) {
+    const all = Core.parseChangelog(md).filter(x => x.items.length);
+    if (!all.length) return '<p class="hint">This version has no list of changes.</p>';
+    // what isn't released yet only for the dev channel; the old numbering folded away
+    const now = all.filter(x => !x.old && (!x.dev || L.devChannel)), old = all.filter(x => x.old);
+    return newsList(now) + (old.length ? '<details class="wn-old"><summary>Earlier versions – the old numbering (' + esc(old[old.length - 1].ver || '') + ' – ' + esc(old[0].ver || '') + ')</summary>' + newsList(old) + '</details>' : '');
+  }
+  // what an update brings: the versions in its list that the installed one doesn't have – for the dev channel the new points
+  async function updateNews(upd) {
+    const mine = Core.parseChangelog(L.readChangelog());
+    const theirs = Core.parseChangelog(await L.updateChangelog(upd)).filter(x => !x.old && x.items.length);
+    if (upd.dev) {
+      const had = new Set([].concat.apply([], mine.filter(x => x.dev).map(x => x.items)));
+      return theirs.filter(x => x.dev).map(x => Object.assign({}, x, { items: x.items.filter(i => !had.has(i)) })).filter(x => x.items.length);
+    }
+    const have = new Set(mine.filter(x => !x.dev && !x.old).map(x => x.ver || x.title));
+    return theirs.filter(x => !x.dev && !have.has(x.ver || x.title));
+  }
+  // a dot on the tab until it was looked at once in this version
+  const newsKey = () => L.version + (L.devChannel ? '+' + String(L.settings.devCommit || '').slice(0, 7) : '');
+  const newsUnseen = () => L.settings.newsSeen !== newsKey() && Core.parseChangelog(L.readChangelog()).some(x => x.items.length);
+  function newsSeen(btn) {
+    if (L.settings.newsSeen === newsKey()) return;
+    L.settings.newsSeen = newsKey(); L.saveSettings();
+    $$('.wn-dot').forEach(x => x.remove());
+  }
+
   /* ================= Keyboard ================= */
-  function gridCols() { return G.cols; }
+  function gridCols() { return G.vc || G.cols; }
   function moveSel(d) {
     if (!S.list.length) return;
     let i = S.anchor ? S.list.findIndex(a => a.key === S.anchor) : -1;
@@ -4530,6 +5628,9 @@
     status();
   }
   function onKey(e) {
+    if ($('#cmdk.on')) return;   // the palette's input has its own keys
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!modalOpen()) cmdOpen(); return; }
+    if (QL.a && !modalOpen() && !menuOpen()) { qlKey(e); return; }
     if (window.TFTools && window.TFTools.isOpen()) {
       if (e.key === 'Escape' && (menuOpen() || modalOpen())) { if (menuOpen()) closeMenu(); else if (!$('#modal')._busy) closeModal(null); return; }
       if (!modalOpen() && !menuOpen()) window.TFTools.onKey(e);
@@ -4554,16 +5655,21 @@
       if (e.key === 'ArrowDown' && e.target.id === 'q' && S.list.length) { e.preventDefault(); e.target.blur(); moveSel(0); }
       return;
     }
+    if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(e.shiftKey); return; }
+    if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); undo(true); return; }
+    if (e.key === '?') { e.preventDefault(); showKeys(); return; }
     if (e.key === '/') { e.preventDefault(); $('#q').focus(); return; }
     if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); S.list.forEach(a => S.sel.add(a.key)); paintSel(); status(); return; }
     if (e.key === 'Enter') { e.preventDefault(); const l = selected(); if (l.length) insert(l, l.length === 1 && l[0].type === 'project' ? 'import' : 'insert', undefined, e.ctrlKey || e.metaKey); return; }
     if (e.key.toLowerCase() === 'f' && !mod) { const l = selected(); if (l.length) toggleFav(l); return; }
     if (e.key.toLowerCase() === 'h' && !mod && !e.altKey) { const l = selected(); if (l.length) setHidden(l, !l.every(x => L.isHidden(x))); return; }
+    if (e.key === 'Delete' && !mod && !e.altKey) { const l = selected(); if (l.length) deleteClips(l); return; }
     if (/^[0-5]$/.test(e.key) && !mod && !e.altKey) { const l = selected(); if (l.length) { setRating(l, +e.key); toast(+e.key ? '★'.repeat(+e.key) + ' · ' + plural(l.length, 'asset') : 'Rating removed'); } return; }
     if (e.key.toLowerCase() === 't' && !mod) { const l = selected(); if (l.length) tagsDialog(l); return; }
     if (e.key === ' ') {
       e.preventDefault();
       const a = S.anchor ? L.get(S.anchor) : null;
+      if (a && qlCan(a) && !(P.a && P.a.key === a.key)) { qlOpen(a); return; }
       if (a && canSound(a) && !(P.a && P.a.key === a.key)) playSound(a);
       else if (P.a) playSound(P.a);
       return;
@@ -4572,6 +5678,821 @@
     else if (e.key === 'ArrowLeft') { e.preventDefault(); moveSel(-1); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); moveSel(gridCols()); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveSel(-gridCols()); }
+  }
+
+  /* ================= Duplicates: the same clip more than once in the library =================
+     Same file (size + 3 × 64 KB) – or the same picture: the 10 frames of the hover strips have (nearly) the same
+     fingerprint and the length is the same (another size, codec or quality, a copy in an episode folder …).
+     In each group one is kept: the biggest picture, then the best quality (bytes per second), then the first path. */
+  const DUP = { groups: null, role: null, extra: 0, busy: false, pct: 0, msg: '', miss: 0, scope: null, keepOver: {} };
+  const DUP_COL = ['#4a9eff', '#e6a23c', '#2fbf4a', '#d96bd9', '#e5482f', '#38c4c4'];
+  const popc = x => { x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333); return (((x + (x >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24; };
+  function dupSig(a) {
+    const r = L.lumOf(a);
+    const hs = r && L.lumHashes(r.h);
+    if (!hs) return null;
+    const fr = hs.map((h, i) => ({ hi: parseInt(h.slice(0, 8), 16) | 0, lo: parseInt(h.slice(8), 16) | 0, ok: (r.s[i] || 0) >= 5 }));
+    return fr.filter(f => f.ok).length >= 4 ? fr : null;
+  }
+  function sigDist(p, q) {
+    let n = 0, sum = 0, mx = 0;
+    for (let i = 0; i < Math.min(p.length, q.length); i++) {
+      if (!p[i].ok || !q[i].ok) continue;
+      const d = popc(p[i].hi ^ q[i].hi) + popc(p[i].lo ^ q[i].lo);
+      n++; sum += d; if (d > mx) mx = d;
+    }
+    return n >= 4 ? { mean: sum / n, max: mx } : null;
+  }
+  function dupScopeAssets() {
+    const sc = DUP.scope;
+    let list = L.assets.filter(a => /^(video|sequence|image)$/.test(a.type));
+    if (sc) { const ks = vDescendants(fk(sc.root, sc.rel)); list = list.filter(a => ks.has(fk(aRoot(a), aRel(a)))); }
+    return list;
+  }
+  async function findDups(again) {
+    if (DUP.busy) return;
+    DUP.busy = true; DUP.pct = 0; DUP.msg = '';
+    const upd = () => { if (S.view.kind === 'dups') { renderEmpty(); renderCrumb(); } };
+    upd();
+    try {
+      const all = dupScopeAssets(), vids = all.filter(a => a.type !== 'image');
+      // 1. fingerprints of the clips that don't have one yet (from their hover strips)
+      const todo = vids.filter(a => L.stripFor(a) && !(L.lumOf(a) && L.lumOf(a).h));
+      let done = 0;
+      DUP.msg = todo.length ? 'Looking at ' + plural(todo.length, 'clip') : '';
+      const work = todo.slice();
+      await Promise.all([0, 1, 2, 3, 4, 5].map(async () => {
+        while (work.length) {
+          const a = work.shift();
+          const r = await lumMeasure(a);
+          if (r) L.setLum(a, r);
+          done++;
+          if (done % 25 === 0) { DUP.pct = Math.round(done / todo.length * 70); upd(); }
+        }
+      }));
+      // 2. pictures: the fingerprint of their thumbnail (kept while the panel is open)
+      const imgs = all.filter(a => a.type === 'image' && L.thumbFor(a));
+      DUP.imgH = DUP.imgH || new Map();
+      for (let i = 0; i < imgs.length; i++) {
+        const a = imgs[i], t = L.thumbFor(a), k = t.path + '?' + t.v;
+        if (!DUP.imgH.has(k)) DUP.imgH.set(k, await imgHash(Core.fileUrl(t.path) + '?v=' + t.v));
+        if (i % 40 === 0) { DUP.pct = 70 + Math.round(i / imgs.length * 10); upd(); }
+      }
+      // 3. same files: same size, then the quick hash
+      DUP.msg = 'Comparing files'; DUP.pct = 80; upd();
+      const par = new Map(), find = k => { while (par.get(k) !== k) { par.set(k, par.get(par.get(k))); k = par.get(k); } return k; };
+      const join = (x, y) => { if (!par.has(x)) par.set(x, x); if (!par.has(y)) par.set(y, y); const a = find(x), b = find(y); if (a !== b) par.set(a, b); };
+      const exact = new Set(), bySize = new Map();
+      all.concat([]).forEach(a => { if (a.size > 0 && a.type !== 'sequence') { const l = bySize.get(a.size) || []; l.push(a); bySize.set(a.size, l); } });
+      for (const l of bySize.values()) {
+        if (l.length < 2) continue;
+        const hs = new Map();
+        for (const a of l) { try { const h = await L.quickHash(a.path); const o = hs.get(h); if (o) { join(o.key, a.key); exact.add(a.key); exact.add(o.key); } else hs.set(h, a); } catch (e) { /* unreadable: skip */ } }
+      }
+      // 4. same picture: clips of (nearly) the same length, frame by frame
+      DUP.msg = 'Comparing pictures'; DUP.pct = 90; upd();
+      const sv = [];
+      let miss = 0;
+      for (const a of vids) {
+        const sig = dupSig(a), m = L.meta(a) || {}, dur = a.type === 'sequence' ? (a.seq.count || 0) / 24 : m.dur || 0;
+        if (blankKind(a)) continue;
+        if (!sig || !dur) { if (!L.stripFor(a)) miss++; continue; }
+        sv.push({ a, sig, dur });
+      }
+      sv.sort((p, q) => p.dur - q.dur);
+      for (let i = 0; i < sv.length; i++) {
+        const p = sv[i], tol = Math.max(0.12, p.dur * 0.02);
+        for (let j = i + 1; j < sv.length && sv[j].dur - p.dur <= tol; j++) {
+          const d = sigDist(p.sig, sv[j].sig);
+          if (d && d.mean <= 6 && d.max <= 16) join(p.a.key, sv[j].a.key);
+        }
+      }
+      const iv = imgs.map(a => { const t = L.thumbFor(a); return { a, h: DUP.imgH.get(t.path + '?' + t.v) }; }).filter(x => x.h);
+      for (let i = 0; i < iv.length; i++) for (let j = i + 1; j < iv.length; j++) {
+        if (popc(iv[i].h.hi ^ iv[j].h.hi) + popc(iv[i].h.lo ^ iv[j].h.lo) <= 4) join(iv[i].a.key, iv[j].a.key);
+      }
+      // 5. the groups, the one to keep first
+      const gm = new Map();
+      for (const k of par.keys()) { const r = find(k); const l = gm.get(r) || []; l.push(k); gm.set(r, l); }
+      const score = k => { const a = L.get(k), m = L.meta(a) || {}; return [(m.w || 0) * (m.h || 0), a.size && m.dur ? a.size / m.dur : a.size || 0]; };
+      const groups = Array.from(gm.values()).filter(g => g.length > 1).map(g => {
+        g.sort((x, y) => { const p = score(x), q = score(y); return (q[0] - p[0]) || (q[1] - p[1]) || COLL.compare(L.get(x).path, L.get(y).path); });
+        const over = g.find(k => DUP.keepOver[k]);
+        if (over) { g.splice(g.indexOf(over), 1); g.unshift(over); }
+        return g;
+      });
+      groups.sort((x, y) => COLL.compare(L.get(x[0]).path, L.get(y[0]).path));
+      dupSet(groups, exact);
+      DUP.miss = miss;
+      blog('duplicates: ' + groups.length + ' groups, ' + DUP.extra + ' duplicates' + (miss ? ', ' + miss + ' clips without a strip' : ''));
+      if (again || S.view.kind !== 'dups') toast(groups.length ? plural(DUP.extra, 'duplicate') + ' of ' + plural(groups.length, 'clip') : 'No duplicates found.');
+    } catch (e) { toast('Duplicates: ' + e.message, true); }
+    DUP.busy = false;
+    renderTree();
+    if (S.view.kind === 'dups') renderGrid(true);
+  }
+  // the copies of a clip that stay: the ones picked by hand (several are fine), else the best one
+  function dupKept(g) { const k = g.filter(x => DUP.keepOver[x]); return k.length ? k : [g[0]]; }
+  const dupGroupOf = k => (DUP.groups || []).find(g => g.indexOf(k) >= 0) || null;
+  const dupGoing = g => g ? g.filter(k => dupKept(g).indexOf(k) < 0).map(k => L.get(k)).filter(Boolean) : [];
+  function dupSet(groups, exact) {
+    DUP.groups = groups;
+    DUP.exact = exact || DUP.exact || new Set();
+    DUP.role = new Map();
+    DUP.extra = 0;
+    groups.forEach((g, i) => {
+      const kept = dupKept(g), go = g.length - kept.length;
+      g.forEach(k => DUP.role.set(k, { g: i, keep: kept.indexOf(k) >= 0, exact: DUP.exact.has(k) && DUP.exact.has(kept[0]), n: g.length, nk: kept.length, go }));
+      DUP.extra += go;
+    });
+  }
+  // what tells the copies of a clip apart: size of the picture, file size, folder
+  function dupFacts(a) {
+    const m = L.meta(a) || {};
+    return [m.w ? m.w + '×' + m.h : '', a.size ? bytesTxt(a.size) : '', shortFolder(a)].filter(Boolean).join(' · ');
+  }
+  function dupOpen(k) { setView({ kind: 'dups', g: k }); }
+  function imgHash(url) {
+    return new Promise(res => {
+      const img = new Image();
+      img.onload = () => { try { const h = dhashes(img, 1)[0]; res({ hi: parseInt(h.slice(0, 8), 16) | 0, lo: parseInt(h.slice(8), 16) | 0 }); } catch (e) { res(null); } };
+      img.onerror = () => res(null);
+      img.src = url;
+    });
+  }
+  const dupList = () => (DUP.groups || []).reduce((o, g) => o.concat(dupGoing(g)), []);
+  // Duplicates | Hidden – one place, two lists
+  function cleanSwitch(cur) {
+    const nh = L.hiddenCount();
+    return '<span class="seg big"><span data-act="cleanTab" data-v="dups" class="' + (cur === 'dups' ? 'on' : '') + '">⧉ Duplicates' + (DUP.groups ? ' · ' + DUP.extra : '') + '</span>' +
+      '<span data-act="cleanTab" data-v="hidden" class="' + (cur === 'hidden' ? 'on' : '') + '">◌ Hidden' + (nh ? ' · ' + nh : '') + '</span></span>';
+  }
+  function dupCrumb() {
+    if (S.view.g && dupGroupOf(S.view.g)) return dupGroupCrumb(dupGroupOf(S.view.g));
+    const where = DUP.scope ? '“' + folderLabel(DUP.scope.root, DUP.scope.rel, diskName(DUP.scope.root, DUP.scope.rel)) + '”' : 'the whole library';
+    const scope = '<span class="scope" data-act="dupScope"' + TIP('Where to look') + '>in: ' + esc(where) + ' ▾</span>';
+    if (DUP.busy) return cleanSwitch('dups') + ' ' + scope + ' <span class="hint">– looking … ' + DUP.pct + ' %</span>';
+    if (!DUP.groups) return cleanSwitch('dups') + ' ' + scope;
+    const d = dupList(), nh = d.filter(a => !L.isHidden(a)).length;
+    return cleanSwitch('dups') + ' ' + scope + ' <span class="hint">– ' + (DUP.groups.length ? plural(DUP.extra, 'duplicate') + ' of ' + plural(DUP.groups.length, 'clip') + ' · click a clip to see its copies' : 'none') + '</span>' +
+      (nh ? ' <span data-act="dupHide"' + TIP('All that are not kept are hidden everywhere (the files stay) – ◌ Hidden shows them') + '>Hide all duplicates (' + nh + ')</span>' : '') +
+      (d.length ? ' <span data-act="dupDel" class="bad"' + TIP('Deletes all that are not kept' + (Core.IS_WIN ? ' (to the Recycle Bin)' : '') + ', with their thumbnails') + '>Delete all duplicates …</span>' : '') +
+      ' <span data-act="dupAgain"' + TIP('Look again (after new clips came in)') + '>↻ Look again</span>';
+  }
+  // one clip opened: its copies, which stay, which go
+  function dupGroupCrumb(g) {
+    const kept = dupKept(g), go = dupGoing(g), a = L.get(kept[0]);
+    return '<span data-act="dupBack"' + TIP('Back to all duplicates') + '>← Duplicates</span> <b>' + esc(a ? a.name : '') + '</b>' +
+      ' <span class="hint">– ' + g.length + ' copies: ' + (go.length ? kept.length + ' ' + (kept.length > 1 ? 'stay' : 'stays') + ', ' + go.length + ' ' + (go.length > 1 ? 'go' : 'goes') : 'all stay') + '</span>' +
+      (go.length ? ' <span data-act="dupGDel" class="bad"' + TIP('Deletes the ones marked “goes”' + (Core.IS_WIN ? ' (Recycle Bin)' : '') + ' with their thumbnails') + '>Delete the ' + (go.length > 1 ? go.length + ' duplicates' : 'duplicate') + ' …</span>' : '') +
+      (go.some(x => !L.isHidden(x)) ? ' <span data-act="dupGHide"' + TIP('Hides the ones marked “goes” – the files stay') + '>Hide ' + (go.length > 1 ? 'them' : 'it') + '</span>' : '') +
+      (go.length ? ' <span data-act="dupGKeepAll"' + TIP('They are not the same after all – keep every copy') + '>Keep all</span>' : '') +
+      ' <span data-act="dupGAll" class="bad"' + TIP('Deletes every copy, the ones that stay too') + '>Delete all ' + g.length + ' …</span>';
+  }
+  function dupGroupHide() {
+    const g = dupGroupOf(S.view.g), d = dupGoing(g).filter(a => !L.isHidden(a));
+    if (!d.length) return;
+    setHidden(d, true);
+    renderTree(); renderCrumb();
+  }
+  async function dupGroupDelete(all) {
+    const g = dupGroupOf(S.view.g);
+    if (!g) return;
+    const list = all ? g.map(k => L.get(k)).filter(Boolean) : dupGoing(g);
+    if (list.length) await deleteClips(list);
+  }
+  function dupGroupKeepAll() {
+    const g = dupGroupOf(S.view.g);
+    if (!g) return;
+    g.forEach(k => { DUP.keepOver[k] = true; });
+    dupSet(DUP.groups);
+    renderGrid(true); renderCrumb(); renderTree();
+  }
+  function dupScopeMenu(at) {
+    const go = sc => () => dupIn(sc);
+    showMenu(at, [{ label: 'The whole library', act: go(null) }, { head: 'Library folders' }].concat(L.roots.map(r => ({ label: diskName(r.path, ''), sub: true, act: go({ root: r.path, rel: '' }) })),
+      [{ sep: true }, { label: 'A folder: right-click it › Find duplicates …', dis: true }]));
+  }
+  // the duplicates of the whole library (null) or of a folder
+  function dupIn(sc) {
+    DUP.scope = sc; DUP.groups = null;
+    if (S.view.kind === 'dups') { renderGrid(); findDups(); } else setView({ kind: 'dups' });
+  }
+  // how: 'instead' (only this one stays), 'too' (this one stays as well), 'not' (this one goes after all)
+  function dupKeep(k, how) {
+    const g = dupGroupOf(k);
+    if (!g) return false;
+    const kept = dupKept(g);
+    if (how === 'not') {
+      if (kept.length < 2 || kept.indexOf(k) < 0) { toast('One copy stays – “Delete all …” deletes every copy.'); return false; }
+      kept.forEach(x => { DUP.keepOver[x] = true; });
+      delete DUP.keepOver[k];
+    } else if (how === 'too') {
+      kept.forEach(x => { DUP.keepOver[x] = true; });
+      DUP.keepOver[k] = true;
+    } else {
+      g.forEach(x => { delete DUP.keepOver[x]; });
+      DUP.keepOver[k] = true;
+      g.splice(g.indexOf(k), 1); g.unshift(k);
+    }
+    dupSet(DUP.groups);
+    renderGrid(true); renderCrumb(); renderTree();
+    return true;
+  }
+  function dupHide() {
+    const d = dupList().filter(a => !L.isHidden(a));
+    if (!d.length) return;
+    setHidden(d, true);
+    renderTree(); renderCrumb();
+  }
+  async function dupDelete() {
+    const d = dupList();
+    if (!d.length) return;
+    const inAe = d.filter(a => S.inProj.has(a.key)).length, bytes = d.reduce((t, a) => t + (a.size || 0), 0);
+    const v = await openModal('Delete the duplicates',
+      '<p>' + plural(d.length, 'file') + ' (' + bytesTxt(bytes) + ') ' + (Core.IS_WIN ? 'go to the Recycle Bin' : 'are deleted') + ' – of every clip the copies marked <b>stays</b> stay.</p>' +
+      (inAe ? '<p class="bad"><b>' + inAe + ' of them ' + (inAe > 1 ? 'are' : 'is') + ' used in the open After Effects project</b> – AE will miss ' + (inAe > 1 ? 'them' : 'it') + '.</p>' : '') +
+      '<p class="hint">Not sure? <b>Hide</b> them instead – the files stay.</p>',
+      [{ label: 'Cancel', value: false }, { label: 'Hide them', value: 'hide' }, { label: 'Delete ' + d.length, pri: true, value: true }]);
+    if (v === 'hide') { dupHide(); return; }
+    if (!v) return;
+    await deleteClips(d, true);
+  }
+  function cleanAct(q, a) {
+    if (!a) return;
+    if (q === 'keep' || q === 'keep2') { if (L.isHidden(a)) L.setInfo([a], { hidden: false }); if (dupKeep(a.key, q === 'keep' ? 'instead' : 'too')) toast('“' + a.name + '” stays'); return; }
+    if (q === 'unkeep') { dupKeep(a.key, 'not'); return; }
+    if (q === 'hide' || q === 'show') { setHidden([a], q === 'hide'); renderTree(); renderCrumb(); return; }
+    if (q === 'del') deleteClips([a]);
+  }
+  // a group after deletes: gone clips out, a clip without duplicates is no group any more
+  function dupPrune() {
+    if (!DUP.groups) return;
+    dupSet(DUP.groups.map(g => g.filter(k => L.get(k))).filter(g => g.length > 1));
+    // an opened clip that has no copies left: back to all duplicates
+    if (S.view.kind === 'dups' && S.view.g && !dupGroupOf(S.view.g)) { S.view = { kind: 'dups' }; L.settings.lastView = S.view; }
+  }
+  /* ---- Delete from disk: the files (Recycle Bin on Windows) with what belongs to them – the picture next to a clip
+     (AMVerge's clip_0001.jpg, name.preview.jpg), its preview video; the panel's own thumbnails go with the next scan. ---- */
+  async function deleteClips(list, asked) {
+    list = list.filter(Boolean);
+    if (!list.length) return false;
+    if (!asked && !S.noDelAsk) {
+      const extra = list.reduce((t, a) => t + L.filesOfAsset(a).length - (a.type === 'sequence' ? 0 : 1), 0);
+      const inAe = list.filter(a => S.inProj.has(a.key)).length, bytes = list.reduce((t, a) => t + (a.size || 0), 0);
+      const one = list.length === 1;
+      const v = await openModal(one ? 'Delete “' + esc(list[0].name) + '”' : 'Delete ' + list.length + ' clips',
+        '<p>' + (one ? esc(list[0].file || list[0].name) : plural(list.length, 'clip')) + (bytes ? ' (' + bytesTxt(bytes) + ')' : '') + (Core.IS_WIN ? ' go' + (one ? 'es' : '') + ' to the Recycle Bin' : (one ? ' is' : ' are') + ' deleted') +
+        (extra ? ', with ' + plural(extra, 'picture or preview') + ' next to ' + (one ? 'it' : 'them') + ' (AMVerge thumbnails …)' : '') + ' – their thumbnails in the panel too.</p>' +
+        (inAe ? '<p class="bad"><b>' + inAe + ' of them ' + (inAe > 1 ? 'are' : 'is') + ' used in the open After Effects project.</b></p>' : '') +
+        '<label class="schk"><input type="checkbox" id="delNoAsk"><span>Don\'t ask again until the panel is closed</span></label>',
+        [{ label: 'Cancel', value: false }, { label: 'Delete', pri: true, value: () => ({ ok: true, no: !!(document.getElementById('delNoAsk') || {}).checked }) }]);
+      if (!v || !v.ok) return false;
+      if (v.no) S.noDelAsk = true;
+    }
+    if (P.a && list.some(a => a.key === P.a.key)) stopSound();
+    if (QL.a && list.some(a => a.key === QL.a.key)) qlClose();
+    const r = await L.deleteAssets(list);
+    blog('deleted ' + r.n + ' of ' + r.files + ' files (' + list.length + ' clips)');
+    toast(plural(list.length, 'clip') + (Core.IS_WIN ? ' moved to the Recycle Bin' : ' deleted') + (r.files > list.length ? ' (' + r.n + ' files with their thumbnails)' : '') +
+      (r.gone.length < list.length ? ' · ' + (list.length - r.gone.length) + ' could not be removed (open in another program?)' : ''), r.gone.length < list.length);
+    const gone = new Set(r.gone);
+    list.forEach(a => { if (gone.has(a.key)) S.sel.delete(a.key); });
+    await L.scanAll();
+    dupPrune();
+    // characters: the deleted clips come out, the number of their scenes is counted again
+    charPrune(gone);
+    if (chars().length) charRecount(chars().filter(c => c.last));
+    renderTree();
+    renderGrid(true);
+    return true;
+  }
+
+  /* ================= AI tags in the filter bar (✦ Tags) ================= */
+  function renderAtagBtn() {
+    const b = $('#aTagBtn');
+    if (!b) return;
+    const any = L.settings.autoTagAt || (S.atags && S.atags.size);
+    b.style.display = any || L.settings.aiEnabled ? '' : 'none';
+    const on = S.atags && S.atags.size;
+    b.classList.toggle('on', !!on);
+    b.querySelector('span').textContent = on ? Array.from(S.atags).join(' · ') : 'Tags';
+  }
+  function atagMenu(at) {
+    // how many clips of what is shown (without the AI tag filter itself) have each tag
+    const keep = S.atags; S.atags = new Set();
+    const base = viewAssets();
+    S.atags = keep;
+    const cnt = new Map();
+    for (const a of base) for (const g of L.info(a).atags) cnt.set(g, (cnt.get(g) || 0) + 1);
+    const names = L.autoTagNames.filter(g => cnt.has(g) || S.atags.has(g));
+    const toggle = g => { if (S.atags.has(g)) S.atags.delete(g); else S.atags.add(g); renderAtagBtn(); renderGrid(); };
+    const items = [{ head: '✦ AI tags · here' }];
+    if (!names.length) items.push({ label: L.settings.autoTagAt ? 'No AI tags in this view' : 'No AI tags yet', dis: true });
+    names.forEach(g => items.push({ label: (S.atags.has(g) ? '✓ ' : '\u2003') + g, hint: String(cnt.get(g) || 0), act: () => toggle(g) }));
+    if (S.atags.size) items.push({ label: 'Clear', act: () => { S.atags = new Set(); renderAtagBtn(); renderGrid(); } });
+    items.push({ sep: true });
+    items.push({ label: L._aiTagging ? 'Tagging …' : 'Tag all clips now', hint: 'AI', dis: !!L._aiTagging, act: () => runAutoTag() });
+    items.push({ label: (L.settings.autoTags !== false ? '✓ ' : '\u2003') + 'Tag new clips by themselves', act: () => { L.settings.autoTags = L.settings.autoTags === false; L.saveSettings(); } });
+    showMenu(at, items);
+  }
+  async function runAutoTag() {
+    if (!L.aiEnv()) { aiSetupDialog(); return; }
+    toast('AI tags: looking at every clip in the AI index …');
+    try {
+      const n = await L.aiAutoTag();
+      renderAtagBtn();
+      toast('AI tags: ' + plural(n, 'clip') + ' tagged' + (L.aiLeft ? ' – ' + L.aiLeft + ' clips are still being indexed' : ''));
+    } catch (e) { toast('AI tags failed: ' + e.message, true); }
+  }
+
+  /* ================= Characters: a few clips that show someone → every scene with them (AI) ================= */
+  const chars = () => L.settings.chars || (L.settings.chars = []);
+  async function charNew(list) {
+    const name = await askText('New character', 'Name', '');
+    if (!name) return;
+    const c = { id: 'c' + Date.now().toString(36), name, refs: list.map(a => a.key) };
+    L.settings.chars = chars().concat([c]);
+    L.saveSettings();
+    renderTree();
+    toast('Character “' + name + '” – under ☺ Characters on the left. More clips that show them make it better.');
+    charOpen(c.id);
+  }
+  function charAdd(id, list) {
+    const c = chars().find(x => x.id === id);
+    if (!c) return;
+    const add = list.map(a => a.key).filter(k => c.refs.indexOf(k) < 0);
+    c.refs = c.refs.concat(add);
+    L.saveSettings();
+    renderTree();
+    toast(add.length ? '“' + c.name + '”: ' + plural(c.refs.length, 'clip') + ' show them now' : 'Already part of “' + c.name + '”');
+  }
+  function charOpen(id) {
+    const c = chars().find(x => x.id === id);
+    if (!c) return;
+    const refs = c.refs.map(k => L.get(k)).filter(Boolean);
+    if (!refs.length) { toast('The clips of “' + c.name + '” are not in the library any more.', true); return; }
+    qlClose();
+    if (S.view.kind !== 'chars' || S.view.refs) { S.view = { kind: 'chars' }; L.settings.lastView = S.view; }
+    S.activeChar = id;
+    runAiSearch('', { likes: refs }, '☺ ' + c.name).then(() => { renderTree(); });
+  }
+  /* which results really show them: the scores against the rest (robust z: median and MAD of all scores) –
+     sure ≥ 3.5, likely ≥ 2.3; the clips that define them always */
+  function charZ(c, hits) {
+    const sc = hits.map(h => h.score).sort((x, y) => x - y), med = sc[Math.floor(sc.length / 2)] || 0;
+    const dev = sc.map(x => Math.abs(x - med)).sort((x, y) => x - y), mad = (dev[Math.floor(dev.length / 2)] || 0) * 1.4826 + 1e-4;
+    const z = new Map(hits.map(h => [h.a.key, (h.score - med) / mad]));
+    (c ? c.refs : []).forEach(k => z.set(k, 99));
+    return z;
+  }
+  function charResults(id, hits) {
+    const c = chars().find(x => x.id === id);
+    const z = charZ(c, hits);
+    S.ai.char = { id, name: c ? c.name : '', z };
+    if (c) {
+      const l = charList(S.ai.order);
+      c.last = { n: l.length, eps: new Set(l.map(a => aRoot(a) + '\n' + aRel(a))).size, at: Date.now() };
+      L.saveSettings();
+    }
+  }
+  const CH_LV = { sure: 3.5, likely: 2.3, all: -1e9 };
+  function charList(keys) {
+    const z = S.ai.char.z, min = CH_LV[L.settings.charLevel || 'likely'];
+    const out = keys.map(k => L.get(k)).filter(a => a && (z.get(a.key) == null ? -1e9 : z.get(a.key)) >= min);
+    // by episode: folder by folder, the scenes in their order (natural: E2 before E10, clip_0002 before clip_0010)
+    if ((L.settings.charSort || 'ep') === 'ep') out.sort((p, q) => COLL.compare(aRoot(p) + '/' + aRel(p), aRoot(q) + '/' + aRel(q)) || COLL.compare(p.name, q.name));
+    return out;
+  }
+  // the folders (episodes) of the shown scenes, in the order of the list
+  function charEps() {
+    const out = [], idx = new Map();
+    for (const a of S.list) {
+      const k = aRoot(a) + '\n' + aRel(a);
+      if (!idx.has(k)) { idx.set(k, out.length); out.push({ i: out.length, label: shortFolder(a) || diskName(aRoot(a), aRel(a)), full: aliasPath(a) || aRel(a), n: 0, first: a.key }); }
+      out[idx.get(k)].n++;
+    }
+    return out;
+  }
+  function charCrumb() {
+    const lv = L.settings.charLevel || 'likely', so = L.settings.charSort || 'ep', eps = new Set(S.list.map(a => aRoot(a) + '\n' + aRel(a))).size;
+    const seg = (act, cur, opts) => '<span class="seg">' + opts.map(o => '<span data-act="' + act + '" data-v="' + o[0] + '" class="' + (o[0] === cur ? 'on' : '') + '"' + TIP(o[2]) + '>' + o[1] + '</span>').join('') + '</span>';
+    return '<span data-act="chBack"' + TIP('All characters') + '>← Characters</span> <b>☺ ' + esc(S.ai.char.name) + '</b> <span class="hint">· ' + plural(S.list.length, 'scene') + (eps > 1 ? ' in ' + eps + ' folders' : '') + '</span>' +
+      seg('chLv', lv, [['sure', 'Sure', 'Only scenes where the AI is quite sure it is them'], ['likely', 'Likely', 'Scenes that most likely show them'], ['all', 'All', 'Everything the AI found, also weak matches']]) +
+      seg('chSort', so, [['ep', 'By folder', 'Folder by folder (episode by episode), the scenes in their order'], ['best', 'Best first', 'The surest matches first']]) +
+      ' <span data-act="chEdit"' + TIP('Add the selected clips, rename, delete') + '>Edit ▾</span>';
+  }
+  /* Clips of a character that are deleted come out of it – a character with none left goes too (Ctrl+Z brings it
+     back). gone: the keys just deleted in the panel, or null: every clip that is gone from the library for good. */
+  function charPrune(gone) {
+    const touched = [];
+    for (const c of chars()) {
+      const keep = c.refs.filter(k => !(gone ? gone.has(k) : L.goneForGood(k)));
+      if (keep.length !== c.refs.length) { c.refs = keep; touched.push(c); }
+    }
+    if (!touched.length) return [];
+    const empty = touched.filter(c => !c.refs.length);
+    if (empty.length) {
+      L.settings.chars = chars().filter(c => c.refs.length);
+      if (S.ai && S.ai.char && empty.some(c => c.id === S.ai.char.id)) { S.ai = null; S.activeChar = null; S.view = { kind: 'chars' }; }
+      if (S.view.kind === 'chars' && S.view.refs && empty.some(c => c.id === S.view.refs)) S.view = { kind: 'chars' };
+      toast(empty.length > 1 ? empty.length + ' characters removed – none of their clips are left' : 'Character “' + empty[0].name + '” removed – none of its clips are left');
+    }
+    L.saveSettings();
+    renderTree();
+    if (S.view.kind === 'chars') renderGrid(true);
+    return touched.filter(c => c.refs.length);
+  }
+  // how many scenes each character has, counted again (deleted clips are no scenes any more) – no AI model needed
+  async function charRecount(list) {
+    if (!list.length || !L.aiEnv() || L.settings.aiEnabled === false) return;
+    const dd = L.settings.aiDedupe == null ? 0.95 : +L.settings.aiDedupe, min = CH_LV[L.settings.charLevel || 'likely'];
+    for (const c of list) {
+      const refs = c.refs.map(k => L.get(k)).filter(Boolean);
+      if (!refs.length) continue;
+      try {
+        const hits = await L.aiSearch('', 2500, aiScopeKeys(), { likes: refs }, { dedupe: dd });
+        const z = charZ(c, hits), seen = new Set(), keys = [];
+        hits.forEach(h => { if (!h.dupOf && !seen.has(h.a.key)) { seen.add(h.a.key); keys.push(h.a.key); } });
+        const l = keys.map(k => L.get(k)).filter(a => a && (z.get(a.key) == null ? -1e9 : z.get(a.key)) >= min);
+        c.last = { n: l.length, eps: new Set(l.map(a => aRoot(a) + '\n' + aRel(a))).size, at: Date.now() };
+      } catch (e) { /* counted the next time it is opened */ }
+    }
+    L.saveSettings();
+    if (S.view.kind === 'chars' && !S.ai) renderPacks();
+  }
+  // after a scan: clips of characters that are gone (deleted in Explorer) – a moment later, when it is sure
+  const charAfterScan = debounce(() => {
+    if (L.scanning || !chars().some(c => c.refs.some(k => !L.get(k)))) return;
+    charRecount(charPrune(null));
+    // some may still be on their way to another folder: look once more when that is clear
+    clearTimeout(S.charT);
+    if (chars().some(c => c.refs.some(k => !L.get(k) && L.goneRecently(k)))) S.charT = setTimeout(() => charAfterScan(), 65000);
+  }, 2500);
+  // only the clips that define a character (the ones it was made from and added to it)
+  function charRefsCrumb(id) {
+    const c = chars().find(x => x.id === id);
+    if (!c) return '<span data-act="chBack">← Characters</span>';
+    return '<span data-act="chBack"' + TIP('All characters') + '>← Characters</span> <b>☺ ' + esc(c.name) + '</b> <span class="hint">· ' + plural(S.list.length, 'clip') + ' that define them – right-click one › Doesn\'t show them</span>' +
+      ' <span data-act="chAll" data-id="' + esc(id) + '"' + TIP('Every scene with them (AI)') + '>Show every scene</span>' +
+      ' <span data-act="chEdit"' + TIP('Add the selected clips, rename, delete') + '>Edit ▾</span>';
+  }
+  function charRemove(id, list) {
+    const c = chars().find(x => x.id === id);
+    if (!c) return;
+    const out = new Set(list.map(a => a.key)), left = c.refs.filter(k => !out.has(k));
+    if (!left.length) { toast('A character needs at least one clip – delete the character instead.', true); return; }
+    c.refs = left;
+    L.saveSettings();
+    renderTree(); renderGrid(true);
+    toast('“' + c.name + '”: ' + plural(left.length, 'clip') + ' define them now');
+  }
+  function charMenu(e, id) {
+    const c = chars().find(x => x.id === id);
+    if (!c) return;
+    const sel = selected();
+    showMenu(e, [
+      { label: 'Show every scene with them', act: () => charOpen(id) },
+      { label: 'Add the selected clips' + (sel.length ? ' (' + sel.length + ')' : ''), dis: !sel.length, act: () => charAdd(id, sel) },
+      { label: 'Show the clips that define them (' + c.refs.length + ')', act: () => { S.ai = null; setView({ kind: 'chars', refs: id }); } },
+      { label: 'Rename …', act: async () => { const n = await askText('Rename character', 'Name', c.name); if (n) { c.name = n; if (S.ai && S.ai.char && S.ai.char.id === id) { S.ai.char.name = n; S.ai.q = '☺ ' + n; } L.saveSettings(); renderTree(); renderGrid(true); } } },
+      { sep: true },
+      { label: 'Delete', act: () => { L.settings.chars = chars().filter(x => x.id !== id); L.saveSettings(); if (S.ai && S.ai.char && S.ai.char.id === id) { S.ai = null; S.activeChar = null; } renderTree(); renderGrid(); } }
+    ]);
+  }
+
+  /* ================= Command palette (Ctrl+K): every folder, tool, action – and clips by name ================= */
+  const CK = { items: [], sel: 0, shown: [] };
+  function cmdItems() {
+    const out = [], add = (grp, label, act, o) => out.push(Object.assign({ grp, label, act, low: label.toLowerCase(), low2: (grp + ' ' + label).toLowerCase() }, o || {}));
+    add('Go to', 'All assets', () => setView({ kind: 'all' }));
+    add('Go to', 'Favorites', () => setView({ kind: 'fav' }));
+    add('Go to', 'Recently used', () => setView({ kind: 'recent' }));
+    add('Go to', 'Scene packs', () => setView({ kind: 'packs' }));
+    chars().forEach(c => add('Character', c.name, () => charOpen(c.id), { hint: '☺ ' + c.refs.length }));
+    add('Action', 'AI tags: tag all clips now', runAutoTag);
+    vfs().forEach(c => add('My folder', vfChain(c.id).map(x => x.name).join(' › '), () => setView({ kind: 'coll', id: c.id })));
+    eachFolder((r, n) => { const ch = vChain(r.path, n.rel).map(x => folderLabel(x.root, x.rel, diskName(x.root, x.rel))).join(' › '); add('Folder', ch, () => setView({ kind: 'folder', rootPath: r.path, rel: n.rel })); });
+    [['upscale', 'Upscale'], ['depth', 'Depth map'], ['scenes', 'Scene cut'], ['slowmo', 'Slow motion'], ['sound', 'Sound in space']].forEach(t => add('Tool', t[1], () => { window.TFTools.open(t[0]); markTools(t[0]); }));
+    add('Tool', 'Color correct selected layers', () => colorCorrect(false), { hint: 'beta' });
+    const sel = selected();
+    add('Action', 'Find duplicates in the library', () => dupIn(null));
+    if (L.hiddenCount()) add('Action', 'Show all hidden clips', () => setView({ kind: 'hidden' }));
+    add('Action', 'Undo', () => undo(false), { key: 'Ctrl+Z' });
+    add('Action', 'Redo', () => undo(true), { key: 'Ctrl+Y' });
+    add('Action', L.settings.viewMode === 'list' ? 'Show as cards' : 'Show as list', () => setViewMode(L.settings.viewMode === 'list' ? 'grid' : 'list'));
+    SORTS.forEach(x => add('Action', 'Sort by ' + x[1].toLowerCase(), () => { L.settings.sortBy = x[0]; L.settings.sortRev = false; L.saveSettings(); renderSortBtn(); renderViewBtn(); renderGrid(); }));
+    add('Action', 'AI search', () => setAiMode(true));
+    if (sel.length === 1 && qlCan(sel[0])) add('Action', 'Quick look “' + sel[0].name + '”', () => qlOpen(sel[0]), { key: 'Space' });
+    if (S.view.kind === 'folder') add('Action', 'Find black / empty clips in this folder …', () => findBlank([{ root: S.view.rootPath, rel: S.view.rel }]));
+    add('Action', 'Rescan the library', () => rescan(), { key: 'F5' });
+    add('Action', 'Add library folder …', () => runAct('addLib'));
+    add('Action', 'New folder (only in Library) …', () => runAct('newVf'));
+    add('Action', 'Show / hide the folder bar', () => { L.settings.sidebarOpen = !L.settings.sidebarOpen; L.saveSettings(); applyPrefs(); });
+    add('Action', 'Settings', openSettings);
+    add('Action', 'Keyboard shortcuts', showKeys, { key: '?' });
+    add('Action', 'Reload the panel', reloadPanel);
+    return out;
+  }
+  // a fuzzy match: the letters in order; whole words and starts of words count more
+  function cmdScore(low, q) {
+    if (!q) return 1;
+    const at = low.indexOf(q);
+    if (at >= 0) return 1000 - at + (at === 0 || /[\s›/_-]/.test(low[at - 1]) ? 200 : 0);
+    let i = 0, sc = 0, run = 0;
+    for (let j = 0; j < low.length && i < q.length; j++) {
+      if (low[j] === q[i]) { i++; run++; sc += run * 2 + (j === 0 || /[\s›/_-]/.test(low[j - 1]) ? 6 : 0); } else run = 0;
+    }
+    return i === q.length ? sc : 0;
+  }
+  function cmdOpen() {
+    closeMenu(); hideTip();
+    let el = $('#cmdk');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'cmdk';
+      el.innerHTML = '<div class="ck-box"><input id="ckIn" type="text" spellcheck="false" autocomplete="off" placeholder="Go to a folder, run a tool or an action, find a clip …"><div class="ck-list" id="ckList"></div><div class="ck-foot">↑ ↓ choose · Enter run · Esc close</div></div>';
+      document.body.appendChild(el);
+      el.addEventListener('mousedown', e => { if (e.target === el) cmdClose(); });
+      $('#ckIn', el).addEventListener('input', cmdRender);
+      $('#ckIn', el).addEventListener('keydown', e => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cmdClose(); }
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); CK.sel = Math.max(0, Math.min(CK.shown.length - 1, CK.sel + (e.key === 'ArrowDown' ? 1 : -1))); cmdPaint(); }
+        else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); cmdRun(CK.sel); }
+      });
+      $('#ckList', el).addEventListener('mousemove', e => { const r = e.target.closest('[data-i]'); if (r && +r.dataset.i !== CK.sel) { CK.sel = +r.dataset.i; cmdPaint(); } });
+      $('#ckList', el).addEventListener('click', e => { const r = e.target.closest('[data-i]'); if (r) cmdRun(+r.dataset.i); });
+    }
+    CK.items = cmdItems();
+    el.classList.add('on');
+    const inp = $('#ckIn', el);
+    inp.value = '';
+    cmdRender();
+    inp.focus();
+  }
+  function cmdClose() { const el = $('#cmdk'); if (el) el.classList.remove('on'); }
+  function cmdRender() {
+    const q = $('#ckIn').value.trim().toLowerCase();
+    // the name first; the group in front counts too (“folder c”, “tool sound”)
+    let list = CK.items.map(x => ({ x, sc: Math.max(cmdScore(x.low, q), cmdScore(x.low2, q) * 0.8) })).filter(y => y.sc > 0);
+    if (q) list.sort((a, b) => b.sc - a.sc);
+    list = list.slice(0, 60).map(y => y.x);
+    // clips by name (from 2 letters on): show them in their folder
+    if (q.length >= 2) {
+      const clips = [];
+      for (const a of L.assets) { if (clips.length >= 20) break; if (shown(a) && a.name.toLowerCase().indexOf(q) >= 0) clips.push(a); }
+      clips.forEach(a => list.push({ grp: 'Clip', label: a.name, hint: shortFolder(a), act: () => revealAsset(a) }));
+    }
+    CK.shown = list;
+    CK.sel = 0;
+    let last = '';
+    $('#ckList').innerHTML = list.length ? list.map((x, i) => { const g = x.grp !== last ? '<div class="ck-g">' + esc(x.grp) + '</div>' : ''; last = x.grp; return g + '<div class="ck-i" data-i="' + i + '"><span>' + esc(x.label) + '</span>' + (x.hint ? '<i>' + esc(x.hint) + '</i>' : '') + (x.key ? '<kbd>' + esc(x.key) + '</kbd>' : '') + '</div>'; }).join('') : '<div class="ck-none">Nothing found</div>';
+    cmdPaint();
+  }
+  function cmdPaint() {
+    $$('#ckList .ck-i').forEach(r => r.classList.toggle('on', +r.dataset.i === CK.sel));
+    const r = $('#ckList .ck-i.on');
+    if (r) r.scrollIntoView({ block: 'nearest' });
+  }
+  function cmdRun(i) {
+    const x = CK.shown[i];
+    if (!x) return;
+    cmdClose();
+    blog('command: ' + x.grp + ' › ' + x.label);
+    try { x.act(); } catch (e) { toast(e.message, true); }
+  }
+  // ? – every keyboard shortcut
+  function showKeys() {
+    const K = [
+      ['Panel', [['Ctrl+K', 'Command palette – folders, tools, actions, clips'], ['Ctrl+Z / Ctrl+Y', 'Undo / redo'], ['Ctrl+F or /', 'Search'], ['F5 / Ctrl+R', 'Rescan'], ['?', 'This list']]],
+      ['Clips', [['Space', 'Quick look (sound: play / pause)'], ['Enter', 'Add to the active comp (Ctrl: one after another)'], ['← → ↑ ↓', 'Select the next clip'], ['Ctrl+A', 'Select all'], ['1 – 5 / 0', 'Rating / none'], ['F', 'Favorite'], ['T', 'Tags'], ['H', 'Hide / show'], ['Esc', 'Clear the selection']]],
+      ['Quick look', [['Space', 'Play / pause'], ['← →', 'Clip before / after'], ['I / O', 'In / Out'], ['Enter', 'Add to the comp'], ['Esc', 'Close']]],
+      ['Grid', [['Ctrl + mouse wheel', 'Fewer / more columns'], ['Ctrl + double-click', 'Keep the click order']]],
+      ['Sound in space', [['Space', 'Play / pause'], ['K', 'Position keyframe'], ['Home', 'To the start'], ['Del', 'Delete selected keyframes']]]
+    ];
+    openModal('Keyboard shortcuts', '<div class="keys">' + K.map(g => '<h3>' + esc(g[0]) + '</h3>' + g[1].map(k => '<div class="kr"><kbd>' + esc(k[0]) + '</kbd><span>' + esc(k[1]) + '</span></div>').join('')).join('') + '</div>', [{ label: 'Close', pri: true, value: true }]);
+  }
+
+  /* ================= Quick look (Space): the clip big, with sound =================
+     ← → the clip before / after, Space play / pause, I / O In and Out (saved at once), Enter adds it to the comp,
+     Esc closes. Over the clips like the tools – the left bar stays. */
+  const QL = { a: null, el: null, raf: 0 };
+  const qlCan = a => !!a && /^(video|image|sequence)$/.test(a.type);
+  function qlEl() {
+    if (QL.el) return QL.el;
+    const el = document.createElement('div');
+    el.id = 'ql';
+    ($('#main') || document.body).appendChild(el);
+    el.addEventListener('click', e => { const b = e.target.closest('[data-q]'); if (b) qlAct(b.dataset.q); });
+    el.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); });
+    el.addEventListener('wheel', e => e.stopPropagation(), { passive: true });
+    QL.el = el;
+    return el;
+  }
+  function qlOpen(a) {
+    if (!qlCan(a)) return;
+    closeTools();
+    const el = qlEl();
+    qlStop();
+    QL.a = a;
+    const m = L.meta(a) || {}, D = durOf(a, m), i = S.list.findIndex(x => x.key === a.key);
+    const playable = a.type === 'video' && L.clipPlayable(a, m), pv = !playable && a.type !== 'image' ? L.previewFor(a) : null;
+    const src = playable ? a.path : pv ? pv.path : null, st = !src && a.type !== 'image' ? L.stripFor(a) : null, th = L.thumbFor(a);
+    if (!src && !st && a.type !== 'image' && L.canPreview(a)) L.requestPreview(a);
+    const info = [shortFolder(a), m.w ? m.w + '×' + m.h : '', m.fps ? Math.round(m.fps * 100) / 100 + ' fps' : '', D ? fmtDur(D) : '', (m.codec || '').toUpperCase(), a.size ? fmtBytes(a.size) : ''].filter(Boolean).join(' · ');
+    const img = a.type === 'image' ? (/^(png|jpe?g|gif|webp|bmp|svg)$/i.test(a.ext) ? Core.fileUrl(a.path) : th ? Core.fileUrl(th.path) + '?v=' + th.v : '') : '';
+    el.innerHTML = '<div class="ql-head"><b>' + esc(a.name) + '</b><span>' + esc(info) + '</span><span class="sp"></span>' +
+      '<button class="ib" data-q="prev" data-tip="Clip before (←)">◀</button><span class="ql-n mono">' + (i + 1) + ' / ' + S.list.length + '</span><button class="ib" data-q="next" data-tip="Clip after (→)">▶</button>' +
+      '<button class="ib" data-q="close" data-tip="Close (Esc or Space on a paused clip)">✕</button></div>' +
+      '<div class="ql-view">' + (src ? '<video id="qlV" src="' + esc(Core.fileUrl(src)) + '" preload="auto" playsinline loop></video>'
+        : st ? '<div class="ql-strip" id="qlS" style="background-image:url(&quot;' + esc(Core.fileUrl(st.path)) + '?v=' + st.v + '&quot;);background-size:' + (st.n * 100) + '% 100%"></div>'
+        : img ? '<img src="' + esc(img) + '" alt="">' : '<div class="io-none">No picture yet</div>') + '</div>' +
+      // like In / Out: the bar over the whole width with its two handles, under it the times – nothing moves when In / Out change
+      (a.type === 'image' ? '' : '<div class="ql-tl"><div class="io-bar" id="qlBar" data-tip="Click or drag: look through the clip · drag the handles: In and Out"><div class="io-sel" id="qlSel"></div><i class="io-ph" id="qlPh"></i>' +
+        (TRIMMABLE.test(a.type) ? '<i class="io-h" id="qlHi"></i><i class="io-h" id="qlHo"></i>' : '') + '</div></div>' +
+        '<div class="ql-bar"><button class="btn sm ql-play" data-q="play" id="qlPlay"' + (src ? '' : ' disabled') + ' data-tip="Play / pause (Space)">▶</button><span class="mono ql-t" id="qlT"></span><span class="sp"></span>' +
+        (TRIMMABLE.test(a.type) ? '<button class="btn sm" data-q="in" data-tip="In = where you are (I)">In here</button><input type="text" class="mono ql-tc" id="qlIn" spellcheck="false" data-tip="In – type a time (m:ss.ff) and Enter">' +
+          '<span class="ql-dash">–</span><input type="text" class="mono ql-tc" id="qlOut" spellcheck="false" data-tip="Out – type a time and Enter"><button class="btn sm" data-q="out" data-tip="Out = where you are (O)">Out here</button>' +
+          '<span class="hint ql-len" id="qlLen"></span><button class="btn sm" data-q="whole" data-tip="The whole clip again (clears In / Out)">Whole clip</button>' : '') +
+        '<span class="sp"></span><button class="btn sm pri" data-q="add" data-tip="Add to the active comp (Enter)">Add to comp</button></div>');
+    el.classList.add('on');
+    const g = $('#gridwrap');
+    if (g) el.style.left = g.offsetLeft + 'px';
+    QL.D = D; QL.ph = 0; QL.v = $('#qlV', el); QL.st = st; QL.drag = null;
+    QL.fd = 1 / (a.type === 'sequence' ? (seqFps(a) || m.fps || 24) : (m.fps || 24));
+    const bar = $('#qlBar', el);
+    if (bar) bar.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || !QL.D) return;
+      e.preventDefault();
+      const r = bar.getBoundingClientRect(), at = ev => Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * QL.D;
+      const what = e.target.id === 'qlHi' ? 'in' : e.target.id === 'qlHo' ? 'out' : 'ph';
+      if (QL.v && !QL.v.paused) QL.v.pause();
+      // a handle: the new In / Out while dragging, saved when let go
+      if (what !== 'ph') QL.drag = qlIo().slice();
+      const mv = ev => { const t = at(ev); if (what === 'ph') { qlSeek(t); return; } qlSetIo(what, t, true); qlSeek(what === 'in' ? QL.drag[0] : QL.drag[1]); };
+      const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); if (QL.drag) { const d = QL.drag; QL.drag = null; qlSaveIo(d); } };
+      window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+      mv(e);
+    });
+    const typed = (id, k) => { const x = $(id, el); if (x) x.addEventListener('change', ev => { const t = tcParse(ev.target.value); if (t >= 0) qlSetIo(k, t); ev.target.blur(); qlPaint(); }); };
+    typed('#qlIn', 'in'); typed('#qlOut', 'out');
+    if (QL.v) {
+      QL.v.volume = L.settings.playerVolume == null ? 0.8 : L.settings.playerVolume;
+      QL.v.addEventListener('play', () => { $('#qlPlay').textContent = '❚❚'; qlTick(); });
+      QL.v.addEventListener('pause', () => { $('#qlPlay').textContent = '▶'; });
+      QL.v.addEventListener('loadedmetadata', () => { if (!QL.D) QL.D = QL.v.duration; qlPaint(); });
+      const io = L.info(a).io;
+      QL.v.addEventListener('loadeddata', () => { if (io && QL.a === a) qlSeek(io[0]); QL.v.play().catch(() => {}); }, { once: true });
+    }
+    qlPaint();
+  }
+  function qlClose() { qlStop(); QL.a = null; if (QL.el) { QL.el.classList.remove('on'); QL.el.innerHTML = ''; } }
+  function qlStop() { cancelAnimationFrame(QL.raf); if (QL.v) { try { QL.v.pause(); QL.v.removeAttribute('src'); QL.v.load(); } catch (e) { /* ignore */ } } QL.v = null; }
+  function qlTick() { cancelAnimationFrame(QL.raf); const f = () => { if (!QL.v || QL.v.paused) return; QL.ph = QL.v.currentTime; qlPaint(); QL.raf = requestAnimationFrame(f); }; f(); }
+  function qlSeek(t) {
+    QL.ph = Math.max(0, Math.min(QL.D || 0, t));
+    if (QL.v) { try { QL.v.currentTime = Math.min(QL.ph, Math.max(0, (QL.v.duration || QL.D) - 0.001)); } catch (e) { /* not ready */ } }
+    qlPaint();
+  }
+  // In / Out now: while a handle is dragged the dragged one, else the saved one (or the whole clip)
+  const qlIo = () => QL.drag || L.info(QL.a).io || [0, QL.D || 0];
+  function qlSetIo(k, t, live) {
+    const D = QL.D || 0, fd = QL.fd || 1 / 24, snap = x => Math.max(0, Math.min(D, Math.round(x / fd) * fd));
+    const io = (QL.drag || qlIo()).slice();
+    if (k === 'in') { io[0] = snap(Math.min(t, D - fd)); if (io[1] <= io[0]) io[1] = Math.min(D, io[0] + fd); }
+    else { io[1] = snap(Math.max(t, fd)); if (io[0] >= io[1]) io[0] = Math.max(0, io[1] - fd); }
+    if (live) { QL.drag = io; qlPaint(); } else qlSaveIo(io);
+  }
+  function qlSaveIo(io) {
+    const D = QL.D || 0;
+    L.setInfo([QL.a], { io: io[0] <= 0.001 && io[1] >= D - (QL.fd || 0.04) / 2 ? null : [io[0], io[1]] });
+    qlPaint();
+  }
+  function qlPaint() {
+    const el = QL.el, a = QL.a;
+    if (!el || !a || !$('#qlBar', el)) return;
+    const D = QL.D || 0, saved = L.info(a).io, io = qlIo(), part = !!QL.drag || !!saved, pc = t => (D ? t / D * 100 : 0) + '%';
+    $('#qlPh', el).style.left = pc(QL.ph);
+    const sel = $('#qlSel', el);
+    sel.style.left = pc(io[0]); sel.style.width = pc(io[1] - io[0]);
+    sel.classList.toggle('whole', !part);
+    const hi = $('#qlHi', el), ho = $('#qlHo', el);
+    if (hi) { hi.style.left = pc(io[0]); ho.style.left = pc(io[1]); }
+    $('#qlT', el).textContent = tcOf(QL.ph) + ' / ' + tcOf(D);
+    const fi = $('#qlIn', el), fo = $('#qlOut', el), ln = $('#qlLen', el);
+    if (fi && document.activeElement !== fi) fi.value = tcOf(io[0]);
+    if (fo && document.activeElement !== fo) fo.value = tcOf(io[1]);
+    if (ln) ln.textContent = part ? 'part: ' + fmtDur(io[1] - io[0]) : 'whole clip';
+    const sp = $('#qlS', el);
+    if (sp && QL.st && D) sp.style.backgroundPosition = (QL.st.n > 1 ? Math.min(QL.st.n - 1, Math.floor(QL.ph / D * QL.st.n)) / (QL.st.n - 1) * 100 : 0) + '% 0';
+  }
+  function qlAct(q) {
+    const a = QL.a;
+    if (!a) return;
+    if (q === 'close') qlClose();
+    else if (q === 'prev' || q === 'next') { moveSel(q === 'prev' ? -1 : 1); const b = S.anchor ? L.get(S.anchor) : null; if (b && qlCan(b) && b.key !== a.key) qlOpen(b); }
+    else if (q === 'play') { if (QL.v) { if (QL.v.paused) QL.v.play().catch(() => {}); else QL.v.pause(); } }
+    else if (q === 'in' || q === 'out') {
+      if (!TRIMMABLE.test(a.type) || !QL.D) return;
+      qlSetIo(q, QL.ph);
+    }
+    else if (q === 'whole') { L.setInfo([a], { io: null }); qlPaint(); }
+    else if (q === 'add') { qlClose(); insert([a], 'insert'); }
+  }
+  function qlKey(e) {
+    const k = e.key;
+    // typing a time into In / Out
+    if ((e.target.tagName || '').toLowerCase() === 'input') { if (k === 'Enter' || k === 'Escape') e.target.blur(); return; }
+    if (k === ',' || k === '.') { e.preventDefault(); if (QL.v && !QL.v.paused) QL.v.pause(); qlSeek(QL.ph + (k === ',' ? -1 : 1) * (QL.fd || 1 / 24)); return; }
+    if (k === 'Escape') { qlClose(); return; }
+    if (k === ' ') { e.preventDefault(); if (QL.v) qlAct('play'); else qlClose(); return; }
+    if (k === 'ArrowLeft' || k === 'ArrowUp') { e.preventDefault(); qlAct('prev'); return; }
+    if (k === 'ArrowRight' || k === 'ArrowDown') { e.preventDefault(); qlAct('next'); return; }
+    if (k === 'i' || k === 'I') { qlAct('in'); return; }
+    if (k === 'o' || k === 'O') { qlAct('out'); return; }
+    if (k === 'Enter') { e.preventDefault(); qlAct('add'); return; }
+  }
+
+  /* ================= Undo (Ctrl+Z) / Redo (Ctrl+Y, Ctrl+Shift+Z) =================
+     What you did in the panel: ratings, labels, tags, hidden, In / Out, favorites, My folders, scene packs,
+     filters, the order and the places of folders (left bar and the AE structure). Files on disk (delete,
+     import, scene cut …) are not part of it. Every change is a snapshot of that state; changes within a moment
+     (several keys in a row) are one step. */
+  const UNDO = { past: [], future: [], cur: null, t: 0, busy: false };
+  const UKEYS = ['favorites', 'collections', 'packs', 'folderOrder', 'aeTree', 'importMode', 'filters', 'chars'];
+  // a character's last search result (how many scenes) is no step of its own
+  const noLast = cs => cs && cs.map(c => { if (!c || !c.last) return c; const x = Object.assign({}, c); delete x.last; return x; });
+  function undoSnap() { const o = {}; UKEYS.forEach(k => { o[k] = k === 'chars' ? noLast(L.settings[k]) : L.settings[k]; }); return { s: JSON.stringify(o), i: L.infoSnapshot() }; }
+  function undoStart() {
+    UNDO.cur = undoSnap();
+    const save = L.saveSettings.bind(L);
+    L.saveSettings = function () { save(); undoLater(); };
+    L.on('info', undoLater);
+  }
+  // a step is closed 350 ms after its first change (not after the last one: background saves would keep it open)
+  function undoLater() { if (UNDO.busy || !UNDO.cur || UNDO.t) return; UNDO.t = setTimeout(undoCommit, 350); }
+  function undoCommit() {
+    clearTimeout(UNDO.t); UNDO.t = 0;
+    if (UNDO.busy || !UNDO.cur) return;
+    const now = undoSnap();
+    if (now.s === UNDO.cur.s && now.i === UNDO.cur.i) return;
+    UNDO.past.push({ snap: UNDO.cur, what: undoWhat(UNDO.cur, now) });
+    UNDO.future = [];
+    UNDO.cur = now;
+    // at most 40 steps and ~30 M characters of them
+    let size = 0;
+    for (let i = UNDO.past.length - 1; i >= 0; i--) {
+      size += UNDO.past[i].snap.s.length + UNDO.past[i].snap.i.length;
+      if (i < UNDO.past.length - 40 || size > 3e7) { UNDO.past.splice(0, i + 1); break; }
+    }
+  }
+  function undoWhat(a, b) {
+    const out = [];
+    if (a.i !== b.i) {
+      const x = JSON.parse(a.i), y = JSON.parse(b.i), f = { r: 0, c: 0, t: 0, h: 0, io: 0, a: 0 };
+      let n = 0;
+      new Set(Object.keys(x).concat(Object.keys(y))).forEach(k => {
+        const p = x[k] || {}, q = y[k] || {};
+        let ch = false;
+        for (const g in f) if (JSON.stringify(p[g]) !== JSON.stringify(q[g])) { f[g]++; ch = true; }
+        if (ch) n++;
+      });
+      const names = { r: 'rating', c: 'label', t: 'tags', h: 'hide / show', io: 'In / Out', a: 'AI tags' };
+      const what = Object.keys(f).filter(g => f[g]).map(g => names[g]);
+      if (what.length) out.push(what.join(', ') + ' · ' + plural(n, 'clip'));
+    }
+    if (a.s !== b.s) {
+      const x = JSON.parse(a.s), y = JSON.parse(b.s), what = [];
+      const names = { favorites: 'favorites', collections: 'My folders', packs: 'scene packs', folderOrder: 'folder order', aeTree: 'folders (left bar / AE)', importMode: 'folders (left bar / AE)', filters: 'filters', chars: 'characters' };
+      UKEYS.forEach(k => { if (JSON.stringify(x[k]) !== JSON.stringify(y[k]) && what.indexOf(names[k]) < 0) what.push(names[k]); });
+      if (what.length) out.push(what.join(', '));
+    }
+    return out.join(' · ') || 'change';
+  }
+  function undo(redo) {
+    if (UNDO.t) undoCommit();
+    const from = redo ? UNDO.future : UNDO.past, to = redo ? UNDO.past : UNDO.future;
+    const step = from.pop();
+    if (!step) { toast(redo ? 'Nothing to redo' : 'Nothing to undo'); return; }
+    to.push({ snap: UNDO.cur, what: step.what });
+    const treeWas = JSON.stringify((JSON.parse(UNDO.cur.s) || {}).aeTree);
+    UNDO.busy = true;
+    try {
+      const o = JSON.parse(step.snap.s);
+      const lastOf = new Map((L.settings.chars || []).filter(c => c && c.last).map(c => [c.id, c.last]));
+      UKEYS.forEach(k => { if (o[k] === undefined) delete L.settings[k]; else L.settings[k] = o[k]; });
+      if (L.settings.chars) L.settings.chars = L.settings.chars.map(c => c && lastOf.has(c.id) ? Object.assign({}, c, { last: lastOf.get(c.id) }) : c);
+      if (step.snap.i !== UNDO.cur.i) L.infoRestore(step.snap.i);
+      UNDO.cur = step.snap;
+      L.saveSettings();
+    } finally { UNDO.busy = false; }
+    labelsChanged();
+    if (S.view.kind === 'coll' && !vfGet(S.view.id)) S.view = { kind: 'all' };
+    if (S.view.kind === 'pack' && !packGet(S.view.id)) S.view = { kind: 'packs' };
+    render(true);
+    if (CEP.available && treeWas !== JSON.stringify(L.settings.aeTree)) organizeProject(true);
+    blog((redo ? 'redo: ' : 'undo: ') + step.what);
+    toast((redo ? 'Redone: ' : 'Undone: ') + step.what);
   }
 
   /* ================= Rating, labels, tags, collections ================= */
@@ -4851,5 +6772,5 @@
   }
 
   // for tests
-  window.__tfrog = { S, get L() { return L; }, render, insert, segsFor, refreshAeNames, aeTree, refreshInProject, editFilter, tagsDialog, importPackFile };
+  window.__tfrog = { S, get L() { return L; }, MG, memCheck, memRestore, UNDO, render, insert, segsFor, refreshAeNames, aeTree, refreshInProject, editFilter, tagsDialog, importPackFile, openSettings, openUpdate, status };
 })();

@@ -12,18 +12,32 @@
   </button>
   <div class="search">
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
-    <input id="q" type="text" placeholder="Search …" spellcheck="false" autocomplete="off">
+    <input id="q" type="text" placeholder="Search" spellcheck="false" autocomplete="off">
     <button class="x" id="qx" title="Clear search">×</button>
-    <button class="ai" id="qAi" title="AI search – describe a scene">✦ AI</button>
   </div>
+  <div class="qmode" id="qMode">
+    <button id="qName" class="on" title="Search by name, tag and folder (Ctrl+F)">Name</button>
+    <button id="qAi" title="AI search – describe a scene, e.g. “girl crying in the rain”"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 1.5 9.4 6.6 14.5 8 9.4 9.4 8 14.5 6.6 9.4 1.5 8 6.6 6.6z"/></svg>AI</button>
+  </div>
+  <span class="sp"></span>
+  <div class="tgrp" id="toolBar">
+    <button class="tbt" data-tool="upscale" data-tip="Upscale – AI, 2× or 4× (anime models)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6V2h4M14 10v4h-4M2 2l5 5M14 14l-5-5"/></svg><span>Upscale</span></button>
+    <button class="tbt" data-tool="depth" data-tip="Depth map – AI, for fog, depth of field, 3D camera moves"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 14.2 5 8 8.2 1.8 5z"/><path d="M1.8 8 8 11.2 14.2 8M1.8 11 8 14.2 14.2 11"/></svg><span>Depth map</span></button>
+    <button class="tbt" data-tool="scenes" data-tip="Scene cut – AI finds the cuts of an episode and makes one clip per scene"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.5 10.6 12 2M10.5 10.6 4 2"/></svg><span>Scene cut</span></button>
+    <button class="tbt" data-tool="slowmo" data-tip="Slow motion – AI frame interpolation for anime"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="11.5" cy="8" r="3"/><circle cx="6" cy="8" r="2.2" opacity=".6"/><circle cx="2.2" cy="8" r="1.4" opacity=".35"/></svg><span>Slow motion</span></button>
+    <button class="tbt" data-tool="sound" data-tip="Sound in space – phone, radio, next room, church … and where the sound is"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="1.6"/><path d="M5.2 5.2a4 4 0 0 0 0 5.6M10.8 5.2a4 4 0 0 1 0 5.6M3.1 3.1a7 7 0 0 0 0 9.8M12.9 3.1a7 7 0 0 1 0 9.8"/></svg><span>Sound in space</span></button>
+    <button class="tbt" data-tool="packs" data-tip="Scene packs – clips with their tags and thumbnails in one file, to share"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="4.5" width="12" height="9" rx="1"/><path d="M4 4.5V3h8v1.5M5.5 2.5V1.5h5v1"/></svg><span>Scene packs</span></button>
+  </div>
+  <button class="tb" id="btnTools" title="All tools, color correct, scene packs">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 13.5 10 6"/><path d="M11.5 1.5v2M11.5 7.5v2M8.5 4.5h-2M16.5 4.5h-2M13.6 2.4l-1 1M10.4 5.6l-1 1M13.6 6.6l-1-1"/></svg><span>Tools</span><i>▾</i>
+  </button>
+  <span class="sp"></span>
   <div class="cols" title="Columns (Ctrl + mouse wheel over the grid)">
     <button id="colMinus" title="Fewer columns">−</button><span id="colLbl">4 cols</span><button id="colPlus" title="More columns">+</button>
   </div>
+  <button class="ib" id="btnView" title="List with details"></button>
   <button class="ib" id="btnAdd" title="Add">
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10"/></svg>
-  </button>
-  <button class="ib" id="btnTools" title="Tools – upscale, depth map, sound in space">
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 13.5 10 6"/><path d="M11.5 1.5v2M11.5 7.5v2M8.5 4.5h-2M16.5 4.5h-2M13.6 2.4l-1 1M10.4 5.6l-1 1M13.6 6.6l-1-1"/></svg>
   </button>
   <button class="ib" id="btnRefresh" title="Rescan (F5)">
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/></svg>
@@ -41,7 +55,9 @@
   <button data-t="audio">Audio</button>
   <button data-t="other">AEP/FFX</button>
   <span id="fchips"></span>
+  <button class="atg" id="aTagBtn" title="AI tags – filter by what the clips show (night, rain, close-up …)"><b>✦</b><span>Tags</span><i>▾</i></button>
   <span class="sp"></span>
+  <button class="srt" id="sortBtn" title="Sort the clips"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5v11M1.8 11.3 4 13.5l2.2-2.2M8.5 4h6M8.5 8h4.5M8.5 12h3"/></svg><span>Folder &amp; name</span><i>↑</i></button>
   <label class="tg" id="recLbl" data-tip="Also show what is in the subfolders of this folder. Remembered per folder – its subfolders take the same setting unless you set them differently."><input type="checkbox" id="rec"> Subfolders</label>
 </nav>
 
@@ -49,9 +65,14 @@
   <aside id="side"><div id="tree"></div></aside>
   <div id="resizer" title="Drag: width · double-click: hide"></div>
   <section id="gridwrap">
-    <div id="crumb"></div>
+    <div id="topbar">
+      <div id="crumb"></div>
+      <div id="chbar"></div>
+      <div id="lhead"></div>
+    </div>
     <div id="grid"><div id="gridIn"></div></div>
     <div id="packs"></div>
+    <div id="chars"></div>
     <div id="empty"></div>
     <div id="dropzone"><div><span>Drop files here</span><b id="dzTarget"></b></div></div>
   </section>
@@ -68,6 +89,7 @@
 </div>
 <footer id="status">
   <span id="stLeft"></span>
+  <span id="stJobs" data-tip="Tools at work – they go on with the tools closed. Click: open, stop, the queue"></span>
   <div id="stProg"><span id="pgTxt"></span><span id="pgBar"><i></i></span><button id="pgPause" data-tip="Pause">❚❚</button><button id="pgSpeed" data-tip="Speed">Fast</button><button id="pgStop" data-tip="Stop – the rest is made later (right-click a library folder › Thumbnails to continue)">✕</button></div>
   <span id="stRight"></span>
 </footer>

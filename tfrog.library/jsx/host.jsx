@@ -402,7 +402,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.19.0";
+var TFLIB_HOST_VERSION = "1.20.0";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -718,7 +718,8 @@ function _tfCompMix(c, o) {
 /* What Sound in space works on: the first selected layer with sound in the active comp – a file, or a pre-comp (then
    its sound is listed piece by piece, see above). Nothing selected there: footage or a comp selected in the Project panel. */
 function tfLib_soundSource() {
-    var comp = _tfActiveComp(), sel, i, L, src, o, noSnd = 0;
+    // every selected layer with sound (clips and pre-comps) – the panel plays the first, exports all of them
+    var comp = _tfActiveComp(), sel, i, L, src, o, noSnd = 0, items = [];
     try {
         sel = comp ? comp.selectedLayers : [];
         for (i = 0; i < sel.length; i++) {
@@ -729,25 +730,27 @@ function tfLib_soundSource() {
             if (L.hasAudio !== true) { noSnd++; continue; }
             o = { comp: comp.id, layer: L.index, layerName: L.name };
             try { o.lid = L.id; o.lin = L.inPoint; o.lout = L.outPoint; o.lst = L.startTime; o.lsx = L.stretch; o.remap = !!L.timeRemapEnabled; } catch (e2) {}
-            if (src instanceof CompItem) return _tfJSON({ ok: true, item: _tfCompMix(src, o) });
+            if (src instanceof CompItem) { items.push(_tfCompMix(src, o)); continue; }
             if (src instanceof FootageItem) {
                 try { if (!src.file) continue; } catch (e3) { continue; }
                 o.kind = 'file';
-                return _tfJSON({ ok: true, item: _tfSrcInfo(src, o) });
+                items.push(_tfSrcInfo(src, o));
             }
         }
-        if (sel.length) return _tfJSON({ ok: true, item: null, why: noSnd ? 'The selected layer has no sound.' : 'Select a layer with sound (a clip or a pre-comp).' });
+        if (items.length) return _tfJSON({ ok: true, item: items[0], items: items });
+        if (sel.length) return _tfJSON({ ok: true, item: null, items: [], why: noSnd ? 'The selected layer has no sound.' : 'Select a layer with sound (a clip or a pre-comp).' });
         sel = app.project.selection;
         for (i = 0; i < sel.length; i++) {
             src = sel[i];
-            if (src instanceof CompItem) return _tfJSON({ ok: true, item: _tfCompMix(src, {}) });
+            if (src instanceof CompItem) { items.push(_tfCompMix(src, {})); continue; }
             if (src instanceof FootageItem) {
                 try { if (!src.file || !src.hasAudio) continue; } catch (e4) { continue; }
-                return _tfJSON({ ok: true, item: _tfSrcInfo(src, { kind: 'file' }) });
+                items.push(_tfSrcInfo(src, { kind: 'file' }));
             }
         }
+        if (items.length) return _tfJSON({ ok: true, item: items[0], items: items });
     } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
-    return _tfJSON({ ok: true, item: null, why: 'Select a layer with sound in the comp – a clip or a pre-comp – (or footage / a comp in the Project panel) first.' });
+    return _tfJSON({ ok: true, item: null, items: [], why: 'Select a layer with sound in the comp – a clip or a pre-comp – (or footage / a comp in the Project panel) first.' });
 }
 
 function _tfItemById(id) {

@@ -1,27 +1,32 @@
 {
-  "version": "1.19.0",
-  "shown": "1.0.0",
-  "notes": "New numbering: the Library starts again at 1.0.0 – the same panel as 1.18.2",
+  "version": "1.20.0",
+  "shown": "1.1.0",
+  "notes": "Tool queue and settings per video, scene cut of whole films, What's new, duplicates, characters, undo, quick look, WebP and much more",
   "files": [
     {
+      "path": "CHANGELOG.md",
+      "sha256": "64785422a5e0f32081e94e9cc61a47fac4571d9e160ab7fba406b75c95283907",
+      "size": 15572
+    },
+    {
       "path": "index.html",
-      "sha256": "48eb7c413a8cda96c24bf6c41334d0dcb6124e2cb671b9a819ff3811a70ea252",
-      "size": 4308
+      "sha256": "94b1bd7de8fe859b5589151d20dfe621e27b0ed542725451a976cbd1c4bf36b8",
+      "size": 7439
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "3334dfc90c699acd674a80af4d1bf0ffc181d40d6bc301ae574e1b28be1a9d2c",
+      "sha256": "3bd4f264e7521a62cf23997ed718c6e81c50fa1739ea46d8e1898f3219c0c225",
       "size": 1851
     },
     {
       "path": "ai/library_ai.py",
-      "sha256": "387e5ab586d58c2377189859856d0f7555c6efd4cb9c40b57a5bac088403228e",
-      "size": 15705
+      "sha256": "9388526b424b9e4bc5cd154425f1f16474078228c1b5fcc2a2aa5c856bd10e11",
+      "size": 38882
     },
     {
       "path": "ai/library_interp.py",
-      "sha256": "5bef6d297a75256bd9cad75b006135810c647334408e02d8678674f5e72e8f6c",
-      "size": 29049
+      "sha256": "f55b435f070f10dd727d584b6aa767432b3635f5febc5c1c664fd7ccde5cea5e",
+      "size": 31421
     },
     {
       "path": "ai/library_models.py",
@@ -35,8 +40,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "612033d23698babcd5cd8a2cc2da7d83b9cd7e1f8d24e8e9e1022bccffe1e9d0",
-      "size": 58152
+      "sha256": "b22185afe6d5e9bb012f7a8402f7e052e2f09b4322e1d3cfcf86bb784922f6c1",
+      "size": 86272
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -50,13 +55,13 @@
     },
     {
       "path": "js/aisetup.js",
-      "sha256": "07236f41d38a85c9538efeab9a46cc1059eadc5d3a93e9c43ae4155885e2916b",
-      "size": 17310
+      "sha256": "03d77c0c88a7bb6b1c0dd76a996c25ec8ff6f4d6f0e14405e99da192a9f8232c",
+      "size": 17288
     },
     {
       "path": "js/app.js",
-      "sha256": "1b2e909f4ea5c84d83f2d0072eecfe16338ad216f5652b7e22512200fa49b457",
-      "size": 300641
+      "sha256": "b39b173b01b7b89ddc6544d262374d843d23830ee8a3bee84058b1a9ca5ff842",
+      "size": 432028
     },
     {
       "path": "js/boot.js",
@@ -70,8 +75,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "1b2a9db594bb3af856d7d0468b7a79973b3b4294c91c8821d207dabd306bdfeb",
-      "size": 322976
+      "sha256": "1fa74989dcb18387d2b733efe469f84db3a3624d0141a3c6d110bee88271d57f",
+      "size": 360355
     },
     {
       "path": "js/exr.js",
@@ -90,13 +95,13 @@
     },
     {
       "path": "js/tools.js",
-      "sha256": "0aa098e27ef1410860f2824362dbb22a1df82a3756c19d5ac70675562e6d247d",
-      "size": 136406
+      "sha256": "11e403f86309b78b391216514c1b0b801b847d42bc21a4d602c8ead64966c0bb",
+      "size": 187425
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "4f58f6f944fb1a2c3c7ef150a7c27f2804503b7afe5b79a7f8b8d42b03d90a34",
-      "size": 64206
+      "sha256": "357f2b049d7990960323767f514da5370e52a9d8c23a204174023f002bbdd622",
+      "size": 64456
     }
   ]
 }

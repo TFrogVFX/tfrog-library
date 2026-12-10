@@ -1,5 +1,5 @@
 /*  Library (tfrog) — aisetup.js: "Install AI" (the panel's own AI, independent of AMVerge) and the
-    AI part of Settings › Updates (environment, packages, every model: download / update / delete). */
+    AI part of Settings › AI (environment, packages, every model: download / update / delete). */
 (function () {
   'use strict';
 
@@ -40,7 +40,7 @@
       '<div class="fr"><label>Folder</label><input id="aiRoot" type="text" value="' + esc(root) + '"><button class="btn sm" id="aiRootPick">…</button></div>' +
       '<p class="hint" id="aiFree"></p>' +
       '<h3>Models</h3><div class="ai-pick">' + PICK.map(p => '<label class="schk"><input type="checkbox" data-m="' + p[0] + '"' + (p[3] ? ' checked' : '') + '><span>' + esc(p[1]) + ' <small class="hint">' + p[2] + '</small></span></label>').join('') +
-      '<p class="hint">Scene cut (TransNetV2) comes with the AI parts. Models can be added or removed later in ⚙ › Updates.</p></div>' +
+      '<p class="hint">Scene cut (TransNetV2) comes with the AI parts. Models can be added or removed later in ⚙ › AI.</p></div>' +
       '<p class="hint">Total about <b id="aiTotal"></b> · takes 5–20 minutes depending on your internet.</p>';
     A.openModal('Install AI', body, [{ label: 'Cancel', value: null }, {
       label: 'Install', pri: true, value: md => ({ root: $('#aiRoot', md).value.trim() || L.aiDefaultRoot(), models: $$('[data-m]', md).filter(x => x.checked).map(x => x.dataset.m) })
@@ -123,7 +123,7 @@
     ], md => { md.querySelector('.dlg').classList.add('wide'); drawProgress(); });
   }
 
-  /* ================= Settings › Updates › AI ================= */
+  /* ================= Settings › AI ================= */
   const MS = { list: null, check: null, outdated: null, busy: {}, err: '' };
   function envLine() {
     const own = L.aiOwn(), env = L.aiEnv(true);
