@@ -1,12 +1,12 @@
 {
-  "version": "1.20.2",
-  "shown": "1.1.2",
-  "notes": "Scene cut goes on where it stopped; AI tags removed",
+  "version": "1.21.0",
+  "shown": "1.2.0",
+  "notes": "Characters: own folders, a picture each, grouped by series",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "232c988ac08001d399daff4a09431f06142ec5c0fcaf86840a60c1d81d23d7bb",
-      "size": 16603
+      "sha256": "fc49356603f01ef9b7c246404dce8b5355103fc2925548022dd35553f61e0c33",
+      "size": 17605
     },
     {
       "path": "index.html",
@@ -15,7 +15,7 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "1d49a8d0b849d59ca5ebad5fc89b95cfe4d97f6305668dfeeccbf2a8fbf13021",
+      "sha256": "4d4df9863868788f62b9a985635cd54f37b73cfd074361f67009aa163e954556",
       "size": 1851
     },
     {
@@ -40,8 +40,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "3d3b65bdd7eafcfcafbd8bdcc6a31474cff0b9492275d5df2087171f397bafd5",
-      "size": 85609
+      "sha256": "183e720efaf921aa3b790ee25753a6ec77b39a6b91d94409366b349f82429515",
+      "size": 86277
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -60,8 +60,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "b3e07c439f34187b117d62fdc7eb69b05cbd9742c722d5f00e44b4c82ba985b1",
-      "size": 429751
+      "sha256": "2ff6840ff054925bacf974183ff18bfc5133ad4d69dd09bf7e0387809b48ec45",
+      "size": 437501
     },
     {
       "path": "js/boot.js",
@@ -75,8 +75,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "3a4688307b6e9bc80bc12c682cbe27086f3154599397cd2f3f8f751ce5ebaea5",
-      "size": 361431
+      "sha256": "053e83182a16604fbc695316abf25389263e18ab53570b5bcd1852a0783bea12",
+      "size": 362102
     },
     {
       "path": "js/exr.js",
@@ -100,7 +100,7 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "5a4f1de69f99a13f1765386999ff70492c0659a78eb5e25dffa8835265cacba6",
+      "sha256": "fe579bda50c5b44beefdf89f49b7bf8a0cb2899cc4aa38cdf5ca884e0b8ea0ab",
       "size": 64456
     }
   ]

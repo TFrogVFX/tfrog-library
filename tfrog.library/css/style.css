@@ -1079,3 +1079,10 @@ body.listv .cols { opacity: .45; }
 .ddl .dds { height: 1px; background: var(--line); margin: 3px 2px; }
 select.dd-open { border-color: var(--acc); }
 .wn-v li.sub { margin-left: 14px; list-style: circle; }
+/* characters: by group, and their picture */
+#chars > .chg { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; margin: 6px 0 -2px; padding: 3px 2px; border-bottom: 1px solid var(--line); color: var(--tx); font-weight: 500; cursor: pointer; user-select: none; }
+#chars > .chg .tw { font-size: 8px; color: var(--mut); transform: rotate(90deg); transition: transform .12s; }
+#chars > .chg.shut .tw { transform: none; }
+#chars > .chg .hint { font-weight: 400; }
+#chars > .chg:hover { color: var(--acc); }
+.chav { width: 18px; height: 18px; border-radius: 50%; object-fit: cover; vertical-align: -5px; margin-right: 5px; border: 1px solid var(--line2); }

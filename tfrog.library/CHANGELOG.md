@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+- **Characters look in their own folders:** a character no longer searches only where the AI search looks (*in: …* above the AI search). Every character starts with all folders; *in: … ▾* next to its name picks the folders for it alone – e.g. only the series it is from.
+- **A picture per character:** right-click a scene of a character › *Use as picture of “…”*, or *Edit ▾* › *Picture* › *From the selected clip* / *Upload a picture …* (a copy is kept with the panel's settings) / *Automatic*. It shows on its card and next to its name.
+- **Characters by series:** the characters are grouped – by the folder their clips share (*A Silent Voice*, *Your lie in april* …; generic ones like “Episodes” or “… scenes” are skipped), or by hand: *Edit ▾* › *Group (series) …*. A click on a group folds it away. In the clip menu more than three characters are one entry, *Shows a character …*, with its own list by group – the clip's own series first.
+
 ## 1.1.2
 - **Scene cut goes on where it stopped:** if a cut stops – *Stop*, an error, After Effects closed or crashed – the next *Start* of the same video with the same settings goes on from there. The cuts it found are kept (no new search) and so is every finished clip; only the clip that was being written is made again. The row says so (*⏸ Stopped at 47 % – Start goes on from there*); *Start over* throws the unfinished cut away. Other settings for the clips (method, sensitivity, exact / fast …) start again. The unfinished cut waits in a hidden folder next to the clips and is gone when the cut is done.
 - **AI tags are gone:** the *✦ Tags* button in the filter bar and the tagging while the AI index is built. AI tags clips got before are removed; your own tags stay.

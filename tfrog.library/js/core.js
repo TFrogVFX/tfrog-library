@@ -6173,6 +6173,18 @@
       } catch (e) { return ''; }
     }
 
+    /* a character's own picture: a copy next to the settings (the picture it came from can move or go) */
+    charPicSave(id, src) {
+      const d = path.join(this.dir, 'characters');
+      fs.mkdirSync(d, { recursive: true });
+      const ext = (path.extname(src) || '.jpg').toLowerCase().replace(/[^.a-z0-9]/g, '');
+      const dst = path.join(d, safeName(String(id)) + '-' + Date.now().toString(36) + ext);
+      fs.copyFileSync(src, dst);
+      return dst;
+    }
+    // only the panel's own copies go
+    charPicDrop(p) { try { if (p && normKey(path.dirname(p)) === normKey(path.join(this.dir, 'characters'))) fs.unlinkSync(p); } catch (e) { /* gone already */ } }
+
     // o.manual: from the panel · o.exact: "newer" means "other files than installed" (back from the dev channel)
     async checkUpdate(o) {
       if (this.devChannel) return this._checkDev(o);

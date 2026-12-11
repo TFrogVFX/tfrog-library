@@ -529,7 +529,7 @@
       e.preventDefault(); e.stopPropagation();
       showMenu(e, [{ label: 'Edit filter …', act: () => editFilter(f) }, { label: 'Delete filter', act: () => deleteFilter(f) }]);
     });
-    document.addEventListener('mousedown', e => { if (!e.target.closest('#pop') && !e.target.closest('[data-act="aiScope"]')) closePop(); });
+    document.addEventListener('mousedown', e => { if (!e.target.closest('#pop') && !e.target.closest('[data-act="aiScope"]') && !e.target.closest('[data-act="chScope"]')) closePop(); });
 
     $('#btnSide').addEventListener('click', () => { L.settings.sidebarOpen = !L.settings.sidebarOpen; L.saveSettings(); applyPrefs(); });
     $('#btnRefresh').addEventListener('click', () => rescan());
@@ -604,6 +604,9 @@
       if (pa) { packAct(pa.dataset.pact); return; }
       const sc = e.target.closest('[data-act="aiScope"]');
       if (sc) { if ($('#pop').classList.contains('on')) closePop(); else openAiScope(sc); return; }
+      // a character's own folders – the AI search's don't count for it
+      const cs = e.target.closest('[data-act="chScope"]');
+      if (cs) { if ($('#pop').classList.contains('on')) closePop(); else charScopePick(cs, S.view.refs || (S.ai && S.ai.char && S.ai.char.id)); return; }
       const sp = e.target.closest('span[data-rel]');
       if (sp) setView({ kind: 'folder', rootPath: sp.dataset.root, rel: sp.dataset.rel });
     });
@@ -613,7 +616,12 @@
     pk.addEventListener('click', e => { const c = e.target.closest('.pkc'); S.pkSel = c ? c.dataset.pk : null; pk.querySelectorAll('.pkc').forEach(x => x.classList.toggle('sel', x.dataset.pk === S.pkSel)); });
     pk.addEventListener('dblclick', e => { const c = e.target.closest('.pkc'); if (c) openPack(c.dataset.pk); });
     const chEl = $('#chars');
-    chEl.addEventListener('click', e => { const c = e.target.closest('.chc'); if (c) charOpen(c.dataset.ch); });
+    chEl.addEventListener('click', e => {
+      // a group line folds its characters away (remembered)
+      const g = e.target.closest('.chg');
+      if (g) { const sh = new Set(L.settings.charShut || []), k = g.dataset.chg; if (sh.has(k)) sh.delete(k); else sh.add(k); L.settings.charShut = Array.from(sh); L.saveSettings(); renderPacks(); return; }
+      const c = e.target.closest('.chc'); if (c) charOpen(c.dataset.ch);
+    });
     chEl.addEventListener('contextmenu', e => { const c = e.target.closest('.chc'); if (c) { e.preventDefault(); e.stopPropagation(); charMenu(e, c.dataset.ch); } });
     $('#chbar').addEventListener('click', e => {
       const b = e.target.closest('[data-ep]');
@@ -2575,8 +2583,11 @@
       const vis = list.filter(x => /^(video|sequence|image)$/.test(x.type));
       if (vis.length && L.settings.aiEnabled !== false) {
         items.push({ label: 'New character from ' + (vis.length > 1 ? 'these ' + vis.length + ' clips' : 'this clip') + ' …', hint: '☺ AI', act: () => charNew(vis) });
-        if (S.view.kind === 'chars' && S.view.refs) { const c0 = chars().find(x => x.id === S.view.refs); if (c0) items.push({ label: 'Doesn\'t show “' + c0.name + '”', hint: '☺ take out', sub: true, act: () => charRemove(c0.id, vis) }); }
-        else chars().slice(0, 8).forEach(c => items.push({ label: 'Shows “' + c.name + '”', hint: '☺ add', sub: true, act: () => charAdd(c.id, vis) }));
+        const cv = S.view.kind === 'chars' ? chars().find(x => x.id === (S.view.refs || (S.ai && S.ai.char && S.ai.char.id))) : null;
+        if (S.view.kind === 'chars' && S.view.refs) { if (cv) items.push({ label: 'Doesn\'t show “' + cv.name + '”', hint: '☺ take out', sub: true, act: () => charRemove(cv.id, vis) }); }
+        else items.push.apply(items, charShowsItems(e, vis));
+        // the picture of the character shown: this clip
+        if (cv && vis.length === 1) items.push({ label: 'Use as picture of “' + cv.name + '”', hint: '☺', sub: true, act: () => { charPicSet(cv, { key: vis[0].key }); toast('“' + cv.name + '”: picture from ' + vis[0].name); } });
       }
       if (L.isExr(a) && list.every(x => L.isExr(x))) {
         const ls = L.exrLayersOf(a) || [];
@@ -3140,17 +3151,23 @@
     if (!on) { if (el.firstChild) el.textContent = ''; return; }
     const q = norm(S.q || '').trim();
     const list = chars().filter(c => !q || norm(c.name).indexOf(q) >= 0);
-    el.innerHTML = '<p class="hint">Click a character: every scene with them. New one: select clips that show someone › right-click › <b>New character from these clips …</b></p>' + list.map(c => {
-      const refs = c.refs.map(k => L.get(k)).filter(Boolean);
-      const cov = refs.slice(0, 4).map(a => {
+    const gs = charGroups(list), many = gs.length > 1;
+    const card = c => {
+      const refs = c.refs.map(k => L.get(k)).filter(Boolean), pu = charPicUrl(c);
+      const cov = pu ? '<img src="' + esc(pu) + '" alt="" draggable="false">' : refs.slice(0, 4).map(a => {
         const t = L.thumbFor(a);
         if (!t && L.thumbState(a) === 'pending') L.prioritize(a);
         return t ? '<img src="' + esc(Core.fileUrl(t.path) + '?v=' + t.v) + '" alt="" draggable="false">' : '<i>' + esc(phLabel(a)) + '</i>';
       }).join('');
       const last = c.last ? plural(c.last.n, 'scene') + (c.last.eps > 1 ? ' in ' + c.last.eps + ' folders' : '') : 'not searched yet';
-      return '<div class="card pkc chc" data-ch="' + esc(c.id) + '"' + TIP(c.name + '\nFrom ' + plural(refs.length, 'clip') + ' that show them\nClick: every scene with them · right-click: add clips, rename, delete') + '><div class="th"><div class="pk-cov n' + Math.min(4, refs.length) + '">' + cov + '</div>' +
+      return '<div class="card pkc chc" data-ch="' + esc(c.id) + '"' + TIP(c.name + '\nFrom ' + plural(refs.length, 'clip') + ' that show them\nClick: every scene with them · right-click: picture, group, add clips, rename, delete') + '><div class="th"><div class="pk-cov n' + (pu ? 1 : Math.min(4, refs.length)) + '">' + cov + '</div>' +
         '<span class="b b-type">☺</span><span class="b b-dur">' + refs.length + '</span></div><div class="nm"><b>' + esc(c.name) + '</b><small>' + esc(last) + '</small></div></div>';
-    }).join('');
+    };
+    // by group (series): a line each, folded away on a click (remembered)
+    const shut = new Set(L.settings.charShut || []);
+    el.innerHTML = '<p class="hint">Click a character: every scene with them. New one: select clips that show someone › right-click › <b>New character from these clips …</b></p>' +
+      gs.map(g => (many ? '<div class="chg' + (shut.has(g.g) && !q ? ' shut' : '') + '" data-chg="' + esc(g.g) + '"' + TIP('Click: fold / unfold') + '><span class="tw">▶</span>' + esc(g.g) + ' <span class="hint">' + g.list.length + '</span></div>' : '') +
+        (many && shut.has(g.g) && !q ? '' : g.list.map(card).join(''))).join('');
     if (!chars().length) el.innerHTML = '<p class="hint">No characters yet.<br>Select a few clips that show someone (different shots are best) › right-click › <b>New character from these clips …</b><br>Then a click here shows every scene with them (AI).</p>';
     else if (q && !list.length) el.innerHTML = '<p class="hint">No character called “' + esc(S.q) + '”.</p>';
   }
@@ -3712,15 +3729,15 @@
     const r = L.roots.find(rr => Core.normKey(rr.path) === k);
     return r ? { root: r.path, rel, name: rel ? folderLabel(r.path, rel, rel.split('/').pop()) : folderLabel(r.path, '', r.name) } : null;
   }
-  function aiScopeLabel() {
-    const sc = L.settings.aiScope || [];
+  function aiScopeLabel(list) {
+    const sc = list || L.settings.aiScope || [];
     if (!sc.length) return 'all folders';
     const names = sc.map(x => { const n = scopeNode(x); return n ? n.name : '?'; });
     return names.length <= 2 ? names.join(', ') : names.length + ' folders';
   }
   // what the search really looks in: every picked folder with all folders shown inside it in the left bar
-  function aiScopeKeys() {
-    const sc = L.settings.aiScope || [];
+  function aiScopeKeys(list) {
+    const sc = list || L.settings.aiScope || [];
     if (!sc.length) return [];
     const out = new Set(), v = vtree();
     sc.forEach(x => {
@@ -3730,9 +3747,11 @@
     });
     return Array.from(out);
   }
-  function openAiScope(anchor) {
+  /* o (characters have their own): { get: () => keys, set: keys => …, ok: () => … } – else the AI search's */
+  function openAiScope(anchor, o) {
+    o = o || { get: () => L.settings.aiScope || [], set: keys => { L.settings.aiScope = keys; }, ok: () => { if (S.ai) runAiSearch(S.ai.query ? '' : S.ai.q, S.ai.query, S.ai.query ? S.ai.q : undefined); else $('#q').focus(); } };
     const pop = $('#pop');
-    const sc = new Set(L.settings.aiScope || []);
+    const sc = new Set(o.get());
     const v = vtree(), memo = new Map();
     const picked = k => { const y = v.nodes.get(k); return !!y && sc.has(scopeKey(y.root, y.n.rel)); };
     const below = k => { for (const d of vDescendants(k)) if (d !== k && picked(d)) return true; return false; };
@@ -3754,7 +3773,7 @@
     pop.style.top = Math.min(zx(r.bottom) + 4, zx(window.innerHeight) - pop.offsetHeight - 6) + 'px';
     const save = () => {
       const keys = $$('input[data-k]', pop).filter(i => i.checked).map(i => i.dataset.k);
-      L.settings.aiScope = keys;
+      o.set(keys);
       L.saveSettings();
       $('input[data-all]', pop).checked = !keys.length;
       renderCrumb();
@@ -3766,7 +3785,7 @@
     pop.onclick = e => {
       const tw = e.target.closest('.scn .tw');
       if (tw && tw.textContent) { const kids = tw.parentNode.nextElementSibling; if (kids && kids.classList.contains('sck')) { kids.hidden = !kids.hidden; tw.classList.toggle('open', !kids.hidden); } return; }
-      if (e.target.closest('[data-ok]')) { closePop(); if (S.ai) runAiSearch(S.ai.query ? '' : S.ai.q, S.ai.query, S.ai.query ? S.ai.q : undefined); else $('#q').focus(); }
+      if (e.target.closest('[data-ok]')) { closePop(); o.ok(); }
     };
   }
   function closePop() { const p = $('#pop'); if (p) p.classList.remove('on'); }
@@ -5349,9 +5368,10 @@
     toast(text && !query && L.aiParts.text !== 'ready' ? 'Searching … (new words load the AI model first – a few seconds)' : 'Searching …');
     try {
       const dd = L.settings.aiDedupe == null ? 0.95 : +L.settings.aiDedupe;
-      blog('AI search: ' + (text ? '"' + text + '"' : query && query.like ? 'similar to ' + query.like.name : query && query.likes ? 'character ' + label + ' (' + query.likes.length + ' clips)' : 'by picture') + ' in ' + aiScopeLabel());
+      const scope = query && query.scope ? query.scope : null;
+      blog('AI search: ' + (text ? '"' + text + '"' : query && query.like ? 'similar to ' + query.like.name : query && query.likes ? 'character ' + label + ' (' + query.likes.length + ' clips)' : 'by picture') + ' in ' + aiScopeLabel(scope || undefined));
       const ch = query && query.likes && S.activeChar ? S.activeChar : null;
-      const hits = await L.aiSearch(text, ch ? 2500 : 600, aiScopeKeys(), query, { dedupe: dd });
+      const hits = await L.aiSearch(text, ch ? 2500 : 600, aiScopeKeys(scope || undefined), query, { dedupe: dd });
       blog('AI results: ' + hits.length);
       // look-alikes (the opening in every episode …) sit behind the best one: “+3” on its card
       // each clip once: the same file can come from two indexes (a library folder inside another one)
@@ -5987,6 +6007,81 @@
     renderTree();
     toast(add.length ? '“' + c.name + '”: ' + plural(c.refs.length, 'clip') + ' show them now' : 'Already part of “' + c.name + '”');
   }
+  /* Where the AI looks for a character: its own folders (everything to start with) – the AI search's folders don't count */
+  function charScopeChip(c) {
+    return '<span class="scope" data-act="chScope"' + TIP('Which folders to look for ' + c.name + ' in – only for this character') + '>in: ' + esc(aiScopeLabel(c.scope || [])) + ' ▾</span>';
+  }
+  function charScopePick(anchor, id) {
+    const c = chars().find(x => x.id === id);
+    if (!c) return;
+    openAiScope(anchor, {
+      get: () => c.scope || [],
+      set: keys => { c.scope = keys; renderCrumb(); },
+      ok: () => { if (S.view.refs) { L.saveSettings(); renderCrumb(); } else charOpen(id); }
+    });
+  }
+  /* A character's picture: one chosen from the library (a clip's thumbnail) or uploaded – else its first clips */
+  function charPicUrl(c) {
+    const p = c && c.pic;
+    if (!p) return '';
+    if (p.file) return L.fileExists(p.file) ? Core.fileUrl(p.file) + '?v=' + (p.v || 0) : '';
+    const a = p.key && L.get(p.key), t = a && L.thumbFor(a);
+    if (a && !t && L.thumbState(a) === 'pending') L.prioritize(a);
+    return t ? Core.fileUrl(t.path) + '?v=' + t.v : '';
+  }
+  const charAvatar = c => { const u = charPicUrl(c); return u ? '<img class="chav" src="' + esc(u) + '" alt="" draggable="false">' : '<b>☺</b> '; };
+  function charPicSet(c, pic) {
+    if (c.pic && c.pic.file) L.charPicDrop(c.pic.file);
+    if (pic) c.pic = pic; else delete c.pic;
+    L.saveSettings();
+    renderTree(); renderCrumb();
+    if (S.view.kind === 'chars' && !S.ai && !S.view.refs) renderPacks();
+  }
+  async function charPicUpload(c) {
+    const f = await openFiles('Picture for “' + c.name + '”', { multi: false, filter: [['Pictures', 'jpg;jpeg;png;webp;bmp;gif']] });
+    if (!f || !f[0]) return;
+    try { charPicSet(c, { file: L.charPicSave(c.id, f[0]), v: Date.now() }); toast('“' + c.name + '” has its own picture now'); } catch (e) { toast('Could not use that picture: ' + e.message, true); }
+  }
+  /* Groups (the series): set by hand, else the folder its clips share (generic ones like “scenes”, “Episodes”,
+     “… scenes” left out) – keeps the list of characters short */
+  const CH_GENERIC = /(^|\s)scenes?$|^(episodes?|movies?|films?|season\s*\d+|s\d+|clips?)$/i;
+  function charGroup(c) {
+    if (c.group) return c.group;
+    const chains = c.refs.map(k => L.get(k)).filter(Boolean).map(a => vChain(aRoot(a), aRel(a)));
+    if (!chains.length) return 'Other';
+    let n = 0;
+    while (chains.every(ch => ch.length > n && fk(ch[n].root, ch[n].rel) === fk(chains[0][n].root, chains[0][n].rel))) n++;
+    const label = x => folderLabel(x.root, x.rel, x.rel ? x.rel.split('/').pop() : ((L.roots.find(r => r.path === x.root) || {}).name || ''));
+    // clips from several series (only the library folder in common): the series most of them come from
+    if (chains.length > 1 && n <= 1) {
+      const votes = new Map();
+      c.refs.forEach(k => { const g = charGroup({ refs: [k] }); votes.set(g, (votes.get(g) || 0) + 1); });
+      return Array.from(votes.entries()).sort((x, y) => y[1] - x[1] || COLL.compare(x[0], y[0]))[0][0];
+    }
+    for (let i = n - 1; i >= 0; i--) { const l = label(chains[0][i]); if (l && !CH_GENERIC.test(l.trim())) return l; }
+    return 'Other';
+  }
+  // the characters by group, the groups and names in order (natural: E2 before E10)
+  function charGroups(list) {
+    const m = new Map();
+    (list || chars()).forEach(c => { const g = charGroup(c); if (!m.has(g)) m.set(g, []); m.get(g).push(c); });
+    return Array.from(m.entries()).sort((x, y) => (x[0] === 'Other') - (y[0] === 'Other') || COLL.compare(x[0], y[0]))
+      .map(([g, l]) => ({ g, list: l.sort((p, q) => COLL.compare(p.name, q.name)) }));
+  }
+  /* the clip menu: “Shows …” – a few inline, more in their own menu by group (the clip's group first) */
+  function charShowsItems(e, vis) {
+    const all = chars();
+    if (!all.length) return [];
+    if (all.length <= 3) return all.map(c => ({ label: 'Shows “' + c.name + '”', hint: '☺ add', sub: true, act: () => charAdd(c.id, vis) }));
+    return [{ label: 'Shows a character …', hint: '☺ ' + all.length, sub: true, act: () => {
+      const here = vis[0] ? vChain(aRoot(vis[0]), aRel(vis[0])).map(x => fk(x.root, x.rel)) : [];
+      const mine = g => g.list.some(c => c.refs.some(k => { const a = L.get(k); return a && here.indexOf(fk(aRoot(a), aRel(a))) >= 0; }));
+      const gs = charGroups().sort((x, y) => mine(y) - mine(x));
+      const items = [];
+      gs.forEach(g => { items.push({ head: g.g }); g.list.forEach(c => items.push({ label: c.name, hint: c.refs.indexOf(vis[0] && vis[0].key) >= 0 ? '✓' : '', act: () => charAdd(c.id, vis) })); });
+      showMenu(e, items);
+    } }];
+  }
   function charOpen(id) {
     const c = chars().find(x => x.id === id);
     if (!c) return;
@@ -5995,7 +6090,7 @@
     qlClose();
     if (S.view.kind !== 'chars' || S.view.refs) { S.view = { kind: 'chars' }; L.settings.lastView = S.view; }
     S.activeChar = id;
-    runAiSearch('', { likes: refs }, '☺ ' + c.name).then(() => { renderTree(); });
+    runAiSearch('', { likes: refs, scope: c.scope || [] }, '☺ ' + c.name).then(() => { renderTree(); });
   }
   /* which results really show them: the scores against the rest (robust z: median and MAD of all scores) –
      sure ≥ 3.5, likely ≥ 2.3; the clips that define them always */
@@ -6037,10 +6132,12 @@
   function charCrumb() {
     const lv = L.settings.charLevel || 'likely', so = L.settings.charSort || 'ep', eps = new Set(S.list.map(a => aRoot(a) + '\n' + aRel(a))).size;
     const seg = (act, cur, opts) => '<span class="seg">' + opts.map(o => '<span data-act="' + act + '" data-v="' + o[0] + '" class="' + (o[0] === cur ? 'on' : '') + '"' + TIP(o[2]) + '>' + o[1] + '</span>').join('') + '</span>';
-    return '<span data-act="chBack"' + TIP('All characters') + '>← Characters</span> <b>☺ ' + esc(S.ai.char.name) + '</b> <span class="hint">· ' + plural(S.list.length, 'scene') + (eps > 1 ? ' in ' + eps + ' folders' : '') + '</span>' +
+    const c = chars().find(x => x.id === S.ai.char.id);
+    return '<span data-act="chBack"' + TIP('All characters') + '>← Characters</span> ' + charAvatar(c) + '<b>' + esc(S.ai.char.name) + '</b> <span class="hint">· ' + plural(S.list.length, 'scene') + (eps > 1 ? ' in ' + eps + ' folders' : '') + '</span>' +
+      (c ? ' ' + charScopeChip(c) : '') +
       seg('chLv', lv, [['sure', 'Sure', 'Only scenes where the AI is quite sure it is them'], ['likely', 'Likely', 'Scenes that most likely show them'], ['all', 'All', 'Everything the AI found, also weak matches']]) +
       seg('chSort', so, [['ep', 'By folder', 'Folder by folder (episode by episode), the scenes in their order'], ['best', 'Best first', 'The surest matches first']]) +
-      ' <span data-act="chEdit"' + TIP('Add the selected clips, rename, delete') + '>Edit ▾</span>';
+      ' <span data-act="chEdit"' + TIP('Picture, group, add the selected clips, rename, delete') + '>Edit ▾</span>';
   }
   /* Clips of a character that are deleted come out of it – a character with none left goes too (Ctrl+Z brings it
      back). gone: the keys just deleted in the panel, or null: every clip that is gone from the library for good. */
@@ -6071,7 +6168,7 @@
       const refs = c.refs.map(k => L.get(k)).filter(Boolean);
       if (!refs.length) continue;
       try {
-        const hits = await L.aiSearch('', 2500, aiScopeKeys(), { likes: refs }, { dedupe: dd });
+        const hits = await L.aiSearch('', 2500, aiScopeKeys(c.scope || []), { likes: refs }, { dedupe: dd });
         const z = charZ(c, hits), seen = new Set(), keys = [];
         hits.forEach(h => { if (!h.dupOf && !seen.has(h.a.key)) { seen.add(h.a.key); keys.push(h.a.key); } });
         const l = keys.map(k => L.get(k)).filter(a => a && (z.get(a.key) == null ? -1e9 : z.get(a.key)) >= min);
@@ -6093,7 +6190,7 @@
   function charRefsCrumb(id) {
     const c = chars().find(x => x.id === id);
     if (!c) return '<span data-act="chBack">← Characters</span>';
-    return '<span data-act="chBack"' + TIP('All characters') + '>← Characters</span> <b>☺ ' + esc(c.name) + '</b> <span class="hint">· ' + plural(S.list.length, 'clip') + ' that define them – right-click one › Doesn\'t show them</span>' +
+    return '<span data-act="chBack"' + TIP('All characters') + '>← Characters</span> ' + charAvatar(c) + '<b>' + esc(c.name) + '</b> <span class="hint">· ' + plural(S.list.length, 'clip') + ' that define them – right-click one › Doesn\'t show them</span>' +
       ' <span data-act="chAll" data-id="' + esc(id) + '"' + TIP('Every scene with them (AI)') + '>Show every scene</span>' +
       ' <span data-act="chEdit"' + TIP('Add the selected clips, rename, delete') + '>Edit ▾</span>';
   }
@@ -6116,8 +6213,19 @@
       { label: 'Add the selected clips' + (sel.length ? ' (' + sel.length + ')' : ''), dis: !sel.length, act: () => charAdd(id, sel) },
       { label: 'Show the clips that define them (' + c.refs.length + ')', act: () => { S.ai = null; setView({ kind: 'chars', refs: id }); } },
       { label: 'Rename …', act: async () => { const n = await askText('Rename character', 'Name', c.name); if (n) { c.name = n; if (S.ai && S.ai.char && S.ai.char.id === id) { S.ai.char.name = n; S.ai.q = '☺ ' + n; } L.saveSettings(); renderTree(); renderGrid(true); } } },
+      { label: 'Group (series) …', hint: charGroup(c), act: async () => {
+        const n = await askText('Group of “' + c.name + '”', 'Group – e.g. the series (empty: by its folder, now “' + charGroup({ refs: c.refs }) + '”)', c.group || '');
+        if (n === null) return;
+        if (n) c.group = n; else delete c.group;
+        L.saveSettings(); renderTree();
+        if (S.view.kind === 'chars' && !S.ai && !S.view.refs) renderPacks();
+      } },
+      { head: 'Picture' },
+      { label: 'From the selected clip' + (sel.length === 1 ? ' (' + sel[0].name + ')' : ''), sub: true, dis: sel.length !== 1, act: () => charPicSet(c, { key: sel[0].key }) },
+      { label: 'Upload a picture …', sub: true, act: () => charPicUpload(c) },
+      { label: 'Automatic (its first clips)', sub: true, dis: !c.pic, act: () => charPicSet(c, null) },
       { sep: true },
-      { label: 'Delete', act: () => { L.settings.chars = chars().filter(x => x.id !== id); L.saveSettings(); if (S.ai && S.ai.char && S.ai.char.id === id) { S.ai = null; S.activeChar = null; } renderTree(); renderGrid(); } }
+      { label: 'Delete', act: () => { if (c.pic && c.pic.file) L.charPicDrop(c.pic.file); L.settings.chars = chars().filter(x => x.id !== id); L.saveSettings(); if (S.ai && S.ai.char && S.ai.char.id === id) { S.ai = null; S.activeChar = null; } renderTree(); renderGrid(); } }
     ]);
   }
 
