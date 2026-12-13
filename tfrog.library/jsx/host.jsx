@@ -268,9 +268,78 @@ function _tfFill(L, comp, item) {
     } catch (e2) {}
 }
 
+/* "As long as the selected layer": the new layer lies exactly over what was selected in the comp – from where the
+   (first) selected layer starts to where the (last) one ends. Footage that is shorter is looped until there. */
+function _tfSelSpan(comp) {
+    var sel, i, a = null, b = null;
+    try {
+        sel = comp.selectedLayers;
+        for (i = 0; i < sel.length; i++) {
+            if (a === null || sel[i].inPoint < a) a = sel[i].inPoint;
+            if (b === null || sel[i].outPoint > b) b = sel[i].outPoint;
+        }
+    } catch (e) { return null; }
+    return (a !== null && b > a) ? { a: a, b: b } : null;
+}
+function _tfSpan(L, comp, item, sp) {
+    var need = sp.b - sp.a, still = false, ms = null, n;
+    try {
+        try { ms = item.mainSource; still = ms.isStill; } catch (e) { ms = null; }
+        if (ms && !still && item.duration > 0 && item.duration < need - comp.frameDuration / 2) {
+            n = Math.ceil(need / (item.duration / Math.max(1, ms.loop)));
+            if (n > ms.loop) ms.loop = Math.min(9999, n);
+        }
+        if (!still) L.startTime = sp.a;
+        if (sp.a >= L.outPoint) { L.outPoint = sp.b; L.inPoint = sp.a; }
+        else { L.inPoint = sp.a; L.outPoint = sp.b; }
+        return true;
+    } catch (e2) { return false; }
+}
+/* What a layer gets right when it comes in (folder setting "Effect"): an animation preset (.ffx), or a key for a
+   green / blue screen – Keylight with its Screen Colour set to the colour the panel found in the clip.
+   a.fx: { ffx: path } | { key: [r, g, b] (0..1) } */
+function _tfLayerFx(L, a, r) {
+    var fx, f, i, p, done = false;
+    if (!a.fx) return;
+    try {
+        if (a.fx.ffx) {
+            f = new File(a.fx.ffx);
+            if (!f.exists) { r.msgs.push(a.name + ": the preset " + decodeURI(f.name) + " is not there any more"); return; }
+            // (applyPreset works on the selected layers – this one alone for the moment)
+            _tfOnly(L);
+            L.applyPreset(f);
+            r.fx = (r.fx || 0) + 1;
+            return;
+        }
+        if (a.fx.key) {
+            fx = null;
+            try { fx = L.property("ADBE Effect Parade").addProperty("Keylight 906"); } catch (e1) { fx = null; }
+            if (!fx) { r.msgs.push(a.name + ": Keylight is not there in this After Effects - not keyed"); return; }
+            // Screen Colour: by its name, else the first colour of the effect
+            try { p = fx.property("Screen Colour"); if (p) { p.setValue([a.fx.key[0], a.fx.key[1], a.fx.key[2], 1]); done = true; } } catch (e2) { done = false; }
+            if (!done) {
+                for (i = 1; i <= fx.numProperties && !done; i++) {
+                    try { p = fx.property(i); if (p.propertyValueType === PropertyValueType.COLOR) { p.setValue([a.fx.key[0], a.fx.key[1], a.fx.key[2], 1]); done = true; } } catch (e3) {}
+                }
+            }
+            if (!done) r.msgs.push(a.name + ": Keylight is on the layer - pick its Screen Colour yourself");
+            r.fx = (r.fx || 0) + 1;
+        }
+    } catch (e) { r.msgs.push(a.name + ": " + e.toString()); }
+}
+function _tfOnly(L) {
+    var sl, k;
+    try {
+        sl = L.containingComp.selectedLayers;
+        for (k = 0; k < sl.length; k++) sl[k].selected = false;
+        L.selected = true;
+    } catch (e) {}
+}
 function _tfAddLayer(comp, item, a, opts, target, at) {
     var L = comp.layers.add(item), t, still = false, fd, n, seqMode = (at !== undefined && at !== null);
-    if (_tfTrim(L, item, a, seqMode ? at : (opts.atPlayhead ? comp.time : 0))) {
+    if (a.fill === 'layer' && opts._span && !seqMode && !(parseFloat(a.tout) > parseFloat(a.tin)) && _tfSpan(L, comp, item, opts._span)) {
+        // over the selected layer(s), as long as they are
+    } else if (_tfTrim(L, item, a, seqMode ? at : (opts.atPlayhead ? comp.time : 0))) {
         // only the part between In and Out, where the layer would have started
     } else if (seqMode) {
         // "one after another": this layer starts where the previous one ends
@@ -292,7 +361,7 @@ function _tfAddLayer(comp, item, a, opts, target, at) {
             else L.startTime = t;
         } catch (e2) {}
     }
-    if (a.fill && !seqMode && !(parseFloat(a.tout) > parseFloat(a.tin))) _tfFill(L, comp, item);
+    if (a.fill === true && !seqMode && !(parseFloat(a.tout) > parseFloat(a.tin))) _tfFill(L, comp, item);
     if (target) { try { L.moveBefore(target); } catch (e3) {} }
     _tfStyle(L, comp, item, a);
     return L;
@@ -399,11 +468,35 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "2.1.1";
+var TFLIB_HOST_VERSION = "2.2.0";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
 
+/* The same clip in several sizes (a.vars: [{ path, name, w, h }]): the smallest one that doesn't have to be scaled
+   up in this comp – a 4K file is not put into a 1080p comp when there is a 1080p one – else the biggest.
+   "Not scaled up" follows the folder's Scale setting: to cover the comp both sides have to be big enough, else one. */
+function _tfPickVar(a, comp) {
+    var i, v, best = null, big = null, b, k, okW, okH, ok;
+    if (!a.vars || !a.vars.length || !comp || (a.track && a.track.clip)) return a;
+    for (i = 0; i < a.vars.length; i++) {
+        v = a.vars[i];
+        if (!(v.h > 0) || !(v.w > 0)) continue;
+        if (!big || v.w * v.h > big.w * big.h) big = v;
+        okW = v.w >= comp.width - 1;
+        okH = v.h >= comp.height - 1;
+        ok = a.fit === 'cover' ? (okW && okH) : a.fit === 'width' ? okW : a.fit === 'height' ? okH : (okW || okH);
+        if (ok && (!best || v.w * v.h < best.w * best.h)) best = v;
+    }
+    v = best || big;
+    if (!v || _tfNorm(v.path) === _tfNorm(a.path)) return a;
+    b = {};
+    for (k in a) { if (a.hasOwnProperty(k)) b[k] = a[k]; }
+    b.path = v.path;
+    if (v.name) b.name = v.name;
+    b.picked = true;
+    return b;
+}
 /* mode: insert | import | replace */
 function tfLib_insert(json) {
     _tfTags = null;
@@ -425,6 +518,7 @@ function tfLib_insert(json) {
             if (!sel.length) throw new Error("No layers selected.");
             a0 = assets[0];
             if (!a0 || a0.type === 'preset' || a0.type === 'project') throw new Error("This asset can't replace a layer.");
+            a0 = _tfPickVar(a0, comp);
             if (a0.track && a0.track.clip) { a0 = _tfWithClip(a0); r.fused++; }
             r.label = a0.label || 0;
             res0 = _tfImport(a0, opts, map);
@@ -438,10 +532,13 @@ function tfLib_insert(json) {
         } else {
             if (mode !== 'import' && !comp) r.msgs.push("No active composition - imported only.");
             target = null;
-            if (comp && opts.aboveSelection) {
+            // what is selected in the comp now – adding a layer changes it
+            opts._span = comp ? _tfSelSpan(comp) : null;
+            if (comp && (opts.aboveSelection || opts.over)) {
                 sel = comp.selectedLayers;
                 for (i = 0; i < sel.length; i++) { if (!target || sel[i].index < target.index) target = sel[i]; }
             }
+            if (opts.over && !opts._span) r.msgs.push("No layer selected in the comp - added as usual");
             added = [];
             var seqT = (comp && opts.sequence) ? comp.time : null, prev = null, Ln;
             for (j = 0; j < assets.length; j++) {
@@ -451,6 +548,8 @@ function tfLib_insert(json) {
                         if (mode !== 'import') r.applied += _tfApplyPreset(a, comp, r);
                         continue;
                     }
+                    a = _tfPickVar(a, comp);
+                    if (a.picked) r.sized = (r.sized || 0) + 1;
                     if (a.track && a.track.clip) { a = _tfWithClip(a); r.fused++; }
                     res = _tfImport(a, opts, map);
                     if (res.reused) r.reused++; else r.imported++;
@@ -464,6 +563,7 @@ function tfLib_insert(json) {
                         added.push(Ln);
                         r.added++;
                         _tfLabel(Ln, res.item, a.label, !res.reused);
+                        _tfLayerFx(Ln, a, r);
                         if (a.track && a.track.wav) {
                             try {
                                 La = _tfTrackUnder(comp, Ln, _tfWavItem(a.track.wav, map, _tfTargetFolder(opts, a.folder, a.segs), a.name + " \u00B7 " + a.track.label), a.track.label);
@@ -616,7 +716,20 @@ function _tfSrcInfo(it, o) {
     try { o.fps = it.mainSource.conformFrameRate || it.frameRate; } catch (e5) {}
     return o;
 }
-/* What to work on: the selected layers of the active comp (their files), else footage selected in the Project panel */
+// a pre-comp as something to work on: it has no file – tfLib_renderComp renders it when a tool starts
+function _tfCompSrc(c, o) {
+    o.kind = 'comp';
+    o.name = c.name;
+    o.item = c.id;
+    try { o.w = c.width; o.h = c.height; o.dur = c.duration; o.fps = c.frameRate; } catch (e1) {}
+    o.video = true;
+    o.audio = false;
+    o.still = false;
+    try { o.proj = app.project.file ? String(app.project.file.fsName) : ''; } catch (e2) { o.proj = ''; }
+    return o;
+}
+/* What to work on: the selected layers of the active comp (their files – or, for a pre-comp layer, the pre-comp),
+   else footage or comps selected in the Project panel (not the comp that is open: that would be the whole edit) */
 function tfLib_toolSources() {
     var out = [], comp = _tfActiveComp(), sel, i, L, src, o;
     try {
@@ -626,9 +739,13 @@ function tfLib_toolSources() {
                 L = sel[i];
                 src = null;
                 try { src = L.source; } catch (e1) {}
-                if (!src || !(src instanceof FootageItem)) continue;
-                try { if (!src.file) continue; } catch (e2) { continue; }
-                o = _tfSrcInfo(src, { comp: comp.id, layer: L.index, layerName: L.name });
+                if (!src) continue;
+                if (src instanceof CompItem) o = _tfCompSrc(src, { comp: comp.id, layer: L.index, layerName: L.name });
+                else {
+                    if (!(src instanceof FootageItem)) continue;
+                    try { if (!src.file) continue; } catch (e2) { continue; }
+                    o = _tfSrcInfo(src, { comp: comp.id, layer: L.index, layerName: L.name });
+                }
                 try { o.lid = L.id; } catch (e3) {}
                 // the part of the file the layer shows (slow motion renders only that part)
                 try { o.lin = L.inPoint; o.lout = L.outPoint; o.lst = L.startTime; o.lsx = L.stretch; o.remap = !!L.timeRemapEnabled; o.cfps = comp.frameRate; } catch (e6) {}
@@ -639,6 +756,7 @@ function tfLib_toolSources() {
             sel = app.project.selection;
             for (i = 0; i < sel.length; i++) {
                 src = sel[i];
+                if (src instanceof CompItem) { if (!comp || src.id !== comp.id) out.push(_tfCompSrc(src, {})); continue; }
                 if (!(src instanceof FootageItem)) continue;
                 try { if (!src.file) continue; } catch (e4) { continue; }
                 out.push(_tfSrcInfo(src, {}));
@@ -646,6 +764,116 @@ function tfLib_toolSources() {
         }
     } catch (e) { return _tfJSON({ ok: false, error: e.toString() }); }
     return _tfJSON({ ok: true, items: out });
+}
+/* ---------- A pre-comp as a file: rendered with the render queue ----------
+   The tools (upscale, depth map, slow motion) read files. A pre-comp is rendered into a folder of its own first –
+   only the part that is asked for – with an output module template: the one that is named, else "High Quality" /
+   "Lossless" where After Effects has them under those names, else the one a new render queue item starts with
+   (After Effects' own default – the template names are in the language After Effects runs in).
+   What already waits in the render queue is not rendered along: it is switched off for the moment and on again after. */
+function _tfHas(list, name) {
+    var i;
+    if (!list) return false;
+    for (i = 0; i < list.length; i++) { if (String(list[i]) === name) return true; }
+    return false;
+}
+// seconds of a comp -> the time the render queue counts in (it may start at the comp's start timecode)
+function _tfRqTime(c, rqi, t) {
+    var dst = 0, d, was;
+    try { dst = c.displayStartTime || 0; } catch (e1) { dst = 0; }
+    if (!dst) return t;
+    try {
+        d = rqi.timeSpanStart;
+        was = c.workAreaStart;
+        if (Math.abs(d - dst) < 0.0005 || Math.abs(d - (was + dst)) < 0.0005) return t + dst;
+    } catch (e2) {}
+    return t;
+}
+// the output module templates a pre-comp can be rendered with (and the one a new item starts with)
+function tfLib_renderTemplates(json) {
+    var p, c, rqi = null, om, list, out = [], i, def = '';
+    try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
+    try {
+        c = _tfItemById(p.item);
+        if (!c || !(c instanceof CompItem)) return _tfJSON({ ok: false, error: "The pre-comp is not in the project any more." });
+        rqi = app.project.renderQueue.items.add(c);
+        om = rqi.outputModule(1);
+        try { def = String(om.name); } catch (e1) {}
+        list = om.templates;
+        for (i = 0; i < list.length; i++) { if (String(list[i]).indexOf("_HIDDEN") !== 0) out.push(String(list[i])); }
+    } catch (e) {
+        try { if (rqi) rqi.remove(); } catch (e2) {}
+        return _tfJSON({ ok: false, error: e.toString() });
+    }
+    try { rqi.remove(); } catch (e3) {}
+    return _tfJSON({ ok: true, templates: out, def: def });
+}
+/* { item: comp id, from, dur (0 = the whole comp), dir: an empty folder for the file, tpl: template name or '' }
+   -> { ok, path, tpl, from, dur, fps } */
+function tfLib_renderComp(json) {
+    var p, c, rq, rqi = null, om, i, it, held = [], r = { ok: false }, list, want, ext = '', f, k, nm, folder, files, best = null, n = 0, from, dur, err = null;
+    try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
+    try {
+        c = _tfItemById(p.item);
+        if (!c || !(c instanceof CompItem)) return _tfJSON({ ok: false, error: "The pre-comp is not in the project any more." });
+        folder = new Folder(p.dir);
+        if (!folder.exists && !folder.create()) return _tfJSON({ ok: false, error: "Could not make the folder " + p.dir });
+        rq = app.project.renderQueue;
+        for (i = 1; i <= rq.numItems; i++) {
+            it = rq.item(i);
+            try { if (it.render) { it.render = false; held.push(i); } } catch (e1) {}
+        }
+        rqi = rq.items.add(c);
+        // the part: counted from the start of the comp (a new item starts with the work area)
+        from = p.dur > 0 ? Math.max(0, p.from || 0) : 0;
+        dur = p.dur > 0 ? Math.min(p.dur, c.duration - from) : c.duration;
+        if (!(dur > 0)) throw new Error("Nothing to render (" + c.name + ")");
+        k = _tfRqTime(c, rqi, from);
+        rqi.timeSpanStart = k;
+        rqi.timeSpanDuration = dur;
+        om = rqi.outputModule(1);
+        list = om.templates;
+        want = p.tpl && _tfHas(list, p.tpl) ? p.tpl : _tfHas(list, "High Quality") ? "High Quality" : _tfHas(list, "Lossless") ? "Lossless" : '';
+        if (p.tpl && want !== p.tpl) r.note = "The output template \u201C" + p.tpl + "\u201D is not there any more";
+        if (want) om.applyTemplate(want);
+        try { r.tpl = String(om.name); } catch (e2) { r.tpl = want; }
+        // the file: named by us, with the ending the template gives it
+        try {
+            f = om.file;
+            if (f) {
+                nm = decodeURI(String(f.name));
+                if (nm.indexOf("[#") >= 0) throw new Error("SEQ");
+                k = nm.lastIndexOf(".");
+                if (k > 0) ext = nm.slice(k);
+            }
+        } catch (e3) { if (String(e3.message) === "SEQ") throw new Error("The output template \u201C" + r.tpl + "\u201D makes an image sequence \u2013 choose one that makes a movie (Tools \u203A Output \u203A Pre-comp)"); }
+        om.file = new File(folder.fsName + "/pre" + ext);
+        try { app.beginSuppressDialogs(); } catch (e4) {}
+        try { rq.render(); } catch (e5) { err = e5; }
+        try { app.endSuppressDialogs(false); } catch (e6) {}
+        if (err) throw err;
+        try { if (rqi.status !== RQItemStatus.DONE) throw new Error("STOP"); } catch (e7) { if (String(e7.message) === "STOP") throw new Error("After Effects did not finish rendering \u201C" + c.name + "\u201D (stopped, or an error in the render queue)"); }
+        files = folder.getFiles();
+        for (i = 0; i < files.length; i++) {
+            if (!(files[i] instanceof File)) continue;
+            n++;
+            if (!best || files[i].length > best.length) best = files[i];
+        }
+        if (!best || !(best.length > 0)) throw new Error("After Effects rendered no file for \u201C" + c.name + "\u201D");
+        if (n > 3) throw new Error("The output template \u201C" + r.tpl + "\u201D makes an image sequence \u2013 choose one that makes a movie (Tools \u203A Output \u203A Pre-comp)");
+        r.ok = true;
+        r.path = String(best.fsName);
+        r.from = from;
+        r.dur = dur;
+        r.fps = c.frameRate;
+    } catch (e) {
+        r.ok = false;
+        r.error = e.toString();
+    }
+    // our item goes; what waited in the queue waits again (it stood before ours, so its place is the same)
+    try { if (rqi) rqi.remove(); } catch (e8) {}
+    for (i = 0; i < held.length; i++) { try { rq.item(held[i]).render = true; } catch (e9) {} }
+    return _tfJSON(r);
 }
 /* ---------- Sound in space: the sound of a pre-comp ----------
    After Effects can't hand out the mixed sound of a comp without rendering it. The panel mixes it itself: this
@@ -836,9 +1064,22 @@ function _tfCenter(L, comp, item) {
         return true;
     } catch (e) { return false; }
 }
-/* A tool's result into the project: { mode: import|add|replace, kind, items: [{ path, name, src: { comp, layer, lid, layerName, item }, segs }] } */
+/* The new file starts at second `off` of what the layer showed before (a pre-comp, rendered only where the layer
+   shows it): the layer starts that much later, its in and out stay where they were – the same frames at the same times. */
+function _tfShiftSource(L, off, inP, outP) {
+    var st;
+    if (!off) return;
+    try {
+        st = L.stretch || 100;
+        L.startTime = L.startTime + off * st / 100;
+        if (inP >= L.outPoint) { L.outPoint = outP; L.inPoint = inP; }
+        else { L.inPoint = inP; L.outPoint = outP; }
+    } catch (e) {}
+}
+/* A tool's result into the project: { mode: import|add|replace, kind, items: [{ path, name, src: { comp, layer, lid, layerName, item }, segs,
+   off: for a pre-comp – the second of it where the file starts }] } */
 function tfLib_toolResult(json) {
-    var p, r = { ok: true, imported: 0, added: 0, replaced: 0, msgs: [] }, map, i, x, it, srcItem, L, comp, nl, ratio, io, f, oldW;
+    var p, r = { ok: true, imported: 0, added: 0, replaced: 0, msgs: [] }, map, i, x, it, srcItem, L, comp, nl, ratio, io, f, oldW, inP, outP;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
     app.beginUndoGroup("Library: " + (p.kind === 'upscale' ? 'Upscale' : p.kind === 'depth' ? 'Depth map' : 'Sound in space'));
     try {
@@ -865,7 +1106,9 @@ function tfLib_toolResult(json) {
                 if (p.mode === 'replace' && L && p.kind !== 'sound') {
                     oldW = 0;
                     try { oldW = L.source.width; } catch (e2) {}
+                    inP = L.inPoint; outP = L.outPoint;
                     L.replaceSource(it, false);
+                    if (x.off) _tfShiftSource(L, x.off, inP, outP);
                     ratio = (oldW && it.width) ? it.width / oldW : 1;
                     if (ratio !== 1) {
                         // bigger file, same size in the comp
@@ -893,7 +1136,10 @@ function tfLib_toolResult(json) {
                         try { if (L.inPoint > nl.inPoint) nl.inPoint = L.inPoint; } catch (e8) {}
                         try { if (L.outPoint + (p.tail || 0) < nl.outPoint) nl.outPoint = L.outPoint + (p.tail || 0); } catch (e9) {}
                         try { L.audioEnabled = false; } catch (e5) {}
-                    } else _tfMatchLayer(nl, L, ratio);
+                    } else {
+                        _tfMatchLayer(nl, L, ratio);
+                        if (x.off) _tfShiftSource(nl, x.off, L.inPoint, L.outPoint);
+                    }
                 } else {
                     try { nl.startTime = comp.time; } catch (e6) {}
                 }

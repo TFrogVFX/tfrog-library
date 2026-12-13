@@ -820,6 +820,298 @@ function makeZip(file, entries, lie) {
     stop(L);
   });
 
+  await check('pre-comps for the tools: host.jsx lists them, renders one with the render queue (what waits there is left alone) and puts a part back on the same frames', async () => {
+    const vm = require('vm');
+    const dir = path.join(base, 'prerender'); fs.mkdirSync(dir, { recursive: true });
+    // a small After Effects: comps, layers, files and folders on the real disk, a render queue that writes files
+    class CompItem { constructor(o) { Object.assign(this, { displayStartTime: 0, workAreaStart: 0 }, o); this.layers = []; } get numLayers() { return this.layers.length; } layer(i) { return this.layers[i - 1]; } }
+    class FootageItem { constructor(o) { Object.assign(this, o); } }
+    class File { constructor(p) { this.fsName = path.resolve(String(p)); } get name() { return encodeURI(path.basename(this.fsName)); } get exists() { return fs.existsSync(this.fsName); } get length() { try { return fs.statSync(this.fsName).size; } catch (e) { return 0; } } }
+    class Folder { constructor(p) { this.fsName = path.resolve(String(p)); } get exists() { return fs.existsSync(this.fsName); } create() { fs.mkdirSync(this.fsName, { recursive: true }); return true; }
+      getFiles() { return fs.readdirSync(this.fsName).map(n => { const q = path.join(this.fsName, n); return fs.statSync(q).isDirectory() ? new Folder(q) : new File(q); }); } }
+    const RQItemStatus = { QUEUED: 1, DONE: 2, USER_STOPPED: 3, UNQUEUED: 4 };
+    const rendered = [];
+    let stopIt = false, seqTpl = false;
+    const rq = {
+      list: [],
+      get numItems() { return this.list.length; },
+      item(i) { return this.list[i - 1]; },
+      items: { add(c) {
+        const om = { name: 'Lossless', templates: ['Lossless', 'High Quality', 'H.264 - Match Render Settings - 15 Mbps', 'TIFF Sequence with Alpha', '_HIDDEN X-Factor 8'], file: new File(path.join(dir, 'default out', c.name + '.avi')),
+          applyTemplate(n) { if (this.templates.indexOf(n) < 0) throw new Error('no template ' + n); this.name = n; const e = n === 'High Quality' ? '.mov' : /^H\.264/.test(n) ? '.mp4' : /TIFF/.test(n) ? '_[#####].tif' : '.avi'; this.file = new File(path.join(dir, 'default out', c.name + e)); } };
+        const it = { comp: c, render: true, status: RQItemStatus.QUEUED, timeSpanStart: c.displayStartTime + c.workAreaStart, timeSpanDuration: 1, om, outputModule() { return om; }, remove() { rq.list.splice(rq.list.indexOf(it), 1); it.gone = true; } };
+        rq.list.push(it);
+        return it;
+      } },
+      render() {
+        rq.list.forEach(it => {
+          if (!it.render || it.status !== RQItemStatus.QUEUED) return;
+          if (stopIt) { it.status = RQItemStatus.USER_STOPPED; return; }
+          rendered.push(it.comp.name + ' ' + it.timeSpanStart + '+' + it.timeSpanDuration + ' ' + it.om.name);
+          if (seqTpl) for (let k = 0; k < 5; k++) fs.writeFileSync(it.om.file.fsName.replace(/(\.[^.]+)$/, '_' + k + '$1'), 'frame');
+          else fs.writeFileSync(it.om.file.fsName, 'movie ' + it.comp.name);
+          it.status = RQItemStatus.DONE; it.render = false;
+        });
+      }
+    };
+    const lay = (src, o) => Object.assign({ source: src, name: 'L', stretch: 100, startTime: 0, inPoint: 0, outPoint: src.duration, timeRemapEnabled: false, replaceSource(it) { this.source = it; this.outPoint = Math.min(this.outPoint, this.startTime + it.duration); } }, o);
+    const host = fs.readFileSync(path.join(path.dirname(require.resolve(path.resolve(process.argv[2] || path.join(__dirname, '..', '..', 'tfrog.library', 'js', 'core.js')))), '..', 'jsx', 'host.jsx'), 'utf8');
+    const pre = new CompItem({ name: 'Fight', id: 11, width: 1920, height: 1080, duration: 60, frameRate: 24 });
+    const clip = new FootageItem({ name: 'ep01.mkv', id: 12, width: 1280, height: 720, duration: 100, hasVideo: true, hasAudio: true, file: new File(path.join(dir, 'ep01.mkv')), mainSource: { isStill: false, conformFrameRate: 0 }, frameRate: 23.976 });
+    const main = new CompItem({ name: 'Main', id: 1, width: 1920, height: 1080, duration: 200, frameRate: 24 });
+    const preL = lay(pre, { name: 'Fight', id: 71, index: 1, startTime: 10, inPoint: 14, outPoint: 17 }), clipL = lay(clip, { name: 'ep01', id: 72, index: 2 });
+    main.layers.push(preL, clipL);
+    main.selectedLayers = [preL, clipL];
+    const app = { project: { activeItem: main, selection: [main, pre], file: new File(path.join(dir, 'My edit.aep')), renderQueue: rq, itemByID: id => [main, pre, clip].find(x => x.id === id) || null, items: { length: 0 } }, beginSuppressDialogs() {}, endSuppressDialogs() {}, beginUndoGroup() {}, endUndoGroup() {} };
+    const ctx = vm.createContext({ app, CompItem, FootageItem, File, Folder, RQItemStatus, ViewerType: {}, decodeURI });
+    vm.runInContext(host, ctx);
+    const call = (fn, o) => JSON.parse(vm.runInContext(fn + '(' + (o === undefined ? '' : JSON.stringify(JSON.stringify(o))) + ')', ctx));
+    // the selected layers: the pre-comp (no file – its comp, size, length and where the layer shows it) and the clip
+    let r = call('tfLib_toolSources');
+    assert.deepStrictEqual(r.items.map(x => [x.kind || 'file', x.name, x.item, x.layer]), [['comp', 'Fight', 11, 1], ['file', 'ep01.mkv', 12, 2]]);
+    const c0 = r.items[0];
+    assert.deepStrictEqual([c0.path, c0.w, c0.h, c0.dur, c0.fps, c0.lin, c0.lout, c0.lst, c0.lsx, c0.remap, c0.proj], [undefined, 1920, 1080, 60, 24, 14, 17, 10, 100, false, path.join(dir, 'My edit.aep')]);
+    // no layer selected: what is selected in the Project panel – but never the comp that is open
+    main.selectedLayers = [];
+    r = call('tfLib_toolSources');
+    assert.deepStrictEqual(r.items.map(x => x.name), ['Fight']);
+    // the templates of this After Effects (the hidden ones are not offered)
+    r = call('tfLib_renderTemplates', { item: 11 });
+    assert.deepStrictEqual([r.def, r.templates.length, r.templates.indexOf('_HIDDEN X-Factor 8'), rq.numItems], ['Lossless', 4, -1, 0]);
+    // something waits in the user's render queue – and one item is done already
+    const waiting = rq.items.add(main), done = rq.items.add(main);
+    done.status = RQItemStatus.DONE; done.render = false;
+    const out1 = path.join(dir, 'tmp', 'pre-1');
+    r = call('tfLib_renderComp', { item: 11, from: 4, dur: 3.5, dir: out1, tpl: '' });
+    assert.ok(r.ok, r.error);
+    assert.deepStrictEqual(rendered, ['Fight 4+3.5 High Quality'], 'only the pre-comp is rendered – its part, with High Quality');
+    assert.deepStrictEqual([r.path, r.tpl, r.from, r.dur, r.fps, fs.readFileSync(r.path, 'utf8')], [path.join(out1, 'pre.mov'), 'High Quality', 4, 3.5, 24, 'movie Fight']);
+    assert.deepStrictEqual([rq.numItems, waiting.render, waiting.status, done.render], [2, true, RQItemStatus.QUEUED, false], 'the render queue is not as it was before');
+    // the whole comp (not the work area a new item starts with), a template that is named, a start timecode
+    pre.workAreaStart = 5; pre.displayStartTime = 3600;
+    r = call('tfLib_renderComp', { item: 11, from: 0, dur: 0, dir: path.join(dir, 'tmp', 'pre-2'), tpl: 'H.264 - Match Render Settings - 15 Mbps' });
+    assert.deepStrictEqual([r.ok, rendered[1], path.basename(r.path)], [true, 'Fight 3600+60 H.264 - Match Render Settings - 15 Mbps', 'pre.mp4']);
+    pre.workAreaStart = 0; pre.displayStartTime = 0;
+    // a template that is gone: said, and rendered with the automatic one
+    r = call('tfLib_renderComp', { item: 11, from: 0, dur: 2, dir: path.join(dir, 'tmp', 'pre-3'), tpl: 'My old template' });
+    assert.ok(r.ok && /My old template/.test(r.note) && r.tpl === 'High Quality', JSON.stringify(r));
+    // an image sequence template: refused before anything is rendered · stopped in After Effects: said, the queue as before
+    const n0 = rendered.length;
+    r = call('tfLib_renderComp', { item: 11, from: 0, dur: 2, dir: path.join(dir, 'tmp', 'pre-4'), tpl: 'TIFF Sequence with Alpha' });
+    assert.ok(!r.ok && /image sequence/.test(r.error) && rendered.length === n0, JSON.stringify(r));
+    stopIt = true;
+    r = call('tfLib_renderComp', { item: 11, from: 0, dur: 2, dir: path.join(dir, 'tmp', 'pre-5'), tpl: '' });
+    assert.ok(!r.ok && /did not finish/.test(r.error), JSON.stringify(r));
+    assert.deepStrictEqual([rq.numItems, waiting.render], [2, true]);
+    stopIt = false;
+    r = call('tfLib_renderComp', { item: 99, from: 0, dur: 0, dir: path.join(dir, 'tmp', 'pre-6'), tpl: '' });
+    assert.ok(!r.ok && /not in the project/.test(r.error));
+    // the result of a part (seconds 4–7.5 of the pre-comp) replaces the layer: the same frames at the same times
+    const res = new FootageItem({ name: 'Fight_up2x.mp4', id: 30, width: 1920, height: 1080, duration: 3.5, file: new File(path.join(dir, 'Fight_up2x.mp4')) });
+    fs.writeFileSync(res.file.fsName, 'x');
+    app.project.importFile = () => res;
+    ctx.ImportOptions = function () {};
+    main.selectedLayers = [preL];
+    r = call('tfLib_toolResult', { mode: 'replace', kind: 'depth', items: [{ path: res.file.fsName, name: 'Fight_up2x', src: { comp: 1, layer: 1, lid: 71, layerName: 'Fight', item: 11 }, off: 4 }] });
+    assert.ok(r.ok && r.replaced === 1, JSON.stringify(r));
+    // before: start 10, in 14 = second 4 of the pre-comp. Now the file starts at second 4: start 14, in and out as they were
+    assert.deepStrictEqual([preL.source.id, preL.startTime, preL.inPoint, preL.outPoint], [30, 14, 14, 17]);
+    // what After Effects writes: "Lossless" on Windows is an uncompressed AVI – for upscale / depth map it becomes the
+    // lossless video the tools are known to read (same frames); ProRes ("High Quality") stays as it is
+    const ff = await Core.findFfmpeg('', []);
+    if (!ff) { console.log('     (the rendered files skipped: no ffmpeg)'); return; }
+    const cp = require('child_process');
+    const avi = path.join(dir, 'lossless.avi'), mov = path.join(dir, 'hq.mov'), wav = path.join(dir, 'only sound.wav');
+    cp.execFileSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=s=160x90:r=24:d=1', '-c:v', 'rawvideo', '-pix_fmt', 'bgr24', avi]);
+    cp.execFileSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=s=160x90:r=24:d=1', '-c:v', 'prores_ks', '-profile:v', '3', mov]);
+    cp.execFileSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=440:d=1', wav]);
+    const L = await mk(null, { ff: true });
+    const mA = await L.fileMeta(avi), mM = await L.fileMeta(mov), mW = await L.fileMeta(wav);
+    assert.deepStrictEqual([mA.codec, mA.w, mA.h, mM.codec, mM.w, mW.w, (mW.tracks || []).length], ['rawvideo', 160, 90, 'prores', 160, undefined, 1]);
+    assert.strictEqual(await L.toolReadable(mov, dir, mM), mov);
+    const made = await L.toolReadable(avi, dir, mA);
+    const mF = await L.fileMeta(made);
+    assert.deepStrictEqual([path.extname(made), mF.codec, mF.w, mF.h, fs.existsSync(avi)], ['.mkv', 'ffv1', 160, 90, false]);
+    const frames = f => +(/frame=(\d+)\s[\s\S]*progress=end/.exec(String(cp.spawnSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-i', f, '-map', '0:v', '-f', 'null', '-progress', 'pipe:1', '-'], { encoding: 'utf8' }).stdout).split('frame=').slice(-1).map(x => 'frame=' + x)[0]) || [0, -1])[1];
+    assert.strictEqual(frames(made), 24);
+    // only inside the tools' own temp folder is anything removed
+    const keep = path.join(dir, 'keep me.txt'); fs.writeFileSync(keep, 'x');
+    L.removeTmp(keep); L.removeTmp(dir); L.removeTmp(L.toolsTmp()); L.removeTmp('');
+    assert.ok(fs.existsSync(keep) && fs.existsSync(dir));
+    const own = path.join(L.toolsTmp(), 'pre-test-' + Date.now()); fs.mkdirSync(own, { recursive: true }); fs.writeFileSync(path.join(own, 'pre.mov'), 'x');
+    L.removeTmp(own);
+    assert.ok(!fs.existsSync(own));
+    stop(L);
+  });
+
+  await check('adding clips: over the selected layer and as long as it is, a key or a preset per folder – and the folder setting keeps a preset by its place', async () => {
+    const vm = require('vm');
+    const dir = path.join(base, 'fxlib'); fs.mkdirSync(path.join(dir, 'Greenscreen', 'presets'), { recursive: true });
+    // the colour of a screen in a picture: mostly green, mostly blue, no screen
+    const pic = (n, f) => { const d = new Uint8Array(n * 4); for (let i = 0; i < n; i++) { const c = f(i); d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = c[3] === undefined ? 255 : c[3]; } return d; };
+    const g = Core.screenColor(pic(4000, i => i % 4 ? [20, 180, 60] : [200, 150, 120]), 4000);
+    assert.ok(g && g[1] > 0.69 && g[1] < 0.72 && g[0] < 0.1 && g[2] < 0.25, JSON.stringify(g));
+    const bl = Core.screenColor(pic(4000, i => i % 3 ? [10, 60, 200] : [90, 80, 70]), 4000);
+    assert.ok(bl && bl[2] > 0.75 && bl[1] < 0.3, JSON.stringify(bl));
+    assert.strictEqual(Core.screenColor(pic(4000, i => i % 10 ? [120, 110, 100] : [20, 180, 60]), 4000), null, 'a little green is no green screen');
+    assert.strictEqual(Core.screenColor(pic(4000, () => [20, 180, 60, 0]), 4000), null, 'see-through pixels do not count');
+    // the folder setting: a preset inside the folder is written by its place in it and read with its whole path
+    const L = await mk(null);
+    const gs = path.join(dir, 'Greenscreen'), ffx = path.join(gs, 'presets', 'My key.ffx');
+    fs.writeFileSync(ffx, 'ffx');
+    L.writeFolderConfig(gs, { fx: ffx, fill: 'layer' });
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(gs, '_library.json'), 'utf8')), { fx: 'presets/My key.ffx', fill: 'layer' });
+    assert.deepStrictEqual(L.readFolderConfig(gs), { fx: ffx, fill: 'layer' });
+    const outside = path.join(base, 'elsewhere', 'Glow.ffx');
+    L.writeFolderConfig(gs, { fx: outside });
+    assert.strictEqual(L.readFolderConfig(gs).fx, outside);
+    L.writeFolderConfig(gs, { fx: 'key' });
+    assert.strictEqual(L.readFolderConfig(gs).fx, 'key');
+    stop(L);
+    // a small After Effects
+    class CompItem { constructor(o) { Object.assign(this, o); this.all = []; const me = this; this.layers = { add(it) { const l = lay(it, me); me.all.unshift(l); return l; } }; } get numLayers() { return this.all.length; } layer(i) { return this.all[i - 1]; } get selectedLayers() { return this.all.filter(l => l.selected); } }
+    class FootageItem { constructor(o) { Object.assign(this, o); } }
+    class File { constructor(p) { this.fsName = path.resolve(String(p)); } get name() { return encodeURI(path.basename(this.fsName)); } get exists() { return fs.existsSync(this.fsName); } }
+    const PropertyValueType = { COLOR: 1, OneD: 2 };
+    const applied = [];
+    function lay(it, comp) {
+      const fxs = [];
+      const l = { source: it, containingComp: comp, name: it.name, selected: false, stretch: 100, startTime: 0, inPoint: 0, label: 0,
+        get index() { return comp.all.indexOf(l) + 1; },
+        moveBefore(o) { comp.all.splice(comp.all.indexOf(l), 1); comp.all.splice(comp.all.indexOf(o), 0, l); },
+        applyPreset(f) { applied.push([comp.selectedLayers.map(x => x.name).join('+'), path.basename(f.fsName)]); },
+        property(n) {
+          if (n !== 'ADBE Effect Parade') return { property() { return { value: [100, 100, 100], setValue() {}, numKeys: 0 }; } };
+          return { addProperty(m) {
+            if (m !== 'Keylight 906' || comp.noKeylight) throw new Error('no such effect');
+            const props = [{ name: 'View', propertyValueType: PropertyValueType.OneD }, { name: 'Unpremultiply Result', propertyValueType: PropertyValueType.OneD }, { name: comp.otherNames ? 'Farbe' : 'Screen Colour', propertyValueType: PropertyValueType.COLOR, setValue(v) { this.value = v; } }, { name: 'Screen Gain', propertyValueType: PropertyValueType.OneD }];
+            const fx = { matchName: m, numProperties: props.length, property(k) { return typeof k === 'number' ? props[k - 1] : props.find(q => q.name === k) || null; }, props };
+            fxs.push(fx);
+            return fx;
+          } };
+        }, fxs };
+      // (After Effects: a clip that is looped is as long as all its repeats)
+      Object.defineProperty(l, 'outPoint', { get() { return l._out !== undefined ? l._out : l.startTime + it.duration * ((it.mainSource && it.mainSource.loop) || 1); }, set(v) { const max = l.startTime + it.duration * ((it.mainSource && it.mainSource.loop) || 1); if (v > max + 1e-6 && !(it.mainSource && it.mainSource.isStill)) throw new Error('out point beyond the footage'); l._out = v; } });
+      return l;
+    }
+    const foot = (name, dur, id) => new FootageItem({ name, id, duration: dur, width: 1920, height: 1080, file: new File(path.join(gs, name)), mainSource: { isStill: false, loop: 1, hasAlpha: false } });
+    const leak = foot('leak.mov', 2, 21), actor = foot('actor.mp4', 6, 22), base0 = foot('ep01.mkv', 100, 23);
+    [leak, actor, base0].forEach(f => fs.writeFileSync(f.file.fsName, 'x'));
+    const comp = new CompItem({ name: 'Main', id: 1, width: 1920, height: 1080, duration: 60, frameDuration: 1 / 24, time: 30, pixelAspect: 1 });
+    const under = comp.layers.add(base0), clipL = comp.layers.add(base0);
+    Object.assign(clipL, { startTime: 5, inPoint: 12, _out: 19, selected: true, name: 'the cut' });
+    const items = { length: 3, 1: leak, 2: actor, 3: base0 };
+    const app = { project: { activeItem: comp, items, itemByID: id => [comp, leak, actor, base0].find(x => x.id === id) || null, selection: [] }, beginUndoGroup() {}, endUndoGroup() {} };
+    const host = fs.readFileSync(path.join(path.dirname(require.resolve(path.resolve(process.argv[2] || path.join(__dirname, '..', '..', 'tfrog.library', 'js', 'core.js')))), '..', 'jsx', 'host.jsx'), 'utf8');
+    const ctx = vm.createContext({ app, CompItem, FootageItem, File, Folder: function () {}, PropertyValueType, ViewerType: {}, BlendingMode: { SCREEN: 5 }, decodeURI });
+    vm.runInContext(host, ctx);
+    const insert = (assets, opts) => JSON.parse(vm.runInContext('tfLib_insert(' + JSON.stringify(JSON.stringify({ mode: 'insert', opts: Object.assign({ aboveSelection: false, atPlayhead: true }, opts), assets })) + ')', ctx));
+    const A = (f, o) => Object.assign({ path: f.file.fsName, type: 'video', name: f.name, folder: 'Greenscreen', segs: [] }, o);
+    // a 2 s light leak over the 7 s cut that is selected: from 12 to 19, looped 4x, right above the cut
+    let r = insert([A(leak, { fill: 'layer', blend: 'screen' })], { over: true });
+    assert.ok(r.ok && r.added === 1 && !r.msgs.length, JSON.stringify(r));
+    let nl = comp.selectedLayers[0];
+    assert.deepStrictEqual([nl.source.id, nl.startTime, nl.inPoint, nl.outPoint, leak.mainSource.loop, nl.index, clipL.index, nl.blendingMode], [21, 12, 12, 19, 4, 1, 2, 5]);
+    // nothing selected in the comp: said, and it comes in as usual (at the playhead)
+    comp.all.forEach(l => { l.selected = false; });
+    r = insert([A(actor, { fill: 'layer' })], { over: true });
+    nl = comp.selectedLayers[0];
+    assert.ok(/No layer selected/.test(r.msgs.join(' ')) && nl.startTime === 30 && nl.outPoint === 36, JSON.stringify([r.msgs, nl.startTime, nl.outPoint]));
+    // a folder that keys: Keylight on the layer, its Screen Colour the colour of the clip
+    r = insert([A(actor, { fx: { key: [0.08, 0.7, 0.24] } })]);
+    nl = comp.selectedLayers[0];
+    assert.deepStrictEqual(JSON.parse(JSON.stringify([r.fx, nl.fxs.length, nl.fxs[0].matchName, nl.fxs[0].props[2].value])), [1, 1, 'Keylight 906', [0.08, 0.7, 0.24, 1]]);
+    // (its colour is found also where it has another name) · no Keylight: said, the layer is there
+    comp.otherNames = true;
+    r = insert([A(actor, { fx: { key: [0, 0.6, 0.2] } })]);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(comp.selectedLayers[0].fxs[0].props[2].value)), [0, 0.6, 0.2, 1]);
+    comp.noKeylight = true;
+    r = insert([A(actor, { fx: { key: [0, 0.6, 0.2] } })]);
+    assert.ok(r.added === 1 && /Keylight is not there/.test(r.msgs.join(' ')), JSON.stringify(r));
+    // a preset: applied to the new layer alone (After Effects applies a preset to whatever is selected)
+    under.selected = true; clipL.selected = true;
+    r = insert([A(actor, { fx: { ffx: ffx } })]);
+    assert.deepStrictEqual([r.fx, applied], [1, [['actor.mp4', 'My key.ffx']]]);
+    r = insert([A(actor, { fx: { ffx: path.join(gs, 'gone.ffx') } })]);
+    assert.ok(r.added === 1 && /gone\.ffx is not there any more/.test(r.msgs.join(' ')) && applied.length === 1, JSON.stringify(r));
+  });
+
+  await check('the same clip in several sizes: found by name and by what the pictures are, the comp picks the one that fits', async () => {
+    const vm = require('vm');
+    const meta = new Map();
+    const A = (name, w, h, dur, o) => { const a = Object.assign({ key: name, name, type: 'video', root: 'R', folder: 'Overlays' }, o); meta.set(a, w ? { w, h, dur } : null); return a; };
+    const list = [
+      A('leak_01_1080p', 1920, 1080, 4.0), A('leak_01_4K', 3840, 2160, 4.04), A('leak_01_720p', 1280, 720, 4.0),      // one clip, three sizes
+      A('dust', 1920, 1080, 10), A('dust (4k)', 3840, 2160, 10),                                                        // the original has no size in its name
+      A('Naruto 480', 1920, 1080, 1420), A('Naruto 720', 1920, 1080, 1420),                                             // episodes: the pictures are the same size
+      A('ep 720', 1280, 720, 1420), A('ep 1080', 1920, 1080, 1432),                                                     // two sizes, but not the same length
+      A('grain_1080p', 1920, 1080, 5), A('grain_1080p ', 1920, 1080, 5), A('grain_4k', 3840, 2160, 5),                  // a size twice: not told apart
+      A('flare_1080p', 0, 0, 0), A('flare_4k', 3840, 2160, 3),                                                          // one not looked at yet
+      A('wide_1080p', 1920, 1080, 3), A('wide_4k', 3840, 1600, 3),                                                      // another shape
+      A('smoke_1080p', 1920, 1080, 6, { folder: 'A' }), A('smoke_4k', 3840, 2160, 6, { folder: 'B' }),                  // other folders
+      A('tex_2k', 2560, 1440, 0, { type: 'image' }), A('tex_4k', 3840, 2160, 0, { type: 'image' }),                     // pictures: no length
+      A('scope_1080p', 1920, 804, 8), A('scope_4k', 3840, 1608, 8)                                                      // 2.39:1 – "1080p" by its width
+    ];
+    const gs = Core.sizeVariants(list, a => meta.get(a)).map(g => g.map(a => a.name));
+    assert.deepStrictEqual(gs, [['leak_01_4K', 'leak_01_1080p', 'leak_01_720p'], ['dust (4k)', 'dust'], ['tex_4k', 'tex_2k'], ['scope_4k', 'scope_1080p']]);
+    assert.deepStrictEqual([2160, 1080, 1440, 720, 4320, 804].map(Core.sizeLabel), ['4K', '1080p', '1440p', '720p', '8K', '804p']);
+    // After Effects: the smallest one that fills the comp, else the biggest
+    const host = fs.readFileSync(path.join(path.dirname(require.resolve(path.resolve(process.argv[2] || path.join(__dirname, '..', '..', 'tfrog.library', 'js', 'core.js')))), '..', 'jsx', 'host.jsx'), 'utf8');
+    const ctx = vm.createContext({ app: { project: {} }, File: function (p) { this.fsName = p; }, CompItem: function () {}, FootageItem: function () {}, ViewerType: {} });
+    vm.runInContext(host, ctx);
+    const vars = [{ path: '/l/leak_4K.mov', name: 'leak_4K', w: 3840, h: 2160 }, { path: '/l/leak_1080p.mov', name: 'leak_1080p', w: 1920, h: 1080 }, { path: '/l/leak_720p.mov', name: 'leak_720p', w: 1280, h: 720 }];
+    const pick = (comp, a) => { ctx._a = Object.assign({ path: '/l/leak_4K.mov', name: 'leak_4K', type: 'video', vars }, a); ctx._c = comp; return JSON.parse(vm.runInContext('_tfJSON((function () { var b = _tfPickVar(_a, _c); return [b.name, !!b.picked]; })())', ctx)); };
+    assert.deepStrictEqual(pick({ width: 1920, height: 1080 }), ['leak_1080p', true]);
+    assert.deepStrictEqual(pick({ width: 3840, height: 2160 }), ['leak_4K', false]);
+    assert.deepStrictEqual(pick({ width: 1280, height: 720 }), ['leak_720p', true]);
+    // a vertical comp: the one that fills its width – to cover it (folder setting Scale) the one that is high enough too
+    assert.deepStrictEqual(pick({ width: 1080, height: 1920 }), ['leak_720p', true]);
+    assert.deepStrictEqual(pick({ width: 1080, height: 1920 }, { fit: 'cover' }), ['leak_4K', false]);
+    assert.deepStrictEqual(pick({ width: 1080, height: 1920 }, { fit: 'height' }), ['leak_4K', false]);
+    assert.deepStrictEqual(pick({ width: 1920, height: 1080 }, { fit: 'cover' }), ['leak_1080p', true]);
+    assert.deepStrictEqual(pick({ width: 7680, height: 4320 }), ['leak_4K', false], 'none is big enough: the biggest');
+    assert.deepStrictEqual(pick(null), ['leak_4K', false], 'no comp (import only): the one that was picked in the panel');
+    assert.deepStrictEqual(pick({ width: 1920, height: 1080 }, { track: { clip: '/tmp/leak_4K track 2.mkv' } }), ['leak_4K', false], 'with another audio track: the copy made for it');
+  });
+
+  await check('starter library: made with ffmpeg – overlays, a vignette, letterbox bars, each folder set up; what is there is left alone', async () => {
+    const ff = await Core.findFfmpeg('', []);
+    if (!ff) { console.log('     (skipped: no ffmpeg)'); return; }
+    const dir = path.join(base, 'Starter library');
+    const L = await mk(null, { ff: true });
+    const steps = [];
+    let r = await L.makeStarter(dir, (i, n, name) => steps.push(i + '/' + n), { size: [320, 180], secs: 0.25 });
+    assert.deepStrictEqual([r.files, r.made, steps.length, steps[0], steps[9]], [10, 10, 10, '1/10', '10/10']);
+    const m = async rel => L.fileMeta(path.join(dir, ...rel.split('/')));
+    for (const f of ['Overlays/Light leaks/leak_warm.mp4', 'Overlays/Light leaks/leak_cool.mp4', 'Overlays/Light leaks/leak_sweep.mp4', 'Overlays/Film grain/grain_fine.mp4', 'Overlays/Film grain/grain_coarse.mp4', 'Overlays/Dust/dust.mp4', 'Overlays/Flashes/flash_white.mp4']) {
+      const x = await m(f);
+      assert.deepStrictEqual([x.codec, x.w, x.h, x.dur > 0.2], ['h264', 320, 180, true], f + ': ' + JSON.stringify(x));
+    }
+    const lb = await m('Letterbox/letterbox 2.39.png'), vg = await m('Vignette/vignette.png');
+    assert.deepStrictEqual([lb.w, lb.h, lb.alpha, vg.w, !!vg.alpha], [320, 180, true, 320, false], JSON.stringify([lb, vg]));
+    // the bars: the top line is black and there, the middle line is see-through
+    const cp = require('child_process');
+    const px = (y) => cp.spawnSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-i', path.join(dir, 'Letterbox', 'letterbox 2.39.png'), '-vf', 'crop=1:1:160:' + y, '-f', 'rawvideo', '-pix_fmt', 'rgba', '-']).stdout;
+    assert.deepStrictEqual([Array.from(px(2)), px(90)[3]], [[0, 0, 0, 255], 0]);
+    assert.deepStrictEqual([L.readFolderConfig(path.join(dir, 'Overlays')), L.readFolderConfig(path.join(dir, 'Overlays', 'Film grain')), L.readFolderConfig(path.join(dir, 'Vignette'))],
+      [{ blendMode: 'screen', fit: 'cover' }, { blendMode: 'overlay', fill: true }, { blendMode: 'multiply', fit: 'cover' }]);
+    assert.ok(!fs.readdirSync(path.join(dir, 'Overlays', 'Dust')).some(n => /\.part\./.test(n)), 'a half-made file was left behind');
+    // again: nothing is made twice, a folder setting that was changed stays
+    L.writeFolderConfig(path.join(dir, 'Overlays'), { blendMode: 'add' });
+    fs.unlinkSync(path.join(dir, 'Overlays', 'Dust', 'dust.mp4'));
+    r = await L.makeStarter(dir, null, { size: [320, 180], secs: 0.25 });
+    assert.deepStrictEqual([r.made, L.readFolderConfig(path.join(dir, 'Overlays')), fs.existsSync(path.join(dir, 'Overlays', 'Dust', 'dust.mp4'))], [1, { blendMode: 'add' }, true]);
+    // as a library folder: 10 assets, the grain comes in with Overlay until the end of the comp
+    L.settings.roots = [dir];
+    await L.scanAll();
+    const g = L.assets.find(a => a.file === 'grain_fine.mp4');
+    assert.deepStrictEqual([L.assets.length, g.cfg.blendMode, g.cfg.fill], [10, 'overlay', true]);
+    stop(L);
+    const N = await mk(null);
+    await assert.rejects(N.makeStarter(path.join(base, 'no starter')), /ffmpeg is needed/);
+    stop(N);
+  });
+
   await check('version numbers: the shown one for every numbering there was – and a number shown again still counts as newer', async () => {
     const shown = { '1.18.2': '1.18.2', '1.19.0': '1.0.0', '1.20.2': '1.1.2', '1.21.0': '1.2.0', '1.22.0': '1.3.0', '2.1.1': '1.1.1', '2.2.0': '1.2.0', '2.10.3': '1.10.3', '3.0.0': '2.0.0', 'v2.2.0': '1.2.0', 'dev abc1234': 'dev abc1234', '': '' };
     for (const v of Object.keys(shown)) assert.strictEqual(Core.shownVer(v), shown[v], v);

@@ -491,6 +491,9 @@ body.player #player { display: flex; }
 .plv .vi { cursor: pointer; width: 16px; text-align: center; }
 /* AI results: look-alikes */
 .bl .b-dup { display: none; pointer-events: auto; cursor: pointer; color: var(--acc); }
+/* the same clip in several sizes: one card, the badge names them (a click shows them all) */
+.bl .b-var { display: none; pointer-events: auto; cursor: pointer; }
+.card.hasvar .b-var { display: block; }
 /* duplicates: one stack per clip (its copies behind it) – opened, the copies that stay (green) and go (red) */
 .b-dm:empty { display: none; }
 .card.dstack { overflow: visible; box-shadow: 4px -4px 0 -1px var(--card), 4px -4px 0 0 #5a5a5a, 8px -8px 0 -2px var(--card), 8px -8px 0 -1px #484848; }
@@ -594,6 +597,9 @@ body.treedrag, body.treedrag * { cursor: grabbing !important; }
 .tl-prev { position: relative; flex: 1; min-height: 0; background: var(--chk1); display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .tl-prev > img { position: absolute; left: 8px; top: 8px; width: calc(100% - 16px); height: calc(100% - 16px); object-fit: contain; display: block; }
 .tl-prev > span { color: var(--mut); }
+.pre-note { display: block; margin-top: 6px; font-size: 10.5px; opacity: .8; }
+.sm-stage > span { color: var(--mut); text-align: center; padding: 0 12px; }
+.tl-prev > span { text-align: center; }
 .tl-prev em { position: absolute; left: 6px; top: 6px; font-style: normal; font-size: 9.5px; font-family: var(--mono); background: var(--badge); color: var(--acc); padding: 2px 5px; border-radius: 3px; }
 .tl-prev.empty { background: var(--bg); }
 .tl-hint { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 16px; text-align: center; color: var(--mut); border: 1.5px dashed var(--line2); border-radius: var(--r); margin: 14px; max-width: 360px; }

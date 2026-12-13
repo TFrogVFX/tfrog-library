@@ -1,21 +1,21 @@
 {
-  "version": "2.1.1",
-  "shown": "1.1.1",
-  "notes": "Characters: own folders, a picture each, series, sorting. Scene cut goes on where it stopped. Go back to the version before an update. Del always asks, backups for settings and tags, fixed ffmpeg and uv builds.",
+  "version": "2.2.0",
+  "shown": "1.2.0",
+  "notes": "Tools: pre-comps in Slow motion, Depth map and Upscale. Add a clip over the selected layer (Shift+Enter). A key or a preset per folder. One card for the sizes of a clip. A starter library for the first run. macOS: keys and wording.",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "9c072aba3990dc0470a4bcef2c30307376aeaa8ea210acc215779e0bbead38c6",
-      "size": 22083
+      "sha256": "5c28037cfaa8b142ed240311be8f31aa3f68e791efc960543b62e4f05df86d7b",
+      "size": 24569
     },
     {
       "path": "index.html",
-      "sha256": "c8d991dc58065f076304927f41d265e12e184adb1a7d0303cae399bdd300f5ee",
-      "size": 7279
+      "sha256": "a1a0e95f69f9874385b033f782e012ed7817a58690075cf738aee9d9cf6ef01e",
+      "size": 7401
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "9f6d6ea1518dceff98b2685a3c1b05cdcd163875242d7a337627d31424b8d4cb",
+      "sha256": "ba5b5abaa07caf3a3cc358f25f45de7b836b14b594c0fa482bf10cbe43e1040f",
       "size": 1849
     },
     {
@@ -40,8 +40,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "ea746a3762fb2abf5f4cba768bea25847e411d0918c430516dc0423bd0868d71",
-      "size": 86918
+      "sha256": "5db50274e675ba2ff10fe6d8bdc2dc630af4002fae4cdf10f76b21fa0aefb441",
+      "size": 87317
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -60,8 +60,8 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "24b71a25eba82e093491aa0495de24bc0696dbfb7e2916055307422aa6e7ad3e",
-      "size": 451954
+      "sha256": "9021aba2e5e5e44cdefc585ba1183753fea4183c0a81cef268b64188cab9d2e8",
+      "size": 464934
     },
     {
       "path": "js/boot.js",
@@ -70,13 +70,13 @@
     },
     {
       "path": "js/cep.js",
-      "sha256": "c3e9efdb89b6a7781d6122ce3513e45133cfcbb6cebd44e64bc4b00638a5e3cb",
-      "size": 2406
+      "sha256": "a09a728a0dc63ccc745dbd9eab1aef4673e20bdadda3fd62f9952b5128c1d853",
+      "size": 2902
     },
     {
       "path": "js/core.js",
-      "sha256": "11373ef10738f568530db961b84ffb05b40ddf995518663e9fd4ae8b76eac518",
-      "size": 387352
+      "sha256": "ce5773c6ee434169e91babe7d13f5cce6a5bd38ce24df33e5dfcca22861a1d25",
+      "size": 379662
     },
     {
       "path": "js/exr.js",
@@ -95,13 +95,28 @@
     },
     {
       "path": "js/tools.js",
-      "sha256": "4871173feb375ca3333b02875984ee4968ac02d10991a343048da601d2d4b9f2",
-      "size": 189946
+      "sha256": "9667bd2709cf247bc4a6482864891fcf274d58d709f8969ce3a67123ec14f21d",
+      "size": 196911
+    },
+    {
+      "path": "js/core/net.js",
+      "sha256": "878ce65d2b1b059f56132e09370b1de778a594593d7f178ce19644365d91beec",
+      "size": 5056
+    },
+    {
+      "path": "js/core/pictures.js",
+      "sha256": "8d60ce0e1ea411403bc5ff97f0272a9d4ad212276ef62046d8ac37cd7a116203",
+      "size": 5605
+    },
+    {
+      "path": "js/core/zip.js",
+      "sha256": "cb3ff1b56f481fac942999d412b4fe1b0a066aa4cc7ff6a082dafd3df39b7ed5",
+      "size": 13125
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "35ef103d27c4efd9427362e4fa13056c7df9689de44fb5f47086a76b53b1c04c",
-      "size": 64798
+      "sha256": "39941981bbfd0c7a7e464d64489d10b8e9eb26dff174e211f1fafbeee2472ec5",
+      "size": 78054
     }
   ]
 }

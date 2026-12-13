@@ -19,9 +19,17 @@
   const cp = require('child_process');
   const crypto = require('crypto');
   const EventEmitter = require('events');
-  const https = require('https');
-  const http = require('http');
-  const { URL } = require('url');
+
+  /* Parts of this file that live in their own files (js/core/<name>.js) – the start of taking core.js apart.
+     A part is a function (require) -> what it gives. In the panel each one is a <script> before this file
+     (index.html) and waits in window.TFCoreParts – read fresh with the page, like this file. In plain Node (tests,
+     tools) it is read from disk, next to this file. */
+  const PARTS_DIR = typeof __dirname === 'string' && /[\\/]js$/.test(__dirname) ? path.join(__dirname, 'core')
+    : typeof window !== 'undefined' && window.location ? path.join(decodeURIComponent(window.location.pathname || '').replace(/\/[^\/]*$/, '').replace(/^\/([A-Za-z]:)/, '$1'), 'js', 'core') : 'core';
+  function part(name) {
+    const f = typeof window !== 'undefined' && window.TFCoreParts ? window.TFCoreParts[name] : null;
+    return (f || require(path.join(PARTS_DIR, name + '.js')))(require);
+  }
 
   const FALLBACK_VERSION = '1.1.0';               // only used if the manifest can't be read
   const UPDATE_REPO = 'TFrogVFX/tfrog-library';   // updates come from this GitHub repo (its newest release)
@@ -107,6 +115,7 @@
     aiScope: [],             // AI search in: [] = everything, else ['<rootKey>|<rel>', …]
     aiDedupe: 0.95,          // AI results: near-identical clips (openings …) only once – 0 = show all
     aboveSelection: true,
+    sizeGroups: true,        // the same clip in several sizes (…_1080p, …_4K) shows as one – the comp gets the size that fits
     atPlayhead: true,
     audioTrack: { mode: 'first', n: 2, text: '' }, // which audio track of a video goes to AE (AE plays only the first)
     audioTrackHow: 'clip',   // clip: a copy of the clip with that track first (one layer) · wav: a WAV of it under the clip
@@ -575,12 +584,16 @@
     return best;
   }
   // folder settings as read from disk: the old free "color" becomes a label
-  function normCfg(o) {
+  // dir: the folder the settings were read from – a preset named by its place in that folder gets its whole path
+  function normCfg(o, dir) {
     if (!o || typeof o !== 'object') return o;
     if (o.label === undefined && o.color) o.label = nearestLabel(o.color);
     if (o.label !== undefined) o.label = labelId(o.label);
+    if (dir && typeof o.fx === 'string' && /\.ffx$/i.test(o.fx) && !path.isAbsolute(o.fx)) o.fx = path.join(dir, ...o.fx.split('/'));
     return o;
   }
+  // the same clip in several sizes, the colour of a green / blue screen: js/core/pictures.js
+  const { sizeStem, sizeVariants, sizeLabel, screenColor } = part('pictures');
 
   /* --- EXR render layers. The header lists the channels (C.R, C.G, diffuse.R …); a layer is a group of channels
      with colors – "" is the plain R/G/B. Only the panel's preview uses another layer; After Effects gets the file as is. --- */
@@ -1368,7 +1381,7 @@
         if (isDir) dirs.push(n); else if (isFile) files.push(n);
       }
       node.own = normCfg(files.indexOf(CONFIG_FILE) >= 0 ? readJson(path.join(node.path, CONFIG_FILE), null)
-        : files.indexOf(OLD_CONFIG_FILE) >= 0 ? readJson(path.join(node.path, OLD_CONFIG_FILE), null) : null);
+        : files.indexOf(OLD_CONFIG_FILE) >= 0 ? readJson(path.join(node.path, OLD_CONFIG_FILE), null) : null, node.path);
       node.cfg = Object.assign({}, node.parentCfg || {}, node.own || {});
       delete node.parentCfg;
       // what lies below may be taken over only when it still inherits the same settings
@@ -1892,229 +1905,8 @@
     'They are shared for editing practice – AMVs, edits, fan videos. All rights belong to their owners: don\'t sell the clips ' +
     'or use them commercially, and take them down if the owners ask.';
 
-  /* ---------- ZIP (scene packs): stored entries, ZIP64 for big files, UTF-8 names ----------
-     Videos hardly get smaller with ZIP compression, so everything is stored – fast and exact.
-     Reading also takes deflated entries (a pack someone zipped again). */
-  let CRC_T = null;
-  function crc32(buf, crc) {
-    const zl = require('zlib');
-    if (typeof zl.crc32 === 'function') return zl.crc32(buf, crc >>> 0) >>> 0;
-    if (!CRC_T) {
-      CRC_T = new Int32Array(256);
-      for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; CRC_T[n] = c; }
-    }
-    let c = ~(crc >>> 0);
-    for (let i = 0, L = buf.length; i < L; i++) c = CRC_T[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
-    return ~c >>> 0;
-  }
-  const u64 = (b, o, v) => { b.writeUInt32LE(v % 0x100000000, o); b.writeUInt32LE(Math.floor(v / 0x100000000), o + 4); };
-  const r64 = (b, o) => b.readUInt32LE(o) + b.readUInt32LE(o + 4) * 0x100000000;
-  function dosTime(d) {
-    d = d || new Date();
-    return { t: (d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2), d: ((Math.max(1980, d.getFullYear()) - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate() };
-  }
-  const BIG = 0xFFFFFFFF;
-  class ZipOut {
-    constructor(file) { this.file = file; this.fh = null; this.pos = 0; this.list = []; }
-    async open() { this.fh = await fsp.open(this.file, 'w'); }
-    async _w(buf) { let off = 0; while (off < buf.length) { const r = await this.fh.write(buf, off, buf.length - off, this.pos); off += r.bytesWritten; this.pos += r.bytesWritten; } }
-    async _head(name, size, date) {
-      const nb = Buffer.from(name, 'utf8'), z64 = size >= BIG, dt = dosTime(date);
-      const h = Buffer.alloc(30 + nb.length + (z64 ? 20 : 0));
-      h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(z64 ? 45 : 20, 4); h.writeUInt16LE(0x0800, 6); h.writeUInt16LE(0, 8);
-      h.writeUInt16LE(dt.t, 10); h.writeUInt16LE(dt.d, 12); h.writeUInt32LE(0, 14);
-      h.writeUInt32LE(z64 ? BIG : size, 18); h.writeUInt32LE(z64 ? BIG : size, 22);
-      h.writeUInt16LE(nb.length, 26); h.writeUInt16LE(z64 ? 20 : 0, 28); nb.copy(h, 30);
-      if (z64) { const o = 30 + nb.length; h.writeUInt16LE(1, o); h.writeUInt16LE(16, o + 2); u64(h, o + 4, size); u64(h, o + 12, size); }
-      const e = { name, nb, size, off: this.pos, crc: 0, dt };
-      await this._w(h);
-      return e;
-    }
-    async _crc(e) { const b = Buffer.alloc(4); b.writeUInt32LE(e.crc >>> 0, 0); await this.fh.write(b, 0, 4, e.off + 14); this.list.push(e); }
-    async addBuffer(name, buf, date) {
-      const e = await this._head(name, buf.length, date);
-      e.crc = crc32(buf, 0);
-      await this._w(buf);
-      await this._crc(e);
-    }
-    // a file, read in pieces; onBytes(n) after every piece, guard() throws when stopped
-    async addFile(name, src, onBytes, guard) {
-      const st = await fsp.stat(src);
-      const e = await this._head(name, st.size, st.mtime);
-      const fh = await fsp.open(src, 'r');
-      const buf = Buffer.allocUnsafe(4 << 20);
-      let crc = 0, left = st.size;
-      try {
-        while (left > 0) {
-          if (guard) guard();
-          const r = await fh.read(buf, 0, Math.min(buf.length, left), null);
-          if (!r.bytesRead) throw new Error('File got shorter while packing: ' + src);
-          const piece = r.bytesRead === buf.length ? buf : buf.subarray(0, r.bytesRead);
-          crc = crc32(piece, crc);
-          await this._w(piece);
-          left -= r.bytesRead;
-          if (onBytes) onBytes(r.bytesRead);
-        }
-      } finally { await fh.close(); }
-      e.crc = crc;
-      await this._crc(e);
-    }
-    async finish() {
-      const cdStart = this.pos, parts = [];
-      for (const e of this.list) {
-        const z = [];
-        if (e.size >= BIG) z.push(e.size, e.size);
-        if (e.off >= BIG) z.push(e.off);
-        const h = Buffer.alloc(46 + e.nb.length + (z.length ? 4 + z.length * 8 : 0));
-        h.writeUInt32LE(0x02014b50, 0); h.writeUInt16LE(45, 4); h.writeUInt16LE(z.length ? 45 : 20, 6); h.writeUInt16LE(0x0800, 8); h.writeUInt16LE(0, 10);
-        h.writeUInt16LE(e.dt.t, 12); h.writeUInt16LE(e.dt.d, 14); h.writeUInt32LE(e.crc >>> 0, 16);
-        h.writeUInt32LE(e.size >= BIG ? BIG : e.size, 20); h.writeUInt32LE(e.size >= BIG ? BIG : e.size, 24);
-        h.writeUInt16LE(e.nb.length, 28); h.writeUInt16LE(z.length ? 4 + z.length * 8 : 0, 30);
-        h.writeUInt32LE(e.off >= BIG ? BIG : e.off, 42); e.nb.copy(h, 46);
-        if (z.length) { const o = 46 + e.nb.length; h.writeUInt16LE(1, o); h.writeUInt16LE(z.length * 8, o + 2); z.forEach((v, i) => u64(h, o + 4 + i * 8, v)); }
-        parts.push(h);
-      }
-      const cd = Buffer.concat(parts);
-      await this._w(cd);
-      const n = this.list.length, z64 = n >= 0xFFFF || cd.length >= BIG || cdStart >= BIG;
-      if (z64) {
-        const r = Buffer.alloc(56 + 20), at = this.pos;
-        r.writeUInt32LE(0x06064b50, 0); u64(r, 4, 44); r.writeUInt16LE(45, 12); r.writeUInt16LE(45, 14);
-        u64(r, 24, n); u64(r, 32, n); u64(r, 40, cd.length); u64(r, 48, cdStart);
-        r.writeUInt32LE(0x07064b50, 56); u64(r, 64, at); r.writeUInt32LE(1, 72);
-        await this._w(r);
-      }
-      const end = Buffer.alloc(22);
-      end.writeUInt32LE(0x06054b50, 0);
-      end.writeUInt16LE(z64 ? 0xFFFF : n, 8); end.writeUInt16LE(z64 ? 0xFFFF : n, 10);
-      end.writeUInt32LE(z64 ? BIG : cd.length, 12); end.writeUInt32LE(z64 ? BIG : cdStart, 16);
-      await this._w(end);
-      await this.fh.close();
-      this.fh = null;
-    }
-    async abort() { try { if (this.fh) await this.fh.close(); } catch (e) { /* ignore */ } this.fh = null; try { fs.unlinkSync(this.file); } catch (e) { /* ignore */ } }
-  }
-  async function readAt(fh, pos, len) {
-    const b = Buffer.alloc(len);
-    let got = 0;
-    while (got < len) { const r = await fh.read(b, got, len - got, pos + got); if (!r.bytesRead) break; got += r.bytesRead; }
-    return got === len ? b : b.subarray(0, got);
-  }
-  // the entries of a ZIP: [{ name, method, csize, usize, crc, off }]
-  async function zipList(file) {
-    const fh = await fsp.open(file, 'r');
-    try {
-      const size = (await fh.stat()).size;
-      const tailLen = Math.min(size, 65557), tail = await readAt(fh, size - tailLen, tailLen);
-      let i = tail.length - 22;
-      while (i >= 0 && tail.readUInt32LE(i) !== 0x06054b50) i--;
-      if (i < 0) throw new Error('Not a scene pack (no ZIP directory found)');
-      let n = tail.readUInt16LE(i + 10), cdSize = tail.readUInt32LE(i + 12), cdOff = tail.readUInt32LE(i + 16);
-      if (n === 0xFFFF || cdSize === BIG || cdOff === BIG) {
-        const locAt = size - tailLen + i - 20;
-        const loc = await readAt(fh, locAt, 20);
-        if (loc.readUInt32LE(0) !== 0x07064b50) throw new Error('Damaged pack (ZIP64 locator)');
-        const rec = await readAt(fh, r64(loc, 8), 56);
-        if (rec.readUInt32LE(0) !== 0x06064b50) throw new Error('Damaged pack (ZIP64 directory)');
-        n = r64(rec, 32); cdSize = r64(rec, 40); cdOff = r64(rec, 48);
-      }
-      const cd = await readAt(fh, cdOff, cdSize);
-      const out = [];
-      let o = 0;
-      for (let k = 0; k < n && o + 46 <= cd.length; k++) {
-        if (cd.readUInt32LE(o) !== 0x02014b50) throw new Error('Damaged pack (directory)');
-        const flags = cd.readUInt16LE(o + 8), method = cd.readUInt16LE(o + 10), crc = cd.readUInt32LE(o + 16);
-        let csize = cd.readUInt32LE(o + 20), usize = cd.readUInt32LE(o + 24), off = cd.readUInt32LE(o + 42);
-        const nl = cd.readUInt16LE(o + 28), xl = cd.readUInt16LE(o + 30), cl = cd.readUInt16LE(o + 32);
-        // names: UTF-8 (flag 11, or valid UTF-8 anyway), Info-ZIP's Unicode path field, else the old code page
-        let name = cd.toString('utf8', o + 46, o + 46 + nl);
-        if (!(flags & 0x800) && name.indexOf('\uFFFD') >= 0) name = cd.toString('latin1', o + 46, o + 46 + nl);
-        let x = o + 46 + nl;
-        const xe = x + xl;
-        while (x + 4 <= xe) {
-          const id = cd.readUInt16LE(x), len = cd.readUInt16LE(x + 2);
-          if (id === 0x7075 && len > 5 && cd[x + 4] === 1) name = cd.toString('utf8', x + 9, x + 4 + len);
-          if (id === 1) {
-            let q = x + 4;
-            if (usize === BIG) { usize = r64(cd, q); q += 8; }
-            if (csize === BIG) { csize = r64(cd, q); q += 8; }
-            if (off === BIG) { off = r64(cd, q); q += 8; }
-          }
-          x += 4 + len;
-        }
-        out.push({ name: name.replace(/\\/g, '/'), method, csize, usize, crc, off });
-        o = xe + cl;
-      }
-      return out;
-    } finally { await fh.close(); }
-  }
-  async function zipDataStart(fh, e) {
-    const h = await readAt(fh, e.off, 30);
-    if (h.length < 30 || h.readUInt32LE(0) !== 0x04034b50) throw new Error('Damaged pack (' + e.name + ')');
-    return e.off + 30 + h.readUInt16LE(26) + h.readUInt16LE(28);
-  }
-  // one entry -> Buffer (small files: the info, thumbnails). max: the most it may hold – a file that unpacks to
-  // more than the pack's directory says (or than max) is not read into memory
-  async function zipRead(file, e, max) {
-    if (e.method !== 0 && e.method !== 8) throw new Error('Unknown compression in ' + e.name);
-    const cap = Math.min(max > 0 ? max : 1536 * 1024 * 1024, 1536 * 1024 * 1024);
-    if (e.usize > cap || e.csize > cap) throw new Error('Too big to read: ' + e.name);
-    const fh = await fsp.open(file, 'r');
-    try {
-      const raw = await readAt(fh, await zipDataStart(fh, e), e.csize);
-      let buf;
-      try { buf = e.method === 8 ? require('zlib').inflateRawSync(raw, { maxOutputLength: Math.max(1, e.usize) }) : raw; }
-      catch (x) { throw new Error('Damaged file in the pack: ' + e.name); }
-      if (crc32(buf, 0) !== (e.crc >>> 0)) throw new Error('Damaged file in the pack: ' + e.name);
-      return buf;
-    } finally { await fh.close(); }
-  }
-  // one entry -> a file (written as <dest>.part first); onBytes(n) per piece of the pack read
-  async function zipExtract(file, e, dest, onBytes, guard) {
-    const fh = await fsp.open(file, 'r');
-    const tmp = dest + '.part';
-    let out = null;
-    try {
-      const start = await zipDataStart(fh, e);
-      await fsp.mkdir(path.dirname(dest), { recursive: true });
-      out = await fsp.open(tmp, 'w');
-      const buf = Buffer.allocUnsafe(4 << 20);
-      let left = e.csize, pos = start, crc = 0;
-      const inflater = e.method === 8 ? require('zlib').createInflateRaw() : null;
-      if (e.method !== 0 && !inflater) throw new Error('Unknown compression in ' + e.name);
-      const pend = [];
-      if (inflater) inflater.on('data', d => pend.push(Buffer.from(d)));
-      // never more on disk than the pack's directory says the file holds (a pack made to fill the disk)
-      let wrote = 0;
-      const flush = async () => {
-        while (pend.length) {
-          const d = pend.shift();
-          wrote += d.length;
-          if (wrote > e.usize) throw new Error('Damaged file in the pack: ' + e.name);
-          crc = crc32(d, crc); await out.write(d, 0, d.length);
-        }
-      };
-      while (left > 0) {
-        if (guard) guard();
-        const r = await fh.read(buf, 0, Math.min(buf.length, left), pos);
-        if (!r.bytesRead) throw new Error('The pack ends too early (' + e.name + ')');
-        const piece = buf.subarray(0, r.bytesRead);
-        pos += r.bytesRead; left -= r.bytesRead;
-        if (inflater) { await new Promise((res, rej) => inflater.write(Buffer.from(piece), err => err ? rej(err) : res())); await flush(); }
-        else { crc = crc32(piece, crc); let off = 0; while (off < piece.length) { const w = await out.write(piece, off, piece.length - off); off += w.bytesWritten; } }
-        if (onBytes) onBytes(r.bytesRead);
-      }
-      if (inflater) { await new Promise((res, rej) => { inflater.once('end', res); inflater.once('error', rej); inflater.end(); }); await flush(); }
-      await out.close(); out = null;
-      if (crc >>> 0 !== e.crc >>> 0) throw new Error('Damaged file in the pack: ' + e.name);
-      try { fs.unlinkSync(dest); } catch (x) { /* ignore */ }
-      fs.renameSync(tmp, dest);
-    } catch (err) {
-      if (out) { try { await out.close(); } catch (x) { /* ignore */ } }
-      try { fs.unlinkSync(tmp); } catch (x) { /* ignore */ }
-      throw err;
-    } finally { await fh.close(); }
-  }
+  // ZIP files (reading, writing, unpacking): js/core/zip.js
+  const { crc32, ZipOut, zipList, zipRead, zipExtract } = part('zip');
   // what a scene pack may bring: clips, pictures, sound – nothing that runs (scripts, programs, projects, presets)
   const PACK_EXTS = new Set(TYPES.video.concat(TYPES.image, TYPES.audio));
   const PACK_MAX_CLIPS = 200000;
@@ -2138,83 +1930,8 @@
   }
 
   /* ---------- HTTP / updates ---------- */
-  /* Everything the panel loads comes over https – also where a redirect leads. Plain http only to this computer
-     itself (127.0.0.1 / localhost: the little servers of the tests), which never leaves the machine. */
-  const LOOPBACK = /^(?:127\.0\.0\.1|localhost|\[::1\])$/i;
-  function netModule(u) {
-    if (u.protocol === 'https:') return https;
-    if (u.protocol === 'http:' && LOOPBACK.test(u.hostname)) return http;
-    throw new Error('Not loaded: only https is allowed (' + u.protocol + '//' + u.host + ')');
-  }
-  function httpGet(url, headers, timeoutMs, hops) {
-    return new Promise((resolve, reject) => {
-      let u, mod;
-      try { u = new URL(url); mod = netModule(u); } catch (e) { reject(e); return; }
-      const req = mod.get(u, { headers: Object.assign({ 'User-Agent': 'tfrog-library', 'Cache-Control': 'no-cache' }, headers || {}) }, res => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (hops || 0) < 5) {
-          res.resume();
-          const next = new URL(res.headers.location, url);
-          // a token is only ever sent to the host it was meant for
-          let h = headers;
-          if (h && h.Authorization && next.host !== u.host) { h = Object.assign({}, h); delete h.Authorization; }
-          resolve(httpGet(next.toString(), h, timeoutMs, (hops || 0) + 1));
-          return;
-        }
-        if (res.statusCode !== 200) { res.resume(); reject(new Error('HTTP ' + res.statusCode + ' (' + u.host + ')')); return; }
-        const chunks = [], want = parseInt(res.headers['content-length'], 10) || 0;
-        res.on('data', c => chunks.push(c));
-        // a connection that breaks off: an error, not half a file
-        res.on('aborted', () => reject(new Error('Download interrupted (' + u.host + ')')));
-        res.on('end', () => {
-          const b = Buffer.concat(chunks);
-          if (want && b.length !== want) reject(new Error('Download incomplete (' + u.host + ') – try again'));
-          else resolve(b);
-        });
-        res.on('error', reject);
-      });
-      req.on('error', reject);
-      req.setTimeout(timeoutMs || 20000, () => req.destroy(new Error('Timeout (' + u.host + ')')));
-    });
-  }
-  function httpDownload(url, dest, onProgress, hops) {
-    return new Promise((resolve, reject) => {
-      let u, mod;
-      try { u = new URL(url); mod = netModule(u); } catch (e) { reject(e); return; }
-      const req = mod.get(u, { headers: { 'User-Agent': 'tfrog-library' } }, res => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (hops || 0) < 6) {
-          res.resume();
-          resolve(httpDownload(new URL(res.headers.location, url).toString(), dest, onProgress, (hops || 0) + 1));
-          return;
-        }
-        if (res.statusCode !== 200) { res.resume(); reject(new Error('HTTP ' + res.statusCode + ' (' + u.host + ')')); return; }
-        const total = parseInt(res.headers['content-length'], 10) || 0;
-        const hash = crypto.createHash('sha256');
-        out = fs.createWriteStream(dest);
-        let got = 0;
-        res.on('data', c => { got += c.length; hash.update(c); if (onProgress) onProgress(got, total); });
-        res.on('error', fail);
-        res.on('aborted', () => fail(new Error('Download interrupted (' + u.host + ') – try again')));
-        out.on('error', fail);
-        out.on('finish', () => {
-          if (failed) return;
-          if (total && got !== total) { fail(new Error('Download incomplete (' + u.host + ') – try again')); return; }
-          resolve({ size: got, sha256: hash.digest('hex') });
-        });
-        res.pipe(out);
-      });
-      // a broken download closes its file and removes the half of it (else the temp folder can't be cleaned up)
-      let out = null, failed = false;
-      const fail = e => {
-        if (failed) return;
-        failed = true;
-        try { req.destroy(); } catch (x) { /* ignore */ }
-        if (out) { try { out.destroy(); } catch (x) { /* ignore */ } out.on('close', () => fs.unlink(dest, () => {})); fs.unlink(dest, () => {}); }
-        reject(e);
-      };
-      req.on('error', fail);
-      req.setTimeout(60000, () => req.destroy(new Error('Timeout (' + u.host + ')')));
-    });
-  }
+  // loading a text or a file (https only, also where a redirect leads): js/core/net.js
+  const { httpGet, httpDownload } = part('net');
   /* Updates are signed. version.json – the list of an update's files with their checksums – comes with a signature
      (version.json.sig, made by tools/release.py with the maker's private key; that key is not in the repository).
      A panel with public keys here installs only what one of them signed: whoever can change the repository, or gets
@@ -3297,6 +3014,11 @@
     }
     labelOf(n) { n = labelId(n); return n ? (this.labels || AE_LABELS)[n - 1] : null; }
     // the tracks of any video file (in the library or not) and the one to use in After Effects
+    // what ffmpeg reads from any file: { w, h, dur, fps, codec, tracks … } – null without ffmpeg
+    async fileMeta(file) {
+      if (!this.ff) return null;
+      return probe(this.ff.path, { type: 'video', path: file, ext: path.extname(file).slice(1).toLowerCase() });
+    }
     async fileTracks(file) {
       const a = this.get(normKey(file));
       if (a && a.type === 'video') { const tr = await this.audioTracks(a); return { tracks: tr, pick: this.pickTrack(tr, a.key) }; }
@@ -4671,12 +4393,17 @@
 
     readFolderConfig(dir) {
       const p = path.join(dir, CONFIG_FILE);
-      return normCfg(readJson(exists(p) ? p : path.join(dir, OLD_CONFIG_FILE), {}) || {});
+      return normCfg(readJson(exists(p) ? p : path.join(dir, OLD_CONFIG_FILE), {}) || {}, dir);
     }
     writeFolderConfig(dir, cfg) {
       const clean = {};
       Object.keys(cfg).forEach(k => { const v = cfg[k]; if (v !== '' && v !== null && v !== undefined && !(k === 'label' && !v)) clean[k] = v; });
       delete clean.color;                                       // the label replaces the free color of older versions
+      // a preset that lies in this folder is named by its place in it – the folder can move with it
+      if (typeof clean.fx === 'string' && /\.ffx$/i.test(clean.fx) && path.isAbsolute(clean.fx)) {
+        const rel = path.relative(dir, clean.fx);
+        if (rel && rel.indexOf('..') !== 0 && !path.isAbsolute(rel)) clean.fx = rel.split(path.sep).join('/');
+      }
       const p = path.join(dir, CONFIG_FILE);
       try { fs.unlinkSync(path.join(dir, OLD_CONFIG_FILE)); } catch (e) { /* none (any more) */ }
       if (!Object.keys(clean).length) { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } return; }
@@ -4759,6 +4486,60 @@
         p.on('close', code => { this._toolC = null; if (code === 0) resolve(); else reject(new Error(lastLine(tail))); });
       });
     }
+    /* ---- A starter library, made on this computer with ffmpeg – nothing is downloaded, nothing belongs to anyone.
+       A few overlays (light leaks, film grain, dust, a flash), a vignette and letterbox bars, in folders that are set
+       up for them (blend mode, scale, length), so the panel isn't empty the first time and shows what folder
+       settings do. What is there already is left alone. o: { size: [w, h], secs: factor } – smaller and shorter for
+       the tests. onStep(i, n, name) -> { dir, files, made } ---- */
+    starterDir() { return path.join(this.userDocs(), APP_NAME, 'Starter library'); }
+    async makeStarter(dir, onStep, o) {
+      if (!this.ff) throw new Error('ffmpeg is needed to make the starter library');
+      o = o || {};
+      const W = (o.size && o.size[0]) || 1920, H = (o.size && o.size[1]) || 1080, k = o.secs || 1;
+      const sec = s => Math.max(0.5, Math.round(s * k * 24) / 24);
+      const big = 'scale=' + W + ':' + H + ':flags=bicubic,format=yuv420p';
+      const X = q => ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(q), '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
+      // two soft lights that wander (drawn small, blurred, made big): where they are at time T
+      const b1 = '((X-128-96*sin(T*0.5))*(X-128-96*sin(T*0.5))+(Y-40-24*cos(T*0.37))*(Y-40-24*cos(T*0.37)))';
+      const b2 = '((X-200+72*sin(T*0.31+1))*(X-200+72*sin(T*0.31+1))+(Y-120+40*sin(T*0.43))*(Y-120+40*sin(T*0.43)))';
+      const band = '((X-(T/' + sec(3) + ')*420+80+Y*0.4)*(X-(T/' + sec(3) + ')*420+80+Y*0.4))';
+      const leak = (d, r, g, b) => 'nullsrc=s=256x144:r=24:d=' + sec(d) + ',format=gbrp,geq=r=\'' + r + '\':g=\'' + g + '\':b=\'' + b + '\',gblur=sigma=5,' + big;
+      const two = (a1, w1, a2, w2) => 'min(255,' + a1 + '*exp(-' + b1 + '/' + w1 + ')+' + a2 + '*exp(-' + b2 + '/' + w2 + '))';
+      const bar = Math.round((H - W / 2.39) / 2), bar2 = Math.round((H - W / 1.85) / 2);
+      const bars = n => 'color=c=black@0.0:s=' + W + 'x' + H + ',format=rgba,drawbox=x=0:y=0:w=iw:h=' + n + ':color=black@1.0:t=fill:replace=1,drawbox=x=0:y=ih-' + n + ':w=iw:h=' + n + ':color=black@1.0:t=fill:replace=1';
+      const items = [
+        ['Overlays/Light leaks/leak_warm.mp4', leak(6, two(255, 4500, 200, 3200), two(150, 2900, 40, 1900), two(40, 1600, 90, 2600)), X(20)],
+        ['Overlays/Light leaks/leak_cool.mp4', leak(6, two(30, 1900, 60, 2600), two(170, 3200, 90, 2600), two(255, 4500, 220, 3800)), X(20)],
+        ['Overlays/Light leaks/leak_sweep.mp4', leak(3, '255*exp(-' + band + '/1700)', '190*exp(-' + band + '/1100)', '110*exp(-' + band + '/600)'), X(20)],
+        ['Overlays/Film grain/grain_fine.mp4', 'color=c=0x808080:s=' + W + 'x' + H + ':r=24:d=' + sec(1) + ',noise=alls=20:allf=t,format=gray,format=yuv420p', X(28).concat(['-tune', 'grain'])],
+        ['Overlays/Film grain/grain_coarse.mp4', 'color=c=0x808080:s=' + Math.round(W / 2) + 'x' + Math.round(H / 2) + ':r=24:d=' + sec(1) + ',noise=alls=34:allf=t,format=gray,' + big, X(28).concat(['-tune', 'grain'])],
+        ['Overlays/Dust/dust.mp4', 'nullsrc=s=' + Math.round(W / 2) + 'x' + Math.round(H / 2) + ':r=24:d=' + sec(4) + ',format=gray,geq=lum=\'255*gt(mod(abs(sin(X*12.9898+Y*78.233+N*37.719)*43758.5453)\\,1)\\,0.99988)\',gblur=sigma=1.3,lutyuv=y=\'clip(val*7\\,0\\,255)\',' + big, X(22)],
+        ['Overlays/Flashes/flash_white.mp4', 'color=c=white:s=' + W + 'x' + H + ':r=24:d=' + sec(1) + ',fade=t=out:st=0:d=' + (sec(1) * 0.7).toFixed(3) + ',format=yuv420p', X(20)],
+        ['Vignette/vignette.png', 'color=c=white:s=' + W + 'x' + H + ',format=gray,vignette=angle=PI/4.6,format=rgb24', ['-frames:v', '1']],
+        ['Letterbox/letterbox 2.39.png', bars(bar), ['-frames:v', '1']],
+        ['Letterbox/letterbox 1.85.png', bars(bar2), ['-frames:v', '1']]
+      ];
+      // how the clips of each folder come into a comp
+      const cfgs = { 'Overlays': { blendMode: 'screen', fit: 'cover' }, 'Overlays/Film grain': { blendMode: 'overlay', fill: true }, 'Overlays/Dust': { fill: true },
+        'Overlays/Flashes': { blendMode: 'add' }, 'Vignette': { blendMode: 'multiply', fit: 'cover' }, 'Letterbox': { fit: 'cover' } };
+      let made = 0;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i], out = path.join(dir, ...it[0].split('/'));
+        if (onStep) onStep(i + 1, items.length, path.basename(it[0]));
+        await fsp.mkdir(path.dirname(out), { recursive: true });
+        if (exists(out)) continue;
+        const part = out.replace(/(\.[^.]+)$/, '.part$1');
+        const r = await run(this.ff.path, PRE.concat(['-f', 'lavfi', '-i', it[1]], it[2], [part]), 10 * 60000);
+        if (r.code !== 0 || !exists(part)) { try { fs.unlinkSync(part); } catch (e) { /* none */ } throw new Error('Could not make ' + path.basename(it[0]) + ': ' + lastLine(r.err)); }
+        fs.renameSync(part, out);
+        made++;
+      }
+      Object.keys(cfgs).forEach(rel => {
+        const d = path.join(dir, ...rel.split('/'));
+        if (!exists(path.join(d, CONFIG_FILE))) this.writeFolderConfig(d, cfgs[rel]);
+      });
+      return { dir, files: items.length, made };
+    }
     // where a tool's result goes: subfolder next to the file ('sub'), next to it ('next') or a chosen folder ('custom')
     async toolTarget(src, kind, opt) {
       const sub = { upscale: 'Upscaled', depth: 'Depth maps', sound: 'Spatial audio', slowmo: 'Slow motion' }[kind] || 'Tools';
@@ -4790,6 +4571,18 @@
       try { r = await run(this.ff.path, args, 30 * 60000); } finally { unlinkAll(made); }
       if (r.code !== 0 || !exists(out)) throw new Error('Could not prepare the input: ' + lastLine(r.err));
       return { input: out, tmp: out };
+    }
+    /* A rendered pre-comp for the AMVerge tools (upscale, depth map): what After Effects writes with "Lossless"
+       (uncompressed AVI, QuickTime Animation, PNG …) becomes the same lossless video toolInput makes of pictures –
+       the kind those tools are known to read. The usual codecs stay as they are. -> the file to read (file itself,
+       or a new one in tmpDir – then the rendered file is deleted, it is big) */
+    async toolReadable(file, tmpDir, meta) {
+      if (!this.ff || !meta || !meta.codec || /^(h264|hevc|prores|ffv1|vp9|av1|mpeg4|mpeg2video|dnxhd)$/.test(meta.codec)) return file;
+      const out = path.join(tmpDir, 'in-' + Date.now().toString(36) + '.mkv');
+      const r = await run(this.ff.path, PRE.concat(['-i', file, '-an', '-c:v', 'ffv1', '-pix_fmt', 'bgr0', out]), 120 * 60000);
+      if (r.code !== 0 || !exists(out)) throw new Error('Could not prepare the rendered pre-comp: ' + lastLine(r.err));
+      try { fs.unlinkSync(file); } catch (e) { /* it goes with its folder */ }
+      return out;
     }
     // one run of the AMVerge CLI. onEv({ pct, msg } | { preview }) – returns { promise, cancel }
     toolRun(kind, input, output, args, onEv) {
@@ -6032,6 +5825,13 @@
       } finally { this._packJob = null; }
     }
     removeFile(p) { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } }
+    // a file or folder a tool made for itself – only inside the tools' own temp folder, nothing else is ever removed here
+    removeTmp(p) {
+      try {
+        const base = path.resolve(this.toolsTmp()) + path.sep, q = path.resolve(String(p || ''));
+        if (q.indexOf(base) === 0 && q.length > base.length) rmrf(q);
+      } catch (e) { /* ignore */ }
+    }
     fileExists(p) { return !!p && exists(p); }
     fileDialog(o) { return winFileDialog(o); }
     _aiTouch() {
@@ -6801,7 +6601,7 @@
   }
 
   return {
-    FALLBACK_VERSION, UPDATE_REPO, UPDATE_KEYS, signedBy, FFMPEG_PIN, UV_PIN, uvAsset, IS_WIN, IS_MAC, macTrash, readStore, writeStore, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
+    FALLBACK_VERSION, UPDATE_REPO, UPDATE_KEYS, signedBy, FFMPEG_PIN, UV_PIN, uvAsset, screenColor, sizeStem, sizeVariants, sizeLabel, IS_WIN, IS_MAC, macTrash, readStore, writeStore, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
     AE_LABELS, labelId, nearestLabel, exrLayersOfFile, exrInfo, exrForFF, matchExrLayer, splitNames,
     PACK_EXT, PACK_NOTE, zipList, zipRead, ZipOut, crc32,
     Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, shownVer, parseChangelog, path,

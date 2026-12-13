@@ -144,13 +144,14 @@ const window = {
   requestAnimationFrame: fn => setTimeout(() => fn(Date.now()), 0), cancelAnimationFrame: id => clearTimeout(id),
   performance: { now: () => Date.now() }, confirm: () => false, alert() {}, prompt: () => null, open() {},
   Image: class extends FakeEl { constructor() { super('img'); } }, Audio: class extends FakeEl { constructor() { super('audio'); } },
-  FileReader: class { readAsArrayBuffer() {} }, Event: FakeEvent
+  FileReader: class { readAsArrayBuffer() {} }, Event: FakeEvent,
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }
 };
 window.window = window;
 // the scripts of the panel see the page as a browser shows it: its names are simply there
 ['window', 'document'].forEach(k => { global[k] = k === 'window' ? window : document; });
 ['location', 'navigator', 'screen', 'innerWidth', 'innerHeight', 'devicePixelRatio', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
-  'Image', 'Audio', 'FileReader', 'confirm', 'alert'].forEach(k => { Object.defineProperty(global, k, { get: () => window[k], set: v => { window[k] = v; }, configurable: true }); });
+  'Image', 'Audio', 'FileReader', 'ResizeObserver', 'confirm', 'alert'].forEach(k => { Object.defineProperty(global, k, { get: () => window[k], set: v => { window[k] = v; }, configurable: true }); });
 global.Event = FakeEvent;
 // what the panel only notes (console.warn – a thumbnail that could not be made …) is not shown; an error is
 console.warn = () => {};
@@ -204,6 +205,10 @@ const run = f => vm.runInThisContext(fs.readFileSync(path.join(EXT, 'js', f), 'u
     if (T.L.assets.length !== 9) throw new Error('the library has ' + T.L.assets.length + ' assets, not 9');
     if (body.children.some(c => c.id === 'bootFail')) throw new Error('the "Library did not start" screen is up');
     await sleep(300);
+
+    // the parts of core.js came as scripts of the page (index.html lists them before core.js)
+    const parts = fs.readdirSync(path.join(EXT, 'js', 'core')).filter(f => /\.js$/.test(f)).map(f => f.slice(0, -3)).sort();
+    assert.deepStrictEqual([Object.keys(window.TFCoreParts || {}).sort(), parts.every(n => typeof (window.TFCoreParts || {})[n] === 'function')], [parts, true], 'a part of core.js is not in index.html (or did not load)');
 
     step = 'the views';
     const views = [{ kind: 'all' }, { kind: 'fav' }, { kind: 'recent' }, { kind: 'hidden' }, { kind: 'dups' }, { kind: 'packs' }, { kind: 'chars' },
@@ -321,6 +326,145 @@ const run = f => vm.runInThisContext(fs.readFileSync(path.join(EXT, 'js', f), 'u
     document.elementFromPoint = () => null;
     T.render();
     await sleep(500);
+
+    step = 'folder settings: layer length and effect';
+    const yl = path.join(lib, 'Your Lie in April');
+    T.L.writeFolderConfig(yl, { fill: 'layer', fx: 'key' });
+    await T.L.scanAll();
+    T.S.view = { kind: 'all' };
+    const inYl = T.L.get(k('Your Lie in April/E01/scene_0001.mp4'));
+    let ha = T.hostAsset(inYl);
+    eq([ha.fill, ha.fx], ['layer', { key: [0, 0.69, 0.25] }], 'a clip takes the length and the key of the folder above');
+    eq(T.hostAsset(T.L.assets.find(x => x.type === 'audio') || inYl, '', true).fill, 'layer', 'Shift+Enter: over the selected layer');
+    T.folderSettings(lib, 'Your Lie in April/E01');
+    await sleep(60);
+    assert.ok(find('#fFx', body) && find('#fFill', body), 'the folder settings have no “Layer length” / “Effect”');
+    key('Escape');
+    await sleep(30);
+    T.L.writeFolderConfig(yl, { fx: path.join(yl, 'E01', 'Key.ffx') });
+    await T.L.scanAll();
+    ha = T.hostAsset(T.L.get(k('Your Lie in April/E01/scene_0001.mp4')));
+    eq([ha.fill, ha.fx], [undefined, { ffx: path.join(yl, 'E01', 'Key.ffx') }]);
+    T.L.writeFolderConfig(yl, {});
+    await T.L.scanAll();
+    T.render();
+
+    step = 'the sizes of a clip as one card';
+    const ov = path.join(lib, 'Overlays');
+    fs.mkdirSync(ov, { recursive: true });
+    const ovNew = ['leak_01_1080p.mp4', 'leak_01_4K.mp4', 'dust.mp4'];
+    T.S.view = { kind: 'folder', rootPath: lib, rel: 'Overlays' };
+    T.render(); await sleep(30);
+    const ovOld = T.S.list.map(x => x.file);   // what the folder shows before
+    for (const n of ovNew) fs.writeFileSync(path.join(ov, n), 'x');
+    await T.L.scanAll();
+    const realMeta = T.L.meta;
+    T.L.meta = a => /leak_01_4K/.test(a.file) ? { w: 3840, h: 2160, dur: 4 } : /leak_01_1080p/.test(a.file) ? { w: 1920, h: 1080, dur: 4 } : realMeta.call(T.L, a);
+    try {
+      T.S.view = { kind: 'folder', rootPath: lib, rel: 'Overlays' };
+      T.S.sel.clear();
+      T.S.sel.add(k('Overlays/leak_01_1080p.mp4'));
+      T.render(); await sleep(30);
+      eq(T.S.list.map(x => x.file).sort(), ovOld.concat(['dust.mp4', 'leak_01_4K.mp4']).sort(), 'two sizes of one clip are not one card');
+      assert.ok(!T.S.sel.has(k('Overlays/leak_01_1080p.mp4')), 'a clip that is not shown is still selected');
+      const big = T.S.list.find(x => /4K/.test(x.file));
+      eq(T.hostAsset(big).vars.map(v => [v.path, v.w, v.h]), [[path.join(ov, 'leak_01_4K.mp4'), 3840, 2160], [path.join(ov, 'leak_01_1080p.mp4'), 1920, 1080]], 'After Effects is not given the sizes to pick from');
+      eq([T.hostAsset(big, '', false, true).vars, T.hostAsset(T.S.list.find(x => x.file === 'dust.mp4')).vars], [undefined, undefined]);
+      // opened (a click on the badge): every size its own clip – and each is added as it is
+      T.S.varOpen.add(big.key); T.render(); await sleep(30);
+      eq([T.S.list.length, T.hostAsset(big).vars], [ovOld.length + 3, undefined]);
+      T.S.varOpen.clear();
+      T.L.settings.sizeGroups = false; T.render(); await sleep(30);
+      eq(T.S.list.length, ovOld.length + 3, 'switched off in the settings, the sizes are still one card');
+    } finally { T.L.meta = realMeta; T.L.settings.sizeGroups = true; }
+    for (const n of ovNew) fs.unlinkSync(path.join(ov, n));
+    await T.L.scanAll();
+    T.S.view = { kind: 'all' }; T.render();
+
+    step = 'macOS: the names of keys and things, the keys the panel asks After Effects for';
+    eq(T.macText('Ctrl+K · Ctrl + mouse wheel · Ctrl-click · (Ctrl: one after another) · Alt+↓ · Show in Explorer · Del'), '⌘K · ⌘mouse wheel · ⌘-click · (⌘: one after another) · ⌥↓ · Show in Finder · ⌘⌫');
+    eq(T.macText('Controls of the Explorers Delete model'), 'Controls of the Explorers Delete model', 'words that only start like a key name are changed');
+    eq(T.macHtml('<div class="Ctrl" id="sCtrl" data-tip="Ctrl+F" title="Open in Explorer"><kbd>Ctrl+Z / Ctrl+Y</kbd><span>Undo</span></div>'), '<div class="Ctrl" id="sCtrl" data-tip="⌘F" title="Open in Finder"><kbd>⌘Z / ⌘Y</kbd><span>Undo</span></div>', 'only what is read changes, not the tags');
+    assert.ok(T.MAC_KEYS.length > 30 && T.MAC_KEYS.every(x => Number.isInteger(x.keyCode) && x.keyCode >= 0 && x.keyCode < 128), 'a key of the list has no number');
+    assert.ok(T.MAC_KEYS.some(x => x.keyCode === 51 && x.metaKey) && T.MAC_KEYS.some(x => x.keyCode === 6 && x.metaKey && x.shiftKey) && T.MAC_KEYS.some(x => x.keyCode === 36 && x.shiftKey && !x.metaKey), '⌘⌫, ⌘⇧Z or ⇧↵ is missing');
+    eq(new Set(T.MAC_KEYS.map(x => JSON.stringify(x))).size, T.MAC_KEYS.length, 'a key is in the list twice');
+
+    step = 'the starter library (first run)';
+    const stDir = path.join(base, 'Starter'), realStarter = T.L.makeStarter, realStarterDir = T.L.starterDir, realFf = T.L.ff;
+    T.L.starterDir = () => stDir;
+    T.L.makeStarter = async (dir, onStep) => { onStep(1, 1, 'leak.mp4'); fs.mkdirSync(path.join(dir, 'Overlays'), { recursive: true }); fs.writeFileSync(path.join(dir, 'Overlays', 'leak.mp4'), 'x'); return { dir, files: 1, made: 1 }; };
+    T.L.ff = T.L.ff || { path: 'ffmpeg' };
+    try {
+      await T.makeStarter();
+      eq([T.L.settings.roots.indexOf(stDir) >= 0, T.S.view.kind, T.S.view.rootPath, T.L.assets.some(x => x.file === 'leak.mp4')], [true, 'folder', stDir, true], 'the starter library is not a library folder afterwards');
+    } finally { T.L.makeStarter = realStarter; T.L.starterDir = realStarterDir; T.L.ff = realFf; }
+    T.L.removeRoot(stDir);
+    await T.L.scanAll();
+    T.S.view = { kind: 'all' }; T.render();
+
+    step = 'the tools window';
+    const TT = window.TFTools;
+    if (!TT) throw new Error('tools.js did not load (window.TFTools is missing)');
+    for (const tab of ['upscale', 'depth', 'scenes', 'slowmo']) { step = 'the tools window (' + tab + ')'; TT.open(tab); await sleep(30); }
+    /* a pre-comp layer goes through Slow motion and Upscale: After Effects (made up) renders the part the layer shows,
+       the tool (made up) reads that file, the result goes back with the second of the pre-comp where the file starts */
+    step = 'tools: a pre-comp as a source';
+    const api = TT._api(), tl = TT._T, calls = [], ran = [];
+    const realJsx = api.jsx, realCEP = api.CEP, realRun = T.L.toolRun, realInterp = T.L.interpRun;
+    api.CEP = Object.assign({}, realCEP, { available: true });
+    api.jsx = async (fn, p) => {
+      calls.push([fn, p]);
+      if (fn === 'tfLib_toolSources') return { ok: true, items: [{ kind: 'comp', name: 'Fight', item: 11, w: 1920, h: 1080, dur: 60, fps: 24, video: true, audio: false, still: false, proj: path.join(base, 'proj', 'My edit.aep'), comp: 1, layer: 1, lid: 71, layerName: 'Fight', lin: 14, lout: 17, lst: 10, lsx: 100, remap: false, cfps: 24 }] };
+      if (fn === 'tfLib_renderTemplates') return { ok: true, templates: ['Lossless', 'High Quality'], def: 'Lossless' };
+      if (fn === 'tfLib_renderComp') { fs.mkdirSync(p.dir, { recursive: true }); fs.writeFileSync(path.join(p.dir, 'pre.mov'), 'rendered'); return { ok: true, path: path.join(p.dir, 'pre.mov'), tpl: 'High Quality', from: p.from, dur: p.dur || 60, fps: 24 }; }
+      return { ok: true, msgs: [] };
+    };
+    T.L.toolRun = (kind, input, out, args) => ({ cancel() {}, promise: (async () => { ran.push([kind, input, fs.readFileSync(input, 'utf8')]); fs.writeFileSync(out, 'result'); })() });
+    T.L.interpRun = (input, out, o) => ({ cancel() {}, promise: (async () => { ran.push(['slowmo', input, fs.readFileSync(input, 'utf8'), o.startS, o.durS]); fs.writeFileSync(out, 'result'); return { start_s: o.startS, dur: 3.3, fps: 96, in: 80, out: 320, keys: 60, dups: 0, cuts: 0, device: 'cuda', secs: 2 }; })() });
+    tl.check = Promise.resolve({ ok: true, upscale: true, depth: true, torch: true });
+    tl.models = [{ id: 'vfi:gmfss', group: 'Slow motion', installed: true }];
+    tl.modelsP = Promise.resolve(tl.models);
+    try {
+      const got = await TT._fromAe();
+      eq([got.length, got[0].src.type, !!got[0].src.pre, got[0].src.pre.item, path.dirname(got[0].src.path)], [1, 'video', true, 11, path.join(base, 'proj')]);
+      TT.open('scenes'); TT._addSources(got, 'scenes');
+      eq(tl.items.scenes.length, 0, 'scene cut took a pre-comp');
+      TT.open('slowmo'); TT._addSources(got, 'slowmo');
+      const smIt = tl.items.slowmo[0];
+      eq([smIt.rng.a, smIt.rng.b, smIt.rng.layer], [4, 7, true], 'the part of the pre-comp the layer shows');
+      await sleep(30);
+      assert.ok(find('#tPreTpl', body), 'no “Pre-comp” line in the output settings');
+      assert.ok(!calls.some(c => c[0] === 'tfLib_renderTemplates'), 'After Effects was asked for its templates before anyone wanted the list');
+      tl.sel.slowmo = smIt.id;
+      await TT._startRun('slowmo');
+      await until('slow motion of the pre-comp', () => smIt.state === 'done' || smIt.state === 'err', 15000);
+      eq([smIt.state, smIt.msg || ''], ['done', smIt.state === 'done' ? (smIt.msg || '') : '']);
+      let rc = calls.filter(c => c[0] === 'tfLib_renderComp');
+      eq([rc.length, rc[0][1].item, rc[0][1].from, Math.round(rc[0][1].dur * 24), rc[0][1].tpl], [1, 11, 4, 81, ''], 'rendered: from second 4, the 3 s of the layer + 0.3 s + a frame');
+      eq([ran[0][0], ran[0][2], ran[0][3], ran[0][4]], ['slowmo', 'rendered', 0, 0], 'the tool read something else than the rendered part');
+      assert.ok(!fs.existsSync(rc[0][1].dir), 'the rendered pre-comp was not deleted afterwards');
+      let back = calls.filter(c => c[0] === 'tfLib_slowmoResult')[0][1];
+      eq([back.items[0].a, back.items[0].src.lid, back.items[0].src.item, path.basename(path.dirname(back.items[0].path))], [4, 71, 11, 'Slow motion'], 'the result names the second of the pre-comp it starts at, and lies next to the project');
+      // upscale: the same part, the result says where it starts
+      TT.open('upscale'); TT._addSources(got, 'upscale');
+      const upIt = tl.items.upscale[0];
+      await TT._startRun('upscale');
+      await until('upscale of the pre-comp', () => upIt.state === 'done' || upIt.state === 'err', 15000);
+      eq([upIt.state, upIt.state === 'err' ? upIt.msg : ''], ['done', '']);
+      rc = calls.filter(c => c[0] === 'tfLib_renderComp');
+      eq([rc.length, rc[1][1].from, Math.round(rc[1][1].dur * 24)], [2, 4, 73], 'upscale renders the 3 s the layer shows (+ a frame)');
+      back = calls.filter(c => c[0] === 'tfLib_toolResult')[0][1];
+      eq([back.kind, back.items[0].off, back.items[0].src.lid], ['upscale', 4, 71]);
+      // After Effects says no (stopped, a template that makes pictures …): the clip says why, nothing is left behind
+      api.jsx = async (fn, p) => fn === 'tfLib_renderComp' ? { ok: false, error: 'Error: After Effects did not finish rendering “Fight”' } : { ok: true, msgs: [] };
+      TT.open('depth'); TT._addSources(got, 'depth');
+      const dpIt = tl.items.depth[0];
+      await TT._startRun('depth');
+      await until('the depth map that fails', () => dpIt.state === 'done' || dpIt.state === 'err', 15000);
+      eq([dpIt.state, /did not finish rendering/.test(dpIt.msg), /^Error:/.test(dpIt.msg)], ['err', true, false]);
+    } finally { api.jsx = realJsx; api.CEP = realCEP; T.L.toolRun = realRun; T.L.interpRun = realInterp; tl.check = null; tl.models = null; tl.modelsP = null; }
+    TT.close();
+    await sleep(100);
 
     if (T.extraChecks) { step = 'the extra checks of app.js'; await T.extraChecks(); }
     step = 'the end';

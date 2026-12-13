@@ -33,6 +33,13 @@
         };
       } catch (e) { return null; }
     },
+    /* macOS: the keys the panel wants for itself while it has the keyboard – without this After Effects takes most
+       of them first (list: [{ keyCode, shiftKey, metaKey … }], keyCode = the key's number on a Mac keyboard).
+       -> true when After Effects took the list */
+    keyInterest: function (list) {
+      if (!cep || !cep.registerKeyEventsInterest) return false;
+      try { cep.registerKeyEventsInterest(JSON.stringify(list)); return true; } catch (e) { return false; }
+    },
     onThemeChange: function (cb) {
       if (cep && cep.addEventListener) {
         try { cep.addEventListener('com.adobe.csxs.events.ThemeColorChanged', cb); } catch (e) { /* ignore */ }

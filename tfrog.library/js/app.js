@@ -11,13 +11,32 @@
   const plural = (n, w, end) => n + ' ' + w + (n === 1 ? '' : (end || 's'));
   // where a deleted file goes – the Recycle Bin (Windows), the Trash (macOS): a mistake can be undone there
   const BIN = Core && Core.IS_WIN ? 'Recycle Bin' : Core && Core.IS_MAC ? 'Trash' : '';
+  /* On a Mac things have other names: ⌘ where Windows has Ctrl, ⌥ for Alt, Finder for Explorer. The texts of the
+     panel are written once (with the Windows names); what is shown goes through OSX (plain text) or OSXH (HTML –
+     only what is read, not the tags). */
+  const MAC = !!(Core && Core.IS_MAC);
+  const macText = s => String(s).replace(/\bCtrl\s*\+\s*/g, '⌘').replace(/\bCtrl-/g, '⌘-').replace(/\bCtrl\b/g, '⌘').replace(/\bAlt\s*\+\s*/g, '⌥').replace(/\bExplorer\b/g, 'Finder').replace(/\bDel\b/g, '⌘⌫');
+  const macHtml = h => String(h).replace(/(^|>)([^<]+)/g, (m, a, t) => a + macText(t)).replace(/((?:title|data-tip)=")([^"]*)"/g, (m, a, t) => a + macText(t) + '"');
+  const OSX = MAC ? macText : s => s, OSXH = MAC ? macHtml : h => h;
+  /* The keys the panel uses, as After Effects on a Mac has to be told (cep.js: keyInterest) – by the number of the
+     key on a Mac keyboard, each with the modifier keys it is used with. */
+  const MAC_KEYS = (() => {
+    const K = { A: 0, F: 3, H: 4, Z: 6, R: 15, Y: 16, T: 17, I: 34, O: 31, K: 40, 0: 29, 1: 18, 2: 19, 3: 20, 4: 21, 5: 23, '/': 44, Enter: 36, Tab: 48, Space: 49, Backspace: 51, Esc: 53, F5: 96, Del: 117, Home: 115, Left: 123, Right: 124, Down: 125, Up: 126 };
+    const out = [], add = (names, mods) => names.forEach(n => out.push(Object.assign({ keyCode: K[n] }, mods)));
+    // (⌫ alone too: it does nothing in the panel – and must not reach After Effects, where it deletes the selected layer)
+    add(['Esc', 'Enter', 'Space', 'Del', 'Backspace', 'F5', 'Home', 'Left', 'Right', 'Down', 'Up', 'F', 'H', 'T', 'I', 'O', 'K', 0, 1, 2, 3, 4, 5, '/'], {});
+    add(['Enter', '/', 'Left', 'Right', 'Down', 'Up'], { shiftKey: true });
+    add(['A', 'F', 'K', 'R', 'Z', 'Y', 'Enter', 'Backspace'], { metaKey: true });
+    add(['Z'], { metaKey: true, shiftKey: true });
+    return out;
+  })();
 
   let L = null;
   const S = {
     view: { kind: 'all' }, q: '', type: 'all',
     showHidden: false, nHidden: 0,   // hidden clips: shown (dimmed) only while this is on – S.nHidden: how many the view has
     sel: new Set(), anchor: null, list: [], cards: new Map(),
-    hover: null, pd: null, ghost: null, swallowClick: false,
+    hover: null, pd: null, ghost: null, swallowClick: false, vars: new Map(), varOpen: new Set(),
     fsel: new Set(), // folders selected in the left bar (Ctrl/Shift-click)
     fanchor: null,
     ai: null,        // AI search result: { q, order: [keys], score: Map }
@@ -171,6 +190,11 @@
     bindCharDrag();
     if (window.TFTools) window.TFTools.init(toolApi());
     if (window.TFAI) window.TFAI.init(toolApi());
+    if (MAC) {
+      // the texts that stand in the page itself, and the keys After Effects should leave to the panel
+      $$('[title]').forEach(x => { x.title = OSX(x.title); });
+      blog('macOS: keys for the panel ' + (CEP.keyInterest && CEP.keyInterest(MAC_KEYS) ? 'registered (' + MAC_KEYS.length + ')' : 'not registered'));
+    }
     render();
     if (window.TF_BOOT) window.TF_BOOT.started();
     if (L.recovered.length) storeNotesLater();
@@ -360,18 +384,54 @@
   // the frame rate an image sequence gets in After Effects: its folder's setting, else the one in the settings,
   // else 0 = After Effects' own (Preferences › Import › Sequence Footage)
   function seqFps(a) { return a.type === 'sequence' ? (seqFpsSet((a.cfg || {}).fps) || seqFpsSet(L.settings.seqFps)) : 0; }
-  function hostOpts(seq) {
+  // over: over the layer(s) selected in the comp, as long as they are (Shift+Enter)
+  function hostOpts(seq, over) {
     const s = L.settings;
-    return { aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead, sequence: !!seq, still: stillSecs() };
+    return { aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead, sequence: !!seq, still: stillSecs(), over: !!over };
   }
-  function hostAsset(a, blend) {
+  // a folder setting as it counts for a clip right now
+  function cfgPick(a) {
     // added while one of My folders is open: its settings (blend, scale, color) come first; in a library folder
     // that sits inside one of My folders, the folder's own settings come first and My folder's fill the gaps
     const own = a.cfg || {};
     let v = {}, first = false;
     if (S.view.kind === 'coll') { v = vfCfg(S.view.id); first = true; }
     else if (S.view.kind === 'folder') { const id = vfOfFolder(S.view.rootPath, S.view.rel); if (id) v = vfCfg(id); }
-    const pick = k => first ? (v[k] || own[k]) : (own[k] || v[k]);
+    return k => first ? (v[k] || own[k]) : (own[k] || v[k]);
+  }
+  /* Folder setting "Effect": 'key' = key out the green / blue screen (Keylight, its Screen Colour from the clip),
+     a path = an animation preset (.ffx) the layer gets, 'none' = nothing (also not what a folder above sets). */
+  const KEY_GREEN = [0, 0.69, 0.25];
+  const FX_TYPES = /^(video|sequence|image)$/;
+  function fxOf(a) { const v = FX_TYPES.test(a.type) ? cfgPick(a)('fx') : ''; return v && v !== 'none' ? String(v) : ''; }
+  // the colour of the screen in a clip, from its thumbnail – found once, kept with the clip while the panel is open
+  function keyColorOf(a) {
+    if (a._kc !== undefined) return Promise.resolve(a._kc);
+    const t = L.thumbFor(a);
+    return new Promise(res => {
+      let over = false;
+      const end = v => { if (over) return; over = true; a._kc = v; res(v); };
+      if (!t) { res(null); return; }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = Math.min(160, img.naturalWidth || 0), h = w ? Math.round(w * img.naturalHeight / img.naturalWidth) : 0;
+          if (!w || !h) { end(null); return; }
+          const cv = document.createElement('canvas');
+          cv.width = w; cv.height = h;
+          const g = cv.getContext('2d');
+          g.drawImage(img, 0, 0, w, h);
+          end(Core.screenColor(g.getImageData(0, 0, w, h).data, w * h));
+        } catch (e) { end(null); }
+      };
+      img.onerror = () => end(null);
+      img.src = Core.fileUrl(t.path) + '?v=' + t.v;
+      setTimeout(() => { if (!over) { over = true; res(null); } }, 1500);   // never waits long for a picture
+    });
+  }
+  // exact: this very file, also when its card stands for several sizes
+  function hostAsset(a, blend, over, exact) {
+    const pick = cfgPick(a);
     const inf = L.info(a);
     const lb = L.settings.aeLabels !== false ? (inf.label || Core.labelId(pick('label'))) : 0;
     const h = {
@@ -379,12 +439,18 @@
       blend: blend || pick('blendMode') || '', fit: pick('fit') || L.settings.fit || 'none', label: lb || 0, fps: seqFps(a)
     };
     if (a.seq && a.seq.gaps) h.gaps = true;
+    const sizes = exact ? null : sizesFor(a);
+    if (sizes) h.vars = sizes;
     // folder settings: how After Effects reads the file (alpha, loops) and how the layer comes in
     const al = pick('alpha'), lp = parseInt(pick('loop'), 10), op = parseFloat(pick('opacity'));
     if (al === 'straight' || al === 'premul' || al === 'ignore') h.alpha = al;
     if (lp > 1) h.loop = Math.min(9999, lp);
     if (op >= 0 && op < 100) h.opacity = op;
-    if (pick('fill') === true) h.fill = true;
+    const fl = pick('fill');
+    if (over || fl === 'layer') h.fill = 'layer'; else if (fl === true) h.fill = true;
+    const fx = fxOf(a);
+    if (fx === 'key') h.fx = { key: a._kc || KEY_GREEN };
+    else if (/\.ffx$/i.test(fx)) h.fx = { ffx: fx };
     // In/Out set in the panel: only that part goes onto the timeline
     if (inf.io && TRIMMABLE.test(a.type)) { h.tin = inf.io[0]; h.tout = inf.io[1]; }
     return h;
@@ -392,11 +458,15 @@
   const TRIMMABLE = /^(video|audio|sequence)$/;
 
   // seq: several clips one after another on the timeline (hold Ctrl)
-  async function insert(assets, mode, blend, seq) {
+  // over: over the layer(s) selected in the comp and as long as they are
+  async function insert(assets, mode, blend, seq, over, exact) {
     if (!assets.length) return;
-    blog('to AE: ' + assets.length + ' clip(s), ' + (mode || 'insert') + (blend ? ' ' + blend : '') + (seq ? ', one after another' : '') + ', from ' + new Set(assets.map(a => a.root + '|' + (a.folder || ''))).size + ' folder(s)');
+    over = !!over && (mode || 'insert') === 'insert' && !seq;
+    blog('to AE: ' + assets.length + ' clip(s), ' + (mode || 'insert') + (blend ? ' ' + blend : '') + (seq ? ', one after another' : '') + (over ? ', over the selected layer' : '') + ', from ' + new Set(assets.map(a => a.root + '|' + (a.folder || ''))).size + ' folder(s)');
     const tracks = mode === 'import' ? {} : await prepTracks(assets, mode === 'replace');
-    return runHost('tfLib_insert', { mode: mode || 'insert', opts: hostOpts(seq && assets.length > 1), assets: assets.map(a => withTrack(hostAsset(a, blend), tracks, a)) }, assets);
+    // a folder that keys its clips: the colour of the screen, from each clip's thumbnail
+    if ((mode || 'insert') === 'insert' && CEP.available) await Promise.all(assets.filter(a => fxOf(a) === 'key').map(keyColorOf));
+    return runHost('tfLib_insert', { mode: mode || 'insert', opts: hostOpts(seq && assets.length > 1, over), assets: assets.map(a => withTrack(hostAsset(a, blend, over, exact), tracks, a)) }, assets);
   }
   /* Audio tracks: After Effects plays only the first audio track of a file. For clips where another track is picked
      (right-click › Audio track, or Settings › After Effects › Audio track) the panel makes, once:
@@ -475,6 +545,8 @@
     if (r.replaced) parts.push(plural(r.replaced, 'layer') + ' replaced');
     if (r.imported && !r.added && !r.replaced) parts.push(r.imported + ' imported');
     if (r.applied) parts.push('preset applied to ' + plural(r.applied, 'layer'));
+    if (r.fx) parts.push('effect on ' + plural(r.fx, 'layer'));
+    if (r.sized) parts.push('the size that fits the comp');
     const msgs = (r.msgs || []).map(m => String(m).replace(/Error:\s*/g, ''));
     const bad = !parts.length && msgs.length;
     toast((parts.join(' · ') || (bad ? '' : 'Done')) + (msgs.length ? (parts.length ? ' — ' : '') + msgs.join(' | ') : ''), bad);
@@ -1065,7 +1137,7 @@
   /* Folder settings are inherited setting by setting: what a folder doesn't set itself comes from the nearest folder
      above that sets it, else from the general settings. Nothing is written into the subfolders – they only use it. */
   const CFG_KEYS = [['blendMode', 'Blend mode'], ['fit', 'Scale'], ['label', 'Color'], ['sequences', 'Image sequences'], ['fps', 'Sequence fps'],
-    ['fill', 'Layer length'], ['loop', 'Repeat'], ['opacity', 'Opacity'], ['alpha', 'Alpha'], ['exrLayers', 'EXR preview layer']];
+    ['fill', 'Layer length'], ['fx', 'Effect'], ['loop', 'Repeat'], ['opacity', 'Opacity'], ['alpha', 'Alpha'], ['exrLayers', 'EXR preview layer']];
   const cfgSet = (o, k) => !!o && o[k] !== undefined && o[k] !== '' && o[k] !== null && !(k === 'label' && !o[k]) && !(k === 'loop' && !(parseInt(o[k], 10) > 1));
   const cfgName = k => (CFG_KEYS.find(x => x[0] === k) || [k, k])[1];
   // -> { own: [keys], from: [{ rel, name, keys }] } – from: the folders above, nearest first
@@ -1250,7 +1322,33 @@
     }
     if (twice) blog('list: ' + twice + ' clip(s) came twice and are shown once – e.g. ' + ex.path);
     S.nHidden = n;
-    return out;
+    return sizeGroups(out);
+  }
+  /* The same clip in several sizes (leak_01_1080p.mov, leak_01_4K.mov) shows as one card – the biggest, its badge
+     names the sizes. Added to a comp it is the size that fits that comp (host.jsx: _tfPickVar). A click on the badge
+     shows them all as their own clips. S.vars: key -> the clips of its group (the biggest first) */
+  const sizeName = a => { const m = L.meta(a) || {}; return m.h > 0 ? Core.sizeLabel(Math.max(m.h, Math.round(m.w * 9 / 16))) : '?'; };
+  function sizeGroups(list) {
+    S.vars = new Map();
+    if (L.settings.sizeGroups === false || S.view.kind === 'dups' || S.view.kind === 'hidden' || list.length < 2) return list;
+    const gs = Core.sizeVariants(list, a => L.meta(a));
+    if (!gs.length) return list;
+    const drop = new Set();
+    gs.forEach(g => {
+      S.vars.set(g[0].key, g);
+      const open = S.varOpen.has(g[0].key);
+      g.slice(1).forEach(a => { if (open) S.vars.set(a.key, g); else drop.add(a.key); });
+    });
+    if (!drop.size) return list;
+    // a clip that is not shown is not selected either
+    drop.forEach(k => { if (S.sel.delete(k) && S.anchor === k) S.anchor = null; });
+    return list.filter(a => !drop.has(a.key));
+  }
+  // the sizes of a card that stands for several, for After Effects to pick from
+  function sizesFor(a) {
+    const g = S.vars && S.vars.get(a.key);
+    if (!g || g[0] !== a || S.varOpen.has(a.key)) return null;
+    return g.map(x => { const m = L.meta(x) || {}; return { path: x.path, name: x.name, w: m.w || 0, h: m.h || 0 }; });
   }
   const shown = a => S.showHidden || !L.isHidden(a);
   function viewAll() {
@@ -1560,7 +1658,7 @@
     c.draggable = false;
     c.innerHTML = '<div class="th"><div class="ph">' + esc(phLabel(a)) + '</div><img alt="" draggable="false"><div class="bfr"><i></i></div>' +
       '<span class="b b-type">' + esc(typeLabel(a)) + '</span><span class="b b-dur"></span>' +
-      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-trk"></span><span class="b b-xl"></span><span class="b b-ae">AE</span><span class="b b-rate"></span><span class="b b-dup"></span><span class="b b-hid">hidden</span><span class="b b-dm"></span></span><span class="qa"></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
+      '<span class="bl"><span class="b b-alpha">α</span><span class="b b-trk"></span><span class="b b-xl"></span><span class="b b-ae">AE</span><span class="b b-rate"></span><span class="b b-var"></span><span class="b b-dup"></span><span class="b b-hid">hidden</span><span class="b b-dm"></span></span><span class="qa"></span><span class="br"><span class="b b-fav">★</span><span class="b b-num">' + (sn || '') + '</span></span>' +
       '<button class="pbtn" tabindex="-1">▶</button><div class="aprog"><i></i></div></div>' +
       '<div class="nm"><span class="nmt">' + esc(a.name) + '</span><span class="nmf"></span></div>';
     c._img = c.querySelector('img');
@@ -1640,6 +1738,13 @@
       '<b class="qd" data-qa="del"' + TIP('Delete the file' + (BIN ? ' (' + BIN + ')' : '') + ' with its thumbnail') + '>Delete</b>';
     // an opened group: what tells the copies apart
     if (open && dk) { const nf = c.querySelector('.nmf'); if (nf) nf.textContent = dupFacts(a); }
+    const vg = S.vars.get(a.key), vb = c.querySelector('.b-var');
+    c.classList.toggle('hasvar', !!vg);
+    if (vb && vg) {
+      const vo = S.varOpen.has(vg[0].key);
+      vb.textContent = vo ? sizeName(a) + (vg[0] === a ? ' −' : '') : vg.map(sizeName).join(' · ');
+      vb.title = vo ? 'One of ' + vg.length + ' sizes of the same clip – click: show them as one again' : 'The same clip in ' + vg.length + ' sizes (' + vg.map(x => { const m = L.meta(x) || {}; return m.w + '×' + m.h; }).join(', ') + ').\nAdded to a comp it is the size that fits the comp.\nClick: show every size as its own clip · right-click: add one size';
+    }
     const dl = S.ai && S.ai.dups ? S.ai.dups.get(a.key) : null, db = c.querySelector('.b-dup');
     c.classList.toggle('hasdup', !!(dl && dl.length));
     c.classList.toggle('isdup', !!(S.ai && S.ai.dups && !S.ai.order.includes(a.key) && S.ai.score.has(a.key)));
@@ -1809,7 +1914,9 @@
     const el = $('#empty');
     let h = '';
     if (!L.settings.roots.length) {
-      h = '<b>No library yet.</b><br>Pick a folder with your overlays, images, green screens …<br>Its subfolders become categories.<br><button class="btn pri" data-act="addLib">Choose library folder</button>';
+      h = S.starter ? 'Making the starter library …<br><b>' + esc(S.starter) + '</b>'
+        : '<b>No library yet.</b><br>Pick a folder with your overlays, images, green screens …<br>Its subfolders become categories.<br><button class="btn pri" data-act="addLib">Choose library folder</button>' +
+          '<br><span class="hint">Nothing at hand? A few overlays to try the panel with – light leaks, film grain, dust, a flash, a vignette, letterbox bars – are made on this computer in a moment.</span><br><button class="btn" data-act="starter">Make a starter library</button>';
     } else if (L.scanning && !L.assets.length) {
       h = 'Scanning …';
     } else if (!S.list.length) {
@@ -1827,7 +1934,7 @@
       else if (S.view.kind === 'folder') h = 'This folder is empty.<br>Drop files from Explorer here<br><button class="btn" data-act="addFiles">Add files …</button> <button class="btn" data-act="openFolder">Open folder</button>';
       else h = 'No assets found.';
     }
-    el.innerHTML = h;
+    el.innerHTML = OSXH(h);
     el.classList.toggle('on', !!h);
   }
 
@@ -1966,6 +2073,7 @@
     const qb = e.target.closest('[data-qa]');
     if (qb) { e.stopPropagation(); cleanAct(qb.dataset.qa, L.get(k)); return; }
     if (S.view.kind === 'dups' && !S.view.g && !S.ai && !e.shiftKey && !e.ctrlKey && !e.metaKey && DUP.role && DUP.role.has(k)) { dupOpen(k); return; }
+    if (e.target.closest('.b-var') && S.vars.get(k)) { e.stopPropagation(); const rk = S.vars.get(k)[0].key; if (S.varOpen.has(rk)) S.varOpen.delete(rk); else S.varOpen.add(rk); renderGrid(true); return; }
     if (e.target.closest('.b-dup') && S.ai) { e.stopPropagation(); if (S.ai.all) { S.ai.all = false; S.ai.open.clear(); } else if (S.ai.open.has(k)) S.ai.open.delete(k); else S.ai.open.add(k); renderGrid(); return; }
     // click into the waveform of the sound that is playing: jump there
     if (P.a && P.a.key === k && P.a.type === 'audio' && e.target.closest('.th') && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
@@ -2610,6 +2718,15 @@
     else {
       items.push({ label: n > 1 ? 'Add ' + n + ' assets to comp' : 'Add to comp', hint: '↵', act: () => insert(list) });
       if (n > 1) items.push({ label: 'Add one after another', hint: 'Ctrl+↵', act: () => insert(list, 'insert', undefined, true) });
+      items.push({ label: 'Add over the selected layer', hint: 'Shift+↵', act: () => insert(list, 'insert', undefined, false, true) });
+      // one card for several sizes: one of them on purpose, or all of them as their own clips
+      const vg = n === 1 ? S.vars.get(k) : null;
+      if (vg) {
+        const vo = S.varOpen.has(vg[0].key);
+        items.push({ head: 'Sizes' + (vo ? '' : ' – “Add to comp” takes the one that fits') });
+        if (!vo) vg.forEach(x => { const m = L.meta(x) || {}; items.push({ label: 'Add ' + sizeName(x), hint: m.w + '×' + m.h, sub: true, act: () => insert([x], 'insert', undefined, false, false, true) }); });
+        items.push({ label: vo ? 'Show the sizes as one clip' : 'Show every size as its own clip', sub: true, act: () => { if (vo) S.varOpen.delete(vg[0].key); else S.varOpen.add(vg[0].key); renderGrid(true); } });
+      }
       if (n === 1 && /^(video|sequence|image)$/.test(a.type) && L.settings.aiEnabled !== false) items.push({ label: 'Find similar scenes', hint: '✦ AI', act: () => runAiSearch('', { like: a }, 'like ' + a.name) });
       // characters: these clips show someone – find every scene with them
       const vis = list.filter(x => /^(video|sequence|image)$/.test(x.type));
@@ -3288,7 +3405,7 @@
   }
   function toolApi() {
     return {
-      get L() { return L; }, Core, CEP, jsx, toast, esc, plural, fmtDur, showMenu, openModal, selected, segsFor,
+      get L() { return L; }, Core, CEP, jsx, toast, esc, plural, fmtDur, showMenu, openModal, selected, segsFor, OSX, OSXH,
       pickFolder, pickFiles, renderGrid, fmtBytes, openSettings,
       // AE folders for a folder on disk inside the library (null outside it)
       segsForDir: dir => {
@@ -3346,6 +3463,27 @@
     else if (act === 'addFiles') addFiles(dir);
     else if (act === 'openFolder' && dir) L.openFolder(dir);
     else if (act === 'showHidden') setShowHidden(true);
+    else if (act === 'starter') makeStarter();
+  }
+  /* A starter library: a few overlays made here with ffmpeg (core.js: makeStarter), in Documents – added as a
+     library folder. Its folders are set up (blend mode, scale, length), so adding a clip shows what those do. */
+  async function makeStarter() {
+    if (S.starter) return;
+    if (!L.ff) { toast('The starter library is made with ffmpeg – get ffmpeg first, then click again.', true); ffmpegDialog(); return; }
+    const dir = L.starterDir();
+    S.starter = 'starting …';
+    renderEmpty();
+    try {
+      const r = await L.makeStarter(dir, (i, n, name) => { S.starter = i + ' / ' + n + ' · ' + name; if (!L.settings.roots.length) renderEmpty(); });
+      const isNew = L.addRoot(dir);
+      S.starter = '';
+      setView({ kind: 'folder', rootPath: dir, rel: '' });
+      await L.scanAll();
+      toast('Starter library: ' + plural(r.files, 'clip') + (isNew ? '' : ' (it was a library folder already)') + ' – in ' + dir + '. Your own folders: + Add library folder.');
+      blog('starter library made: ' + r.made + ' new of ' + r.files + ' in ' + dir);
+    } catch (e) { S.starter = ''; toast('Starter library: ' + e.message, true); }
+    S.starter = '';
+    renderEmpty();
   }
 
   /* ================= Menu ================= */
@@ -3355,10 +3493,10 @@
     items.forEach(it => {
       const d = document.createElement('div');
       if (it.sep) d.className = 'ms';
-      else if (it.head) { d.className = 'mh'; d.textContent = it.head; }
+      else if (it.head) { d.className = 'mh'; d.textContent = OSX(it.head); }
       else if (it.row) {
         d.className = 'mi mrow';
-        d.innerHTML = '<span>' + esc(it.label) + '</span><span class="opts"></span>';
+        d.innerHTML = '<span>' + esc(OSX(it.label)) + '</span><span class="opts"></span>';
         it.row.forEach(o => {
           const b = document.createElement('b');
           b.className = (o.cls || '') + (o.on ? ' on' : '');
@@ -3371,7 +3509,7 @@
       }
       else {
         d.className = 'mi' + (it.dis ? ' dis' : '') + (it.sub ? ' sub' : '') + (it.cls ? ' ' + it.cls : '');
-        d.innerHTML = '<span>' + esc(it.label) + '</span>' + (it.hint ? '<span class="k">' + esc(it.hint) + '</span>' : '');
+        d.innerHTML = '<span>' + esc(OSX(it.label)) + '</span>' + (it.hint ? '<span class="k">' + esc(OSX(it.hint)) + '</span>' : '');
         d.addEventListener('click', () => { closeMenu(); blog('menu: ' + it.label + ' (' + S.sel.size + ' selected)'); it.act(); });
       }
       m.appendChild(d);
@@ -3515,12 +3653,12 @@
     blog('dialog: ' + String(title).replace(/<[^>]*>/g, ''));
     return new Promise(resolve => {
       const md = $('#modal');
-      md.innerHTML = '<div class="dlg"><h2>' + title + '</h2><div class="dbody">' + body + '</div><div class="ft"></div></div>';
+      md.innerHTML = '<div class="dlg"><h2>' + title + '</h2><div class="dbody">' + OSXH(body) + '</div><div class="ft"></div></div>';
       const ft = $('.ft', md);
       (buttons || [{ label: 'Close', value: true, pri: true }]).forEach(b => {
         const btn = document.createElement('button');
         btn.className = 'btn' + (b.pri ? ' pri' : '');
-        btn.textContent = b.label;
+        btn.textContent = OSX(b.label);
         if (b.id) btn.id = b.id;
         btn.addEventListener('click', () => {
           if (b.click) { b.click(md, btn); return; }
@@ -3942,11 +4080,16 @@
     const inhA = pc.alpha ? inhT('alpha') + ' (' + lbl(ALPHA, pc.alpha).split(' ')[0] + ')' : 'as After Effects reads it';
     const inhLoop = parseInt(pc.loop, 10) > 1 ? inhT('loop') + ' (' + parseInt(pc.loop, 10) + '×)' : '1×';
     const inhOp = parseFloat(pc.opacity) >= 0 && parseFloat(pc.opacity) < 100 ? inhT('opacity') + ' (' + parseFloat(pc.opacity) + ' %)' : '100 %';
-    const fillV = own.fill === true ? 'on' : own.fill === false ? 'off' : '';
-    // the empty choice is what the folder does without a setting of its own – the list only offers the other one
-    const FILL_ON = ['on', 'Until the end of the comp (repeats)'], FILL_OFF = ['off', 'As long as the clip'];
-    const fillList = pc.fill === true ? [FILL_OFF] : [FILL_ON];
-    if (fillV && !fillList.some(o => o[0] === fillV)) fillList.push(fillV === 'on' ? FILL_ON : FILL_OFF);
+    const fillOf = v => v === true ? 'on' : v === 'layer' ? 'layer' : v === false ? 'off' : '';
+    const fillV = fillOf(own.fill);
+    // the empty choice is what the folder does without a setting of its own – the list offers the others
+    const FILLS = [['off', 'As long as the clip'], ['on', 'Until the end of the comp (repeats)'], ['layer', 'As long as the selected layer (repeats)']];
+    const fillInh = fillOf(pc.fill) || 'off';
+    const fillList = FILLS.filter(o => o[0] !== fillInh || o[0] === fillV);
+    // an effect the layers get: a key (Keylight) or an animation preset
+    const fxName = v => v === 'key' ? 'Key out the green / blue screen' : v === 'none' ? 'None' : v ? Core.path.basename(v) : '';
+    const fxV = own.fx || '';
+    const fxList = [['key', 'Key out the green / blue screen (Keylight)']].concat(/\.ffx$/i.test(fxV) ? [[fxV, 'Preset: ' + Core.path.basename(fxV)]] : [], [['pick', 'Choose a preset (.ffx) …']], pc.fx && pc.fx !== 'none' ? [['none', 'None']] : []);
     // EXR render layers in this folder (and its subfolders) – how many files have which
     const fAssets = L.assets.filter(a => a.root === root && (!rel || a.folder === rel || (a.folder || '').indexOf(rel + '/') === 0));
     const xc = fAssets.some(a => L.isExr(a)) ? await L.exrLayerCounts(fAssets) : null;
@@ -3969,7 +4112,8 @@
       '<div class="fr"><label>Image sequences</label><select id="fSeq">' + opt([['on', 'always detect'], ['off', 'never (single images)']], seqV, 'automatic') + '</select></div>' +
       '<div class="fr"' + TIP('The frame rate image sequences from this folder get in After Effects (1–99). Empty: inherited, else Settings › After Effects, else After Effects\' own (Preferences › Import – 30 by default).') + '><label>Sequence fps</label><input type="number" id="fFps" min="0" max="99" step="0.001" placeholder="' + esc(inhFps) + '" value="' + (seqFpsSet(own.fps) || '') + '"></div>' +
       '<h3>In After Effects</h3>' +
-      '<div class="fr"' + TIP('For overlays that should cover the whole comp (light leaks, grain, dust): the layer lasts from where it starts to the end of the comp – a clip that is shorter is repeated until there (Interpret Footage › Loop).') + '><label>Layer length</label><select id="fFill">' + opt(fillList, fillV, pc.fill === true ? 'Until the end of the comp (inherited)' : 'As long as the clip') + '</select></div>' +
+      '<div class="fr"' + TIP('For overlays that should cover the whole comp (light leaks, grain, dust): the layer lasts from where it starts to the end of the comp – a clip that is shorter is repeated until there (Interpret Footage › Loop).') + '><label>Layer length</label><select id="fFill">' + opt(fillList, fillV, (FILLS.find(o => o[0] === fillInh) || FILLS[0])[1] + (fillOf(pc.fill) ? ' (' + inhT('fill') + ')' : '')) + '</select></div>' +
+      '<div class="fr"' + TIP('What every layer from this folder gets when it comes into a comp. Key out the green / blue screen: Keylight, with its Screen Colour set to the colour found in the clip – fine-tune it in After Effects. A preset: any animation preset you saved in After Effects (Animation › Save Animation Preset) – your own key, a glow, a look.') + '><label>Effect</label><select id="fFx">' + opt(fxList, fxV, pc.fx && pc.fx !== 'none' ? fxName(pc.fx) + ' (' + inhT('fx') + ')' : 'None') + '</select></div>' +
       '<div class="fr"' + TIP('How often the clip plays in a row (Interpret Footage › Loop). Empty: inherited, else once.') + '><label>Repeat</label><input type="number" id="fLoop" min="1" max="999" step="1" placeholder="' + esc(inhLoop) + '" value="' + (parseInt(own.loop, 10) > 1 ? parseInt(own.loop, 10) : '') + '"> ×</div>' +
       '<div class="fr"' + TIP('Opacity the layer gets (0–100). Empty: inherited, else 100 %.') + '><label>Opacity</label><input type="number" id="fOp" min="0" max="100" step="1" placeholder="' + esc(inhOp) + '" value="' + (parseFloat(own.opacity) >= 0 && parseFloat(own.opacity) < 100 ? parseFloat(own.opacity) : '') + '"> %</div>' +
       '<div class="fr"' + TIP('How After Effects reads the alpha channel of clips from here (Interpret Footage › Alpha) – for clips with see-through parts that come in with a dark or bright edge. Only for files that are new in the project.') + '><label>Alpha</label><select id="fAlpha">' + opt(ALPHA, own.alpha || '', inhA) + '</select></div>' +
@@ -3985,7 +4129,8 @@
             label: Core.labelId($('#fLbl', md).value), color: '',
             sequences: s === 'on' ? true : s === 'off' ? false : '',
             fps: seqFpsSet($('#fFps', md).value) || '',
-            fill: fl === 'on' ? true : fl === 'off' ? false : '',
+            fill: fl === 'on' ? true : fl === 'off' ? false : fl === 'layer' ? 'layer' : '',
+            fx: $('#fFx', md).value === 'pick' ? (own.fx || '') : $('#fFx', md).value,
             loop: lp > 1 ? Math.min(999, lp) : '',
             opacity: op >= 0 && op < 100 ? op : '',
             alpha: $('#fAlpha', md).value,
@@ -3993,6 +4138,18 @@
           });
         }
       }], md => {
+        // "Choose a preset …": the file – it takes the place of that line in the list
+        const fxSel = $('#fFx', md);
+        let fxWas = fxSel.value;
+        fxSel.addEventListener('change', async () => {
+          if (fxSel.value !== 'pick') { fxWas = fxSel.value; return; }
+          const f = (await openFiles('Animation preset for the layers from “' + node.name + '”', { multi: false, filter: [['Animation presets', 'ffx']], dir: dir }))[0];
+          if (!f || !/\.ffx$/i.test(f)) { fxSel.value = fxWas; if (f) toast('That is not an animation preset (.ffx).', true); return; }
+          let o = Array.prototype.slice.call(fxSel.options).find(x => x.value === f);
+          if (!o) { o = document.createElement('option'); o.value = f; fxSel.insertBefore(o, fxSel.options[fxSel.options.length - 1]); }
+          o.textContent = 'Preset: ' + Core.path.basename(f);
+          fxSel.value = fxWas = f;
+        });
         // where a setting comes from: open that folder's settings (or the general ones)
         $$('[data-fsrc]', md).forEach(a => a.addEventListener('click', () => {
           const r2 = a.dataset.fsrc;
@@ -4023,7 +4180,7 @@
   }
 
   /* ================= Settings (tabs, every option explained on hover) ================= */
-  const TIP = t => ' data-tip="' + esc(t) + '"';
+  const TIP = t => ' data-tip="' + esc(OSX(t)) + '"';
   const srow = (label, ctl, tip, cls) => '<div class="srow' + (cls ? ' ' + cls : '') + '"' + (tip ? TIP(tip) : '') + '><label>' + label + (tip ? '<i class="qm">?</i>' : '') + '</label><div class="sctl">' + ctl + '</div></div>';
   const schk = (id, on, label, tip) => '<label class="schk"' + (tip ? TIP(tip) : '') + '><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '><span>' + label + '</span>' + (tip ? '<i class="qm">?</i>' : '') + '</label>';
   const sgroup = (title, html, tip) => '<div class="sgrp"><h3' + (tip ? TIP(tip) : '') + '>' + title + (tip ? '<i class="qm">?</i>' : '') + '</h3>' + html + '</div>';
@@ -4104,7 +4261,7 @@
       const n = r && !r.error ? (r.assets || []).length || r.tree.total || 0 : 0, miss = missAll ? (missAll.get(rp) || 0) : L.thumbsMissing(rp);
       return '<div class="lroot" data-i="' + i + '">' +
         '<div class="lr1"><b>' + esc(r ? r.name : rp) + '</b><span class="hint mono" title="' + esc(rp) + '">' + esc(rp) + '</span>' +
-        '<button class="btn sm" data-open="' + i + '" title="Open in Explorer">Open</button>' +
+        '<button class="btn sm" data-open="' + i + '" title="' + OSX('Open in Explorer') + '">Open</button>' +
         '<button class="btn sm' + (r && r.error ? ' pri' : '') + '" data-mv="' + i + '" title="The folder was moved or renamed, or its drive has another letter: choose where it is now. Tags, ratings, favorites and thumbnails stay.">Moved …</button>' +
         '<button class="btn x" data-rm="' + i + '" title="Remove from the library (deletes its thumbnails, never your files)">×</button></div>' +
         '<div class="lr2">' +
@@ -4165,6 +4322,7 @@
         sgroup('Adding layers',
           schk('sAbove', s.aboveSelection, 'Above the selected layer', 'New layers go directly above the selected layer instead of on top of the comp.') +
           schk('sPlay', s.atPlayhead, 'At the playhead', 'New layers start at the current time instead of at 0.') +
+          schk('sSizes', s.sizeGroups !== false, 'One card for the sizes of a clip', 'The same clip in several sizes in one folder (leak_01_1080p.mov, leak_01_4K.mov – same length, same shape) shows as one card. Added to a comp it is the smallest size that doesn\'t have to be scaled up there: no 4K file in a 1080p comp. Click the badge on the card to see every size.') +
           srow('Scale', '<select id="sFit">' + opt(Core.FIT_MODES, s.fit || 'none') + '</select>', 'Scales new layers to the comp. Folder settings (right-click a folder) can override this per folder.') +
           srow('Still images', '<input id="sStill" type="number" min="0" max="600" step="0.1" value="' + stillSecs() + '"><span class="unit">s</span>',
             'One after another (Ctrl): a still image gets this length, so the next clip follows right after it. 0 = the length After Effects gives it (as long as the comp).') +
@@ -4288,6 +4446,7 @@
       bindChk('#sPair', 'pairThumbs', () => L.scanAll());
       bindChk('#sBatch', 'batchThumbs');
       bindChk('#sAbove', 'aboveSelection');
+      bindChk('#sSizes', 'sizeGroups', () => { S.varOpen.clear(); renderGrid(true); });
       bindChk('#sPlay', 'atPlayhead');
       $('#sStill', md).addEventListener('change', e => { const v = parseFloat(e.target.value); s.stillSeconds = v >= 0 ? Math.min(600, v) : 2; e.target.value = s.stillSeconds; L.saveSettings(); });
       $('#sSeqFps', md).addEventListener('change', e => { s.seqFps = seqFpsSet(e.target.value); e.target.value = s.seqFps; L.saveSettings(); });
@@ -5741,10 +5900,11 @@
     if (e.key === '?') { e.preventDefault(); showKeys(); return; }
     if (e.key === '/') { e.preventDefault(); $('#q').focus(); return; }
     if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); S.list.forEach(a => S.sel.add(a.key)); paintSel(); status(); return; }
-    if (e.key === 'Enter') { e.preventDefault(); const l = selected(); if (l.length) insert(l, l.length === 1 && l[0].type === 'project' ? 'import' : 'insert', undefined, e.ctrlKey || e.metaKey); return; }
+    if (e.key === 'Enter') { e.preventDefault(); const l = selected(); if (l.length) insert(l, l.length === 1 && l[0].type === 'project' ? 'import' : 'insert', undefined, e.ctrlKey || e.metaKey, e.shiftKey && !e.ctrlKey && !e.metaKey); return; }
     if (e.key.toLowerCase() === 'f' && !mod) { const l = selected(); if (l.length) toggleFav(l); return; }
     if (e.key.toLowerCase() === 'h' && !mod && !e.altKey) { const l = selected(); if (l.length) setHidden(l, !l.every(x => L.isHidden(x))); return; }
-    if (e.key === 'Delete' && !mod && !e.altKey) { const l = selected(); if (l.length) deleteClips(l, false, true); return; }
+    // (a Mac has no Del key next to the letters: ⌘⌫, as in Finder)
+    if (((e.key === 'Delete' && !mod) || (MAC && e.key === 'Backspace' && e.metaKey)) && !e.altKey) { e.preventDefault(); const l = selected(); if (l.length) deleteClips(l, false, true); return; }
     if (/^[0-5]$/.test(e.key) && !mod && !e.altKey) { const l = selected(); if (l.length) { setRating(l, +e.key); toast(+e.key ? '★'.repeat(+e.key) + ' · ' + plural(l.length, 'asset') : 'Rating removed'); } return; }
     if (e.key.toLowerCase() === 't' && !mod) { const l = selected(); if (l.length) tagsDialog(l); return; }
     if (e.key === ' ') {
@@ -6513,6 +6673,7 @@
     if (S.view.kind === 'folder') add('Action', 'Find black / empty clips in this folder …', () => findBlank([{ root: S.view.rootPath, rel: S.view.rel }]));
     add('Action', 'Rescan the library', () => rescan(), { key: 'F5' });
     add('Action', 'Add library folder …', () => runAct('addLib'));
+    add('Action', 'Make a starter library (a few overlays, made here)', () => runAct('starter'));
     add('Action', 'New folder (only in Library) …', () => runAct('newVf'));
     add('Action', 'Show / hide the folder bar', () => { L.settings.sidebarOpen = !L.settings.sidebarOpen; L.saveSettings(); applyPrefs(); });
     add('Action', 'Settings', openSettings);
@@ -6572,7 +6733,7 @@
     CK.shown = list;
     CK.sel = 0;
     let last = '';
-    $('#ckList').innerHTML = list.length ? list.map((x, i) => { const g = x.grp !== last ? '<div class="ck-g">' + esc(x.grp) + '</div>' : ''; last = x.grp; return g + '<div class="ck-i" data-i="' + i + '"><span>' + esc(x.label) + '</span>' + (x.hint ? '<i>' + esc(x.hint) + '</i>' : '') + (x.key ? '<kbd>' + esc(x.key) + '</kbd>' : '') + '</div>'; }).join('') : '<div class="ck-none">Nothing found</div>';
+    $('#ckList').innerHTML = list.length ? list.map((x, i) => { const g = x.grp !== last ? '<div class="ck-g">' + esc(x.grp) + '</div>' : ''; last = x.grp; return g + '<div class="ck-i" data-i="' + i + '"><span>' + esc(x.label) + '</span>' + (x.hint ? '<i>' + esc(x.hint) + '</i>' : '') + (x.key ? '<kbd>' + esc(OSX(x.key)) + '</kbd>' : '') + '</div>'; }).join('') : '<div class="ck-none">Nothing found</div>';
     cmdPaint();
   }
   function cmdPaint() {
@@ -6591,7 +6752,7 @@
   function showKeys() {
     const K = [
       ['Panel', [['Ctrl+K', 'Command palette – folders, tools, actions, clips'], ['Ctrl+Z / Ctrl+Y', 'Undo / redo'], ['Ctrl+F or /', 'Search'], ['F5 / Ctrl+R', 'Rescan'], ['?', 'This list']]],
-      ['Clips', [['Space', 'Quick look (sound: play / pause)'], ['Enter', 'Add to the active comp (Ctrl: one after another)'], ['← → ↑ ↓', 'Select the next clip'], ['Ctrl+A', 'Select all'], ['1 – 5 / 0', 'Rating / none'], ['F', 'Favorite'], ['T', 'Tags'], ['H', 'Hide / show'], ['Esc', 'Clear the selection']]],
+      ['Clips', [['Space', 'Quick look (sound: play / pause)'], ['Enter', 'Add to the active comp (Ctrl: one after another · Shift: over the selected layer, as long as it is)'], ['← → ↑ ↓', 'Select the next clip'], ['Ctrl+A', 'Select all'], ['1 – 5 / 0', 'Rating / none'], ['F', 'Favorite'], ['T', 'Tags'], ['H', 'Hide / show'], ['Esc', 'Clear the selection']]],
       ['Quick look', [['Space', 'Play / pause'], ['← →', 'Clip before / after'], ['I / O', 'In / Out'], ['Enter', 'Add to the comp'], ['Esc', 'Close']]],
       ['Grid', [['Ctrl + mouse wheel', 'Fewer / more columns'], ['Ctrl + double-click', 'Keep the click order']]],
       ['Sound in space', [['Space', 'Play / pause'], ['K', 'Position keyframe'], ['Home', 'To the start'], ['Del', 'Delete selected keyframes']]]
@@ -7044,7 +7205,7 @@
   let toastT = null;
   function toast(msg, err) {
     const t = $('#toast');
-    t.textContent = msg;
+    t.textContent = OSX(msg);
     t.classList.toggle('err', !!err);
     t.classList.add('on');
     clearTimeout(toastT);
@@ -7052,6 +7213,6 @@
   }
 
   // for tests
-  window.__tfrog = { S, get L() { return L; }, MG, memCheck, memRestore, UNDO, render, insert, segsFor, refreshAeNames, aeTree, refreshInProject, editFilter, tagsDialog, importPackFile, openSettings, openUpdate, status, goBackAsk,
+  window.__tfrog = { S, get L() { return L; }, MG, memCheck, memRestore, UNDO, render, insert, segsFor, refreshAeNames, aeTree, refreshInProject, editFilter, tagsDialog, importPackFile, openSettings, openUpdate, status, goBackAsk, hostAsset, folderSettings, makeStarter, macText, macHtml, MAC_KEYS,
     chars: { groups: charGroups, sorted: charSorted, setSeries: charSetSeries, rename: charSeriesRename, del: charSeriesDelete, move: charMove, drop: charDrop, crumb: charsCrumb, sortMenu: charSortMenu, seriesMenu: charSeriesMenu, pick: charSeriesPick, menu: charMenu, newSeries: charSeriesNew } };
 })();

@@ -152,9 +152,11 @@ function main() {
     throw new Error('the reading of a script (strip) is broken:\n' + sample.code);
   }
 
-  const js = fs.readdirSync(path.join(EXT, 'js')).filter(f => /\.js$/.test(f)).sort();
+  // every script of the panel, also the ones in folders below js/ (the parts of core.js)
+  const js = [];
+  (function walk(d, rel) { fs.readdirSync(d).sort().forEach(n => { const q = path.join(d, n); if (fs.statSync(q).isDirectory()) walk(q, rel + n + '/'); else if (/\.js$/.test(n)) js.push(rel + n); }); })(path.join(EXT, 'js'), '');
   for (const f of js) {
-    const file = 'js/' + f, src = fs.readFileSync(path.join(EXT, 'js', f), 'utf8');
+    const file = 'js/' + f, src = fs.readFileSync(path.join(EXT, 'js', ...f.split('/')), 'utf8');
     const s = strip(src);
     raw = src.split('\n');
     // read right? Without its texts a script still has to be a script

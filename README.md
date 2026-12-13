@@ -26,6 +26,8 @@ When the panel opens it looks for a newer **release** of this repository (at mos
 
 ## Building your library
 
+Nothing at hand yet? **Make a starter library** (on the empty panel, or `Ctrl+K` › *Make a starter library*) makes a few overlays on your computer with ffmpeg – light leaks, film grain, dust, a flash, a vignette, letterbox bars, about 15 MB in `Documents/Library for After Effects/Starter library` – in folders that are set up for them. Nothing is downloaded.
+
 Folders become categories:
 
 ```
@@ -62,7 +64,8 @@ Right-click a folder › **Folder settings**. They apply to the folder and all s
 | `label`     | `1`–`16` – an After Effects label: colored dot in the folder bar, and layers from here get that label in AE (older `color` values become the closest label) |
 | `sequences` | `true` = always detect image sequences, `false` = never                |
 | `fps`       | e.g. `24` – the frame rate image sequences from here get in After Effects (see below) |
-| `fill`      | `true` – *Layer length: until the end of the comp*: the layer lasts from where it starts to the comp's end, a shorter clip is repeated until there (light leaks, grain, dust) |
+| `fill`      | `true` – *Layer length: until the end of the comp*: the layer lasts from where it starts to the comp's end, a shorter clip is repeated until there (light leaks, grain, dust) · `"layer"` – *as long as the selected layer*: over the layer(s) selected in the comp, from where they start to where they end |
+| `fx`        | *Effect* every layer from here gets: `"key"` – Keylight with its Screen Colour set to the green / blue found in the clip · a preset file, e.g. `"presets/My key.ffx"` (a path inside the folder, or a whole path) – any animation preset saved in After Effects · `"none"` |
 | `loop`      | e.g. `3` – *Repeat*: how often a clip plays in a row (Interpret Footage › Loop) |
 | `opacity`   | `0`–`100` – the layer's opacity                                        |
 | `alpha`     | `straight`, `premul`, `ignore` – how After Effects reads the alpha channel (Interpret Footage › Alpha), for clips that come in with a dark or bright edge |
@@ -95,6 +98,7 @@ Scene cutters like AMVerge save a picture next to every clip (`Show_0001.mp4` + 
 |------------------------------------------|-----------------------------------------------------------------------------------------|
 | **Double-click** / **Enter**             | Adds the asset to the active comp – at the playhead, above the selected layer, with the folder's blend/fit |
 | **Drag** a card out of the panel and let go over After Effects | Added to the active comp at the playhead (same as double-click) |
+| **`Shift+Enter`** (right-click › *Add over the selected layer*) | Over the layer(s) selected in the comp: from where they start to where they end, right above them – a shorter clip repeats. For overlays on one cut. |
 | Several assets + hold **`Ctrl`** (double-click, Enter or drag) | One after another on the timeline instead of stacked – each starts where the previous ends, in the order you clicked them (the small numbers top right on the cards). A still image gets 2 seconds (⚙ › *After Effects* › *Still images*) |
 | Right-click                              | Add with Screen/Add/Multiply/…, replace selected layers, import only, favorite, show in Explorer |
 | Hover                                    | Scrub through 10 frames of the clip with the mouse (or play a preview video – ⚙ › *General*) |
@@ -170,6 +174,8 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 
 **Characters – order and series:** above the characters, *By series* | *All* switches between a line per series (anime) and every character side by side; *Sort: … ▾* orders them by name, scenes found, clips, newest or **My own order** (drag a character onto another to put it before or after it). A series normally comes from the folder a character's clips share; **+ New series …** makes one of your own – drag characters onto its line or right-click a character › *Series …*. Right-click the line of a series to rename or delete it.
 
+**The same clip in several sizes:** `leak_01_1080p.mov` and `leak_01_4K.mov` in one folder (same length, same shape, the sizes their names say) show as one card with a badge like *4K · 1080p*. Added to a comp, After Effects gets the smallest one that doesn't have to be scaled up there (following the folder's *Scale*). Click the badge to see every size as its own clip, right-click to add one size on purpose. ⚙ › *After Effects* › *One card for the sizes of a clip* switches it off.
+
 **Similar scenes:** right-click a clip or image › **Find similar scenes** – all clips that look like it, best first (the clip has to be in the AI index).
 
 **Search by picture:** drop a picture from Explorer onto the search field, or copy one (screenshot, browser …) and paste it into the search field with `Ctrl+V`.
@@ -181,6 +187,8 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 ## Tools: Upscale, Depth map, Scene cut, Slow motion, Sound in space
 
 **Tools** in the header (the wand), or right-click assets › *Tools*. Sources: the library selection, files dropped onto the tools window, or **Selected in After Effects** (the selected layers of the active comp, else footage selected in the Project panel).
+
+**Pre-comps** (Upscale, Depth map, Slow motion): a selected pre-comp layer works like a clip. It has no file, so After Effects renders it first with its render queue – only the part of the layer you see – into a temporary file that is deleted afterwards; the result comes back onto the same frames (*Replace the layer* / *Add above*) and is saved next to the project. Output › *Pre-comp* picks the output module template (*Automatic*: “High Quality” or “Lossless”, else After Effects' default; *Other templates …* lists yours). While it renders After Effects is busy, and what waits in your render queue is not rendered along. “Lossless” files are big (1080p: about 9 GB a minute).
 
 - **Upscale** – every upscaler AMVerge has (Fallin Soft / Fallin Strong / ShuffleCUGAN, Real-ESRGAN, ArtCNN, Anime4K); **✓** = downloaded, the others are downloaded the first time (or copied from AMVerge if it already has them). 2× or 4× (what the model can), file quality and a size limit. Videos, pictures and image sequences.
 - **Depth map** – Depth Anything V2 (Small / Base / Large), grayscale (white = near) or colors, detail.
@@ -310,6 +318,7 @@ tfrog.library/          the CEP extension (this folder is what gets installed)
   index.html, css/, fonts/
   js/boot.js            loaded first and on its own: shows why the panel did not start, can install the newest release again
   js/core.js            Node side: scan, cache, ffmpeg, settings, file ops, updater
+  js/core/              parts of core.js in their own files (zip, net, pictures) – each a <script> before core.js in index.html
   js/app.js             panel UI (also: scene packs)
   js/exr.js, exrtool.js EXR decoder for DWAA/DWAB (three.js EXRLoader, MIT) + small plain copies for ffmpeg
   js/tools.js           tools window: upscale, depth map, scene cut, slow motion, sound in space

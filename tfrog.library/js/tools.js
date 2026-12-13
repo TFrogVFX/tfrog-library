@@ -122,7 +122,9 @@
   const sel = (id, list, v, attrs) => '<select id="' + id + '"' + (attrs || '') + '>' + list.map(o => Array.isArray(o[1])
     ? (o[0] ? '<optgroup label="' + esc(o[0]) + '">' + o[1].map(x => opt1(x, v)).join('') + '</optgroup>' : o[1].map(x => opt1(x, v)).join('') + (o[1].length ? '<option disabled>──────────</option>' : ''))
     : opt1(o, v)).join('').replace(/<option disabled>──────────<\/option>(?=<\/select>|$)/, '') + '</select>';
-  const field = (label, ctl, tip) => '<label class="tf"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><span>' + esc(label) + '</span>' + ctl + '</label>';
+  // (a Mac names some keys and things differently – app.js: OSX)
+  const osx = s => A && A.OSX ? A.OSX(s) : s;
+  const field = (label, ctl, tip) => '<label class="tf"' + (tip ? ' data-tip="' + esc(osx(tip)) + '"' : '') + '><span>' + esc(label) + '</span>' + ctl + '</label>';
   const fmtT = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return m + ':' + (s % 60).toFixed(1).padStart(4, '0'); };
 
   /* ================= Overlay ================= */
@@ -232,6 +234,12 @@
       tScMethod: ['sc', 'method'], tScTh: ['sc', 'th'], tScMin: ['sc', 'min'], tScOne: ['sc', 'one'], tScOut: ['sc', 'out'], tScCut: ['sc', 'cut'], tScFlat: ['sc', 'flat'], tScAe: ['sc', 'ae'],
       tSmModel: ['sm', 'model'], tSmMode: ['sm', 'mode'], tSmFactor: ['sm', 'factor'], tSmFps: ['sm', 'fps'], tSmDup: ['sm', 'dup'], tSmCodec: ['sm', 'codec'], tSmScale: ['sm', 'scale'] };
     if (id === 'smInT' || id === 'smOutT') { smTyped(id, v); return; }
+    if (id === 'tPreTpl') {
+      // the list of templates is asked from After Effects only when it is wanted (asking puts an item into its render queue for a moment)
+      if (v === 'load') { const it = T.items[T.tab].find(x => x.src.pre); e.target.value = L.settings.toolPreTpl || ''; if (it) preTemplates(it.src.pre.item); return; }
+      L.settings.toolPreTpl = v; L.saveSettings();
+      return;
+    }
     if ((id === 'tScWhere' || id === 'tWhere') && v === 'forget') {
       OS().dirs = [];
       if (o.where === 'custom') { o.where = 'sub'; o.dir = ''; }
@@ -285,13 +293,15 @@
   /* ================= Upscale / Depth map ================= */
   /* Laid out like After Effects: sources left (Project), the picture in the middle (Composition),
      the settings right (Effect Controls, twirl-down groups) – the start button under them. */
-  const ln = (lbl, ctl, tip, off) => '<div class="ep' + (off ? ' off' : '') + '"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><span class="ep-s"></span><span class="ep-l">' + esc(lbl) + '</span><span class="ep-v">' + ctl + '</span></div>';
+  const ln = (lbl, ctl, tip, off) => '<div class="ep' + (off ? ' off' : '') + '"' + (tip ? ' data-tip="' + esc(osx(tip)) + '"' : '') + '><span class="ep-s"></span><span class="ep-l">' + esc(lbl) + '</span><span class="ep-v">' + ctl + '</span></div>';
   const aiTw = () => { const o = OS(); if (typeof o.aiTw !== 'string') o.aiTw = ''; return o.aiTw.split('|'); };
   const tw = (key, title, body) => { const shut = aiTw().indexOf(T.tab + '.' + key) >= 0; return '<div class="eg' + (shut ? '' : ' open') + '" data-atw="' + key + '"><i class="tw">▶</i><span>' + esc(title) + '</span></div><div class="eg-b' + (shut ? '' : ' on') + '">' + body + '</div>'; };
   function aiGroups() {
     T.ecSrc = O();
     const o = O(), tab = T.tab, up = tab === 'upscale', sc = tab === 'scenes', sm = tab === 'slowmo';
+    const pre = !sc && T.items[tab].some(x => x.src.pre);
     const out = (first) => tw('out', 'Output', (first || '') +
+      (pre ? ln('Pre-comp', sel('tPreTpl', preTplOpts(), L.settings.toolPreTpl || ''), 'A pre-comp has no file: After Effects renders it first (render queue) – only the part of the layer you see – into a temporary file that is deleted afterwards. This is the output module template it is rendered with. Automatic: “High Quality” or “Lossless” where After Effects has them, else the template a new render queue item starts with. Lossless files get big (1080p: about 9 GB a minute). While it renders, After Effects is busy; what waits in your render queue is not rendered along.') : '') +
       (sc ? '' : ln('Save to', sel('tWhere', whereOpts(), whereVal()), 'Subfolder: "' + (up ? 'Upscaled' : sm ? 'Slow motion' : 'Depth maps') + '" next to each file. Folders you choose stay in the list. Results in a library folder show up in the library too.' + (o.where === 'custom' && o.dir ? ' Now: ' + o.dir : '')) +
         ln('Then in AE', sel('tAe', AE_DO[tab], o.ae[tab]), up ? 'Replace: the layer you picked in AE gets the upscaled file – scaled so it stays the same size in the comp, with its anchor point in the middle of the clip and the clip in the middle of the comp.'
           : sm ? 'Replace: the layer gets the new clip – it starts where the layer starts, on the same frame, and runs on as slow motion (Time Stretch). Only the part of the layer you see in the comp is rendered. Add: the same, as a new layer above (same label).'
@@ -337,7 +347,7 @@
     $('#tlBody').innerHTML =
       '<div class="ai-main">' +
       '<div class="sn-col ai-src"><div class="col-h">Sources<span class="ai-n" id="tlCount"></span><span class="sp"></span>' +
-      '<button class="ib sm" data-act="add" data-tip="Add clips: library selection, layers selected in After Effects, files – or drop them here">＋</button></div>' +
+      '<button class="ib sm" data-act="add" data-tip="Add clips: library selection, layers selected in After Effects (clips or pre-comps), files – or drop them here">＋</button></div>' +
       '<div class="tl-list" id="tlList"></div></div>' +
       '<div class="sn-col ai-pv"><div class="col-h"><span class="ai-pvn" id="tlPvn">Preview</span></div>' +
       '<div class="tl-prev" id="tlPrev"></div><div class="tl-note" id="tlNote"></div></div>' +
@@ -420,7 +430,8 @@
     if (s.w) p.push(s.w + '×' + s.h);
     if (s.type === 'sequence' && s.seq) p.push(s.seq.count ? s.seq.count + ' frames' : 'sequence');
     else if (s.dur) p.push(A.fmtDur(s.dur));
-    if (s.ae) p.push('AE layer “' + s.ae.layerName + '”');
+    if (s.pre) p.push('pre-comp');
+    if (s.ae && s.ae.layerName) p.push('AE layer “' + s.ae.layerName + '”');
     return p.join(' · ');
   }
   // the settings a clip goes with: its job's (working or in the queue), else the ones shown now
@@ -430,7 +441,8 @@
   function whereInfo(it) {
     const o = itemO(it);
     if (T.tab === 'scenes') { const c = o.sc; return c.out !== 'clips' ? '' : c.where === 'dir' && c.dir ? Core.path.basename(c.dir) : c.where === 'next' ? 'next to the file' : '“… scenes” next to the file'; }
-    return o.where === 'custom' && o.dir ? Core.path.basename(o.dir) : o.where === 'next' ? 'next to the file' : 'subfolder next to the file';
+    const by = it && it.src.pre ? (it.src.pre.saved ? 'the project' : 'Documents (the project is not saved)') : 'the file';
+    return o.where === 'custom' && o.dir ? Core.path.basename(o.dir) : o.where === 'next' ? 'next to ' + by : 'subfolder next to ' + by;
   }
   function outInfo(s, it) {
     const o = itemO(it);
@@ -460,7 +472,7 @@
       return;
     }
     el.innerHTML = list.map(it => {
-      const s = it.src, th = it.thumb ? '<img src="' + esc(it.thumb) + '" alt="">' : '<i>' + esc((s.type === 'sequence' ? 'SEQ' : (Core.path.basename(s.path).split('.').pop() || '').toUpperCase())) + '</i>';
+      const s = it.src, th = it.thumb ? '<img src="' + esc(it.thumb) + '" alt="">' : '<i>' + esc((s.pre ? 'COMP' : s.type === 'sequence' ? 'SEQ' : (Core.path.basename(s.path).split('.').pop() || '').toUpperCase())) + '</i>';
       let st = '';
       if (it.state === 'run') st = it.prog ? progRow(it) : '<span class="tl-pg"><i style="width:' + (it.pct || 0) + '%"></i></span><small>' + esc(it.msg || '') + '</small>';
       else if (it.state === 'done') st = '<small class="ok">✓ ' + esc(it.doneMsg || 'Done') + '</small>' + (it.out ? '<button class="lnk" data-open>Show</button>' : '');
@@ -518,7 +530,7 @@
     if (T.tab === 'slowmo') { smPreview(el); return; }
     el.classList.add('on');
     const img = it.live || it.thumb;
-    el.innerHTML = img ? '<img src="' + esc(img) + '" alt="">' : '<span>' + esc(it.src.name) + '</span>';
+    el.innerHTML = img ? '<img src="' + esc(img) + '" alt="">' : '<span>' + esc(it.src.name) + (it.src.pre ? '<small class="pre-note">' + esc(preNote(it)) + '</small>' : '') + '</span>';
     if (it.live) el.insertAdjacentHTML('beforeend', '<em>live</em>');
     if (T.tab === 'scenes' && it.prog && it.state === 'run') el.insertAdjacentHTML('beforeend', '<div class="sc-card" id="scCard">' + progCard(it) + '</div>');
   }
@@ -615,6 +627,15 @@
     if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return []; }
     if (!r.items.length) { A.toast('Select layers in the active comp (or footage in the Project panel) first.', true); return []; }
     return r.items.map(x => {
+      // a pre-comp: no file yet – After Effects renders it when the tool starts (preInput). Results go next to the project.
+      if (x.kind === 'comp') {
+        const name = String(x.name || 'Pre-comp');
+        return {
+          src: Object.assign({ path: Core.path.join(x.proj ? Core.path.dirname(x.proj) : L.userDocs(), 'pre-comp-' + x.item + '.mov'), type: 'video', name, w: x.w, h: x.h, dur: x.dur, fps: x.fps, audio: false, pre: { item: x.item, saved: !!x.proj } },
+            x.comp ? { ae: { comp: x.comp, layer: x.layer, lid: x.lid, layerName: x.layerName, item: x.item, lin: x.lin, lout: x.lout, lst: x.lst, lsx: x.lsx, remap: x.remap, cfps: x.cfps } } : { ae: { item: x.item } }),
+          thumb: ''
+        };
+      }
       let type = x.still ? 'image' : (IMG_EXT.test(x.path) ? 'sequence' : (x.video ? 'video' : 'audio'));
       let seq = null;
       if (type === 'sequence') {
@@ -633,8 +654,8 @@
   }
   function addSources(list, tab) {
     if (tab === 'sound') { if (list && list[0] && !sndLoadMany(list)) sndLoad(list[0]); return; }
-    const ok = (list || []).filter(x => x && (tab === 'scenes' ? x.src.type === 'video' : tab === 'slowmo' ? /^(video|sequence)$/.test(x.src.type) : /^(video|image|sequence)$/.test(x.src.type)));
-    if (list && list.length && !ok.length) { A.toast(tab === 'scenes' ? 'Only videos.' : tab === 'slowmo' ? 'Only videos and image sequences.' : 'Only videos, pictures and image sequences.', true); return; }
+    const ok = (list || []).filter(x => x && (tab === 'scenes' ? x.src.type === 'video' && !x.src.pre : tab === 'slowmo' ? /^(video|sequence)$/.test(x.src.type) : /^(video|image|sequence)$/.test(x.src.type)));
+    if (list && list.length && !ok.length) { A.toast(tab === 'scenes' ? (list.some(x => x && x.src.pre) ? 'Scene cut works on video files – not on pre-comps.' : 'Only videos.') : tab === 'slowmo' ? 'Only videos, image sequences and pre-comps.' : 'Only videos, pictures, image sequences and pre-comps.', true); return; }
     const have = new Set(T.items[tab].filter(x => x.state !== 'done').map(x => x.src.path + '|' + (x.src.ae ? x.src.ae.layer + '/' + x.src.ae.comp : '')));
     let n = 0;
     ok.forEach(x => {
@@ -645,7 +666,7 @@
       n++;
     });
     if (!n && ok.length) A.toast('Already in the list.');
-    if (T.tab === tab) { drawItems(); drawPreview(); drawStart(); }
+    if (T.tab === tab) { drawItems(); drawPreview(); drawStart(); if (n && ok.some(x => x.src.pre)) drawEc(); }
   }
   // a job in the queue whose clips were all removed from the list goes too
   function dropEmptyJobs() {
@@ -655,9 +676,11 @@
   }
   function removeItem(id) {
     const tab = T.tab;
+    const hadPre = T.items[tab].some(x => x.src.pre);
     T.items[tab] = T.items[tab].filter(x => x.id !== id || x.state === 'run');
     dropEmptyJobs();
     drawItems(); drawPreview(); drawStart();
+    if (hadPre && !T.items[tab].some(x => x.src.pre)) drawEc();
   }
   function onDrop(e) {
     const files = Array.prototype.slice.call((e.dataTransfer && e.dataTransfer.files) || []).map(f => f.path).filter(Boolean);
@@ -665,6 +688,56 @@
     const list = files.map(fromPath).filter(Boolean);
     if (T.tab === 'sound') { if (!sndLoadMany(list)) A.toast('No sound in that file.', true); return; }
     addSources(list, T.tab);
+  }
+
+  /* ---- pre-comps: After Effects renders them first ----
+     A pre-comp has no file. When a tool starts, After Effects renders it with its render queue (host.jsx:
+     tfLib_renderComp) into a folder of its own in the tools' temp folder – only the part that is needed, cut to whole
+     frames of the pre-comp. That file is what the tool reads; it is deleted when the tool is done.
+     -> { input, tmp, off }: off = the second of the pre-comp where the file starts (0 for a file) */
+  const preNote = it => 'Pre-comp – After Effects renders ' + (layerRange(it.src) || it.rng ? 'the part that is used' : 'it') + ' when you start';
+  async function preInput(it, from, dur, tab) {
+    if (!it.src.pre) { const p = await L.toolInput(it.src, L.toolsTmp()); return { input: p.input, tmp: p.tmp, off: 0 }; }
+    if (!A.CEP.available) throw new Error('A pre-comp can only be rendered inside After Effects');
+    const fps = it.src.fps || 24, total = it.src.dur || 0;
+    let a = 0, d = 0;
+    if (dur > 0) {
+      a = Math.max(0, Math.floor(from * fps + 1e-4) / fps);
+      d = (Math.ceil((from + dur) * fps - 1e-4) + 1) / fps - a;
+      if (total && a + d > total) d = total - a;
+      if (a <= 0 && total && d >= total - 0.5 / fps) d = 0;   // that is all of it
+    }
+    it.msg = 'After Effects renders the pre-comp' + (d ? ' (' + fmtT(a) + '–' + fmtT(a + d) + ')' : '') + ' …';
+    redraw(tab);
+    const dir = Core.path.join(L.toolsTmp(), 'pre-' + it.id + '-' + Date.now().toString(36));
+    const r = await A.jsx('tfLib_renderComp', { item: it.src.pre.item, from: a, dur: d, dir, tpl: L.settings.toolPreTpl || '' });
+    if (!r || !r.ok) { L.removeTmp(dir); throw new Error(String((r && r.error) || 'After Effects gave no answer').replace(/^Error:\s*/, '')); }
+    // a template without a picture (sound only) is no use here
+    const info = await L.fileMeta(r.path).catch(() => null);
+    if (info && !info.w && (info.tracks || []).length) { L.removeTmp(dir); throw new Error('The output template “' + (r.tpl || '?') + '” makes a file without a picture – choose another one (Output › Pre-comp)'); }
+    if (r.note) A.toast(r.note + ' – rendered with “' + (r.tpl || 'the default') + '”.', true);
+    // upscale and depth map read it with AMVerge's tools: an uncompressed AVI and the like become a video they know
+    let input = r.path;
+    if (tab !== 'slowmo') {
+      try { input = await L.toolReadable(r.path, dir, info); } catch (e) { L.removeTmp(dir); throw e; }
+    }
+    return { input, tmp: dir, off: d ? a : 0, tpl: r.tpl };
+  }
+  // the output module templates of this After Effects – asked once, when the list is wanted ("Other templates …")
+  function preTemplates(item) {
+    if (T.preTpls || T.preTplsP) return;
+    T.preTplsP = A.jsx('tfLib_renderTemplates', { item }).then(r => {
+      T.preTplsP = null;
+      if (!r || !r.ok) { A.toast('After Effects: ' + String((r && r.error) || 'no answer').replace(/^Error:\s*/, ''), true); return; }
+      T.preTpls = { list: r.templates || [], def: r.def || '' };
+      if (T.open && itemTabs[T.tab] && T.tab !== 'scenes') drawEc();
+    });
+  }
+  function preTplOpts() {
+    const t = T.preTpls, cur = L.settings.toolPreTpl || '';
+    const list = t ? t.list.slice() : [];
+    if (cur && list.indexOf(cur) < 0) list.unshift(cur);
+    return [['', 'Automatic' + (!t ? '' : t.list.indexOf('High Quality') >= 0 ? ' (High Quality)' : t.list.indexOf('Lossless') >= 0 ? ' (Lossless)' : t.def ? ' (' + t.def + ')' : '')]].concat(list.map(n => [n, n]), t ? [] : [['load', 'Other templates of this After Effects …']]);
   }
 
   /* ---- running ---- */
@@ -784,8 +857,11 @@
       const o = it.jo || job.o;
       try {
         const target = await L.toolTarget(it.src, tab, { where: o.where, dir: o.dir, suffix: tab === 'upscale' ? '_up' + upScale(o) + 'x' : '_depth' });
-        const prep = await L.toolInput(it.src, L.toolsTmp());
+        // a pre-comp layer: only the part of the pre-comp the layer shows is rendered (and worked on)
+        const part = it.src.pre ? layerRange(it.src) : null;
+        const prep = await preInput(it, part ? part.a : 0, part ? part.b - part.a : 0, tab);
         tmp = prep.tmp;
+        it.off = prep.off || 0;
         if (run.stop) throw Object.assign(new Error('Stopped'), { stopped: true });
         const vid = it.src.type === 'image' ? target.replace(/\.png$/i, '') + '.tmp.mp4' : target;
         it.msg = 'Starting …';
@@ -806,7 +882,7 @@
         it.msg = err.message;
         if (!err.stopped) run.fail++;
       } finally {
-        if (tmp) L.removeFile(tmp);
+        if (tmp) L.removeTmp(tmp);
       }
       redraw(tab);
     }
@@ -1035,7 +1111,7 @@
   async function toAe(kind, items, extra, o) {
     const mode = (o || O()).ae[kind];
     if (mode === 'none' || !A.CEP.available) return;
-    const r = await A.jsx('tfLib_toolResult', { mode, kind, tail: extra && extra.tail || 0, items: items.map(it => ({ path: it.out, name: Core.path.basename(it.out).replace(/\.[^.]+$/, ''), src: it.src.ae || null, segs: it.src.segs || null })) });
+    const r = await A.jsx('tfLib_toolResult', { mode, kind, tail: extra && extra.tail || 0, items: items.map(it => ({ path: it.out, name: Core.path.basename(it.out).replace(/\.[^.]+$/, ''), src: it.src.ae || null, segs: it.src.segs || null, off: it.off || 0 })) });
     if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return; }
     if (r.msgs && r.msgs.length) A.toast(r.msgs.join(' | '), true);
   }
@@ -1074,11 +1150,11 @@
       return;
     }
     const view = it.test && it.view === 'test' ? 'test' : 'src';
-    const url = view === 'test' ? Core.fileUrl(it.test.path) + '?t=' + it.test.t : it.src.type === 'video' ? Core.fileUrl(it.src.path) : '';
+    const url = view === 'test' ? Core.fileUrl(it.test.path) + '?t=' + it.test.t : it.src.type === 'video' && !it.src.pre ? Core.fileUrl(it.src.path) : '';
     const r = it.rng, k = it.test && it.test.mode === 'slow' ? it.test.factor : 1;
     el.innerHTML = '<div class="sm-pv"><div class="sm-stage">' +
       (url ? '<video id="smV" src="' + esc(url) + '" muted loop playsinline' + (view === 'src' ? ' controls' : ' autoplay') + '></video>' : '') +
-      (it.thumb ? '<img id="smImg" src="' + esc(it.thumb) + '" alt=""' + (url ? ' hidden' : '') + '>' : url ? '' : '<span>' + esc(it.src.name) + '</span>') +
+      (it.thumb ? '<img id="smImg" src="' + esc(it.thumb) + '" alt=""' + (url ? ' hidden' : '') + '>' : url ? '' : '<span>' + esc(it.src.name) + (it.src.pre ? '<small class="pre-note">' + esc(preNote(it)) + '</small>' : '') + '</span>') +
       (view === 'test' ? '<em>test · ' + (k > 1 ? 'plays ' + k + '× slower – like in AE' : esc(it.test.fps) + ' fps') + '</em>' : '') + '</div>' +
       '<div class="sm-bar">' +
       (view === 'src'
@@ -1183,10 +1259,11 @@
     const o = O().sm;
     try {
       if (!(await smModels())) return;
-      const prep = await L.toolInput(it.src, L.toolsTmp());
+      // (a pre-comp: After Effects renders just the test's part – the file starts there)
+      const prep = await preInput(it, from, SM_TEST + 0.3, 'slowmo');
       tmp = prep.tmp;
       const out = Core.path.join(L.toolsTmp(), 'slowmo-test-' + it.id + '-' + Date.now().toString(36) + '.mp4');
-      const job = L.interpRun(prep.input, out, Object.assign(smOpts(), { startS: from, durS: SM_TEST, fast: true, codec: 'h264', audio: false }), ev => {
+      const job = L.interpRun(prep.input, out, Object.assign(smOpts(), { startS: from - (prep.off || 0), durS: SM_TEST, fast: true, codec: 'h264', audio: false }), ev => {
         if (ev.pct == null) return;
         it.testPct = ev.pct;
         const b = $('.sm-tp i');
@@ -1200,7 +1277,7 @@
     } catch (e) { if (!e.stopped) A.toast('Test: ' + e.message, true); }
     finally {
       it.testing = false; it.testJob = null;
-      if (tmp) L.removeFile(tmp);
+      if (tmp) L.removeTmp(tmp);
       if (T.open && T.tab === 'slowmo') drawPreview();
     }
   }
@@ -1228,16 +1305,19 @@
       const suffix = slow ? '_slow' + o.sm.factor + 'x' : '_' + o.sm.fps + 'fps', ext = o.sm.codec === 'h264' ? '.mp4' : '.mov';
       try {
         const target = await L.toolTarget(it.src, 'slowmo', { where: o.where, dir: o.dir, suffix, ext });
-        const prep = await L.toolInput(it.src, L.toolsTmp());
-        tmp = prep.tmp;
-        if (run.stop) throw Object.assign(new Error('Stopped'), { stopped: true });
-        const r = it.rng, dur = it.src.dur || 0, startS = r ? r.a : 0;
-        let durS = r && r.b ? r.b - r.a : 0;
+        const r = it.rng, dur = it.src.dur || 0;
+        let startS = r ? r.a : 0, durS = r && r.b ? r.b - r.a : 0;
         // a layer's part: a few frames more, so its last drawings have a next one to move to (AE trims them)
         if (durS && r.layer) durS += 0.3;
         if (durS && dur && startS + durS >= dur) durS = 0;
+        // a pre-comp: After Effects renders that part (to its end when there is no end) – the file starts there
+        const prep = await preInput(it, startS, durS || (startS > 0 && dur ? dur - startS : 0), 'slowmo');
+        tmp = prep.tmp;
+        it.off = prep.off || 0;
+        if (it.src.pre) { startS = Math.max(0, startS - it.off); durS = 0; }
+        if (run.stop) throw Object.assign(new Error('Stopped'), { stopped: true });
         const t0 = Date.now();
-        const job = L.interpRun(prep.input, target, Object.assign(smOpts(o), { startS, durS, audio: !slow, live }), ev => {
+        const job = L.interpRun(prep.input, target, Object.assign(smOpts(o), { startS, durS, audio: !slow && !it.src.pre, live }), ev => {
           if (ev.preview) { it.live = Core.fileUrl(ev.preview) + '?t=' + Date.now(); if (T.tab === tab && T.run && T.run.item === it) drawPreview(); return; }
           const el = (Date.now() - t0) / 1000;
           it.pct = ev.pct;
@@ -1256,7 +1336,7 @@
         it.msg = err.message;
         if (!err.stopped) run.fail++;
       } finally {
-        if (tmp) L.removeFile(tmp);
+        if (tmp) L.removeTmp(tmp);
         L.removeFile(live);
         it.live = '';
       }
@@ -1271,7 +1351,7 @@
   async function smToAe(it, res, k, o) {
     const mode = (o || O()).ae.slowmo;
     if (mode === 'none' || !A.CEP.available) return;
-    const r = await A.jsx('tfLib_slowmoResult', { mode, items: [{ path: it.out, name: Core.path.basename(it.out).replace(/\.[^.]+$/, ''), src: it.src.ae || null, segs: it.src.segs || null, k, a: res.start_s, dur: res.dur, fps: res.fps }] });
+    const r = await A.jsx('tfLib_slowmoResult', { mode, items: [{ path: it.out, name: Core.path.basename(it.out).replace(/\.[^.]+$/, ''), src: it.src.ae || null, segs: it.src.segs || null, k, a: (it.off || 0) + res.start_s, dur: res.dur, fps: res.fps }] });
     if (!r || !r.ok) { A.toast('After Effects: ' + ((r && r.error) || 'no answer'), true); return; }
     if (r.msgs && r.msgs.length) A.toast(r.msgs.join(' | '), true);
     else if (r.cfps) A.toast('The comp runs at ' + num(r.cfps) + ' fps – set it to ' + num(res.fps) + ' fps (Composition Settings) to see the smoother motion.');
@@ -2201,7 +2281,7 @@
       '<span class="ep-s">' + (anim ? sw(k, SS().pa[k]) : '') + '</span><span class="ep-l">' + esc(o.l || label(k)) + '</span>' +
       '<span class="ep-v"><span class="hot" data-hot="' + k + '" tabindex="0"></span><span class="ep-x" id="epx-' + k + '"></span></span></div>';
   };
-  const line = (lbl, ctl, tip, sub) => '<div class="ep' + (sub ? ' sub' : '') + '"' + (tip ? ' data-tip="' + esc(tip) + '"' : '') + '><span class="ep-s"></span><span class="ep-l">' + esc(lbl) + '</span><span class="ep-v">' + ctl + '</span></div>';
+  const line = (lbl, ctl, tip, sub) => '<div class="ep' + (sub ? ' sub' : '') + '"' + (tip ? ' data-tip="' + esc(osx(tip)) + '"' : '') + '><span class="ep-s"></span><span class="ep-l">' + esc(lbl) + '</span><span class="ep-v">' + ctl + '</span></div>';
   const check = (id, lbl, on, tip, sub) => '<div class="ep' + (sub ? ' sub' : '') + '" data-tip="' + esc(tip) + '"><span class="ep-s"></span><span class="ep-l">' + esc(lbl) + '</span><span class="ep-v"><label class="ep-c"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '></label></span></div>';
   const twirl = (key, title, body, extra) => '<div class="eg" data-tw="' + key + '"><i class="tw">▶</i><span>' + esc(title) + '</span>' + (extra || '') + '</div><div class="eg-b" data-twb="' + key + '">' + body + '</div>';
   const grouped = (groups, sel, extra) => groups.map(g => '<optgroup label="' + esc(g[0]) + '">' + g[1].map(n => '<option value="' + esc(n) + '"' + (n === sel ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</optgroup>').join('') + (extra || '');
@@ -2620,7 +2700,7 @@
     if (kn) kn.textContent = SND.rec ? 'Recording – drag the speaker' : np === 1 ? 'Go to another time and move it' : '';
     const kt = $('#snKt'), n = allKeys().length;
     if (kt) kt.innerHTML = !n ? '' : '<span>' + A.plural(n, 'keyframe') + (SND.ksel.size ? ' · ' + SND.ksel.size + ' selected' : '') + '</span><span class="sp"></span>' +
-      '<span class="hint">Click, Ctrl-click or drag a box to select · drag to move · Delete</span>' +
+      '<span class="hint">' + osx('Click, Ctrl-click or drag a box to select · drag to move · Delete') + '</span>' +
       '<select id="snInterp" class="sm" data-tip="How it moves between keyframes"><option value="1"' + (S.smooth ? ' selected' : '') + '>Auto Bezier</option><option value="0"' + (S.smooth ? '' : ' selected') + '>Linear</option></select>' +
       '<button class="btn sm" data-sa="delkey"' + (SND.ksel.size ? '' : ' disabled') + '>Delete selected</button><button class="btn sm" data-sa="clearkeys">Delete all</button>';
   }
@@ -2912,6 +2992,6 @@
     freeMemory,
     sourcesFromAssets: list => list.map(fromAsset).filter(Boolean),
     // for tests
-    _T: T, _SND: SND, _makeIR: makeIR, _posAt: posAt, _stateAt: t => stateAt(t), _geo: geo, _render: () => sndRender(), _scenePlan: scenePlan, _scDir: scDir
+    _T: T, _api: () => A, _fromAe: fromAe, _addSources: addSources, _startRun: startRun, _SND: SND, _makeIR: makeIR, _posAt: posAt, _stateAt: t => stateAt(t), _geo: geo, _render: () => sndRender(), _scenePlan: scenePlan, _scDir: scDir
   };
 })();
