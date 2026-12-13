@@ -1,16 +1,30 @@
 # Changelog
 
-## 1.2.0
+## 1.1.1
 - **Characters look in their own folders:** a character no longer searches only where the AI search looks (*in: …* above the AI search). Every character starts with all folders; *in: … ▾* next to its name picks the folders for it alone – e.g. only the series it is from.
 - **A picture per character:** right-click a scene of a character › *Use as picture of “…”*, or *Edit ▾* › *Picture* › *From the selected clip* / *Upload a picture …* (a copy is kept with the panel's settings) / *Automatic*. It shows on its card and next to its name.
-- **Characters by series:** the characters are grouped – by the folder their clips share (*A Silent Voice*, *Your lie in april* …; generic ones like “Episodes” or “… scenes” are skipped), or by hand: *Edit ▾* › *Group (series) …*. A click on a group folds it away. In the clip menu more than three characters are one entry, *Shows a character …*, with its own list by group – the clip's own series first.
-
-## 1.1.2
+- **Characters by series:** the characters are grouped – by the folder their clips share (*A Silent Voice*, *Your lie in april* …; generic ones like “Episodes” or “… scenes” are skipped), or by hand: right-click a character › *Series …*. A click on a group folds it away. In the clip menu more than three characters are one entry, *Shows a character …*, with its own list by group – the clip's own series first.
+- **Characters – sort them:** *Sort: … ▾* above the characters – by *Name*, *Scenes found*, *Clips that show them*, *Newest* or **My own order**; *Reverse order* turns it around. Drag a character onto another one to put it before or after it (that switches to *My own order*).
+- **Characters – all side by side:** *By series* | **All** above the characters. *All* shows every character next to each other, without the series lines; the series stands small under the name.
+- **Characters – series of your own:** **+ New series …** makes a series (an anime) that doesn't come from a folder. Drag characters onto its line, or right-click a character › *Series …* (your series, *By its folder*, *New series …*). Right-click the line of a series › *Rename …* / *Delete this series* – its characters go back to the series of their folder. A series with no characters yet stays there (*drag characters here*).
 - **Scene cut goes on where it stopped:** if a cut stops – *Stop*, an error, After Effects closed or crashed – the next *Start* of the same video with the same settings goes on from there. The cuts it found are kept (no new search) and so is every finished clip; only the clip that was being written is made again. The row says so (*⏸ Stopped at 47 % – Start goes on from there*); *Start over* throws the unfinished cut away. Other settings for the clips (method, sensitivity, exact / fast …) start again. The unfinished cut waits in a hidden folder next to the clips and is gone when the cut is done.
+- **Go back to the version before:** an update keeps the version it replaces on this computer. Settings › System › *Go back to it …* puts it in place again, and so does **Go back to version …** on the *Library did not start* screen. The version you left is not installed again by itself – *Check now* still offers it.
+- **Signed updates:** the list of an update's files (`version.json`) can be signed by the maker of the panel. Once a key is set (`tools/release.py --make-key`), the panel and the *Library did not start* screen take only an update with a valid signature – a changed list is not installed, wherever it comes from.
+- **ffmpeg and the AI's installer are fixed builds:** the panel downloads one known build of ffmpeg and one known version of uv, each with its checksum written in the panel – not “the newest of today”. A file that is not exactly that one is not unpacked and not started. Intel Macs get their own uv (before: the one for Apple silicon).
+- **Downloads only over https, every update file checked:** an update that lists a file without a checksum is not installed (in the panel, on the *Library did not start* screen and in the installer), and plain http is refused – also where a redirect leads.
+- **AI packages are written down:** after *Install AI* and *Update packages* the versions that got installed stand in `packages.txt` in the AI folder.
+- **`Del` always asks:** deleting clips with the `Del` key asks every time – *Don't ask again* is only there for right-click › *Delete from disk …* and the buttons in Duplicates / Hidden. (After a click the panel keeps the keyboard, and `Del` is the key that removes a layer in After Effects.)
+- **macOS – into the Trash:** deleted clips go to the Trash instead of being deleted for good. A file that can't go to a trash stays where it is.
+- **Settings, favorites and tags survive a damaged file:** `library-settings.json`, `library-lists.json` and `library-tags.json` each keep a `.bak` of their last good state (made again every 10 minutes at most). A file that can't be read when the panel opens – cut off or empty after a power cut or a full disk – is put aside as `….damaged-…` and the backup is loaded; the panel says so. Before, it started empty and saved over the file.
+- **Undo needs far less memory:** a step keeps only what changed – the clips and the lists it touched – instead of a copy of everything. With a big library that was many MB per step.
+- **A scan that failed no longer blocks the library:** when reading the folders stopped with an error, `F5` and the folder watching did nothing until the panel was reloaded.
+- **AI › Remove** takes out only what *Install AI* put into the folder – a folder you typed in keeps whatever else is in it.
+- **Labels:** footage imported from the panel gets the clip's / folder's label in the Project panel too. Before, only the layer got it (After Effects gives new footage a label of its own, so the footage never counted as “has none yet”).
 - **AI tags are gone:** the *✦ Tags* button in the filter bar and the tagging while the AI index is built. AI tags clips got before are removed; your own tags stay.
-
-## 1.1.1
 - **Fix:** after After Effects came back from the taskbar the panel jumped to another size (e.g. 200 %) for a second. A change of monitor now counts only when it stays for a moment; while After Effects is minimized nothing changes.
+- **Needs After Effects 18.4 or newer** – the versions before can't show the panel's layout. Restart After Effects once after this update (the panel says so).
+- Inside: what the After Effects side of the panel no longer used is gone.
+- Inside: a check that starts the whole panel in a made-up page (every view, the settings, the keys, the characters) runs before each release – a script that doesn't load or a click that throws stops the release. A second one looks for anything the oldest After Effects the panel supports doesn't have yet.
 
 ## 1.1.0
 - **Drop-down lists open right under their field:** in After Effects a list (e.g. *Panel size*) could open somewhere else on the screen – at the top of the window. Every list in the panel is now the panel's own: under the field (above it near the bottom), with groups, arrow keys, `Enter`, `Esc` and typing the first letters.

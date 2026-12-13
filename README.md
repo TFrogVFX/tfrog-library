@@ -12,13 +12,13 @@ A panel for After Effects that turns a folder structure into a browsable library
 irm https://raw.githubusercontent.com/TFrogVFX/tfrog-library/main/install.ps1 | iex
 ```
 
-Then start After Effects → **Window › Extensions › Library** → **Choose library folder**.
+Then start After Effects → **Window › Extensions › Library** → **Choose library folder**. Needs After Effects 18.4 (2021) or newer.
 
 **Update by hand** (e.g. the panel hangs and can't update itself): [`Update-Library.bat`](https://github.com/TFrogVFX/tfrog-library/releases/latest/download/Update-Library.bat) – closes After Effects (save first, it asks) and installs the newest panel from GitHub.
 
 **ZXP Installer (Windows & macOS)** still works: [`tfrog-library.zxp`](https://github.com/TFrogVFX/tfrog-library/releases/latest/download/tfrog-library.zxp) into the [aescripts ZXP/UXP Installer](https://aescripts.com/learn/zxp-installer/). If it put the panel into a write-protected folder, the first update moves it into your user folder – from then on it updates itself like the GitHub install.
 
-**ffmpeg** makes the thumbnails. The panel looks for it in the PATH, WinGet, Scoop, Chocolatey and `C:\ffmpeg\bin`; if there is none it offers to download it once (static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), ≈ 200 MB, checksum-verified).
+**ffmpeg** makes the thumbnails. The panel looks for it in the PATH, WinGet, Scoop, Chocolatey and `C:\ffmpeg\bin`; if there is none it offers to download it once (one fixed static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), ≈ 200 MB – its checksum is written in the panel, another file is not installed).
 
 ## Updates – inside After Effects
 
@@ -168,6 +168,8 @@ Like *Scene Scout* in AMVerge: click **✦ AI** in the search field, describe wh
 
 **Scenes around a hit:** right-click a result › **Show in its folder** jumps to the clip in its folder (e.g. the episode), selected in the middle of the panel with its neighbouring scenes around it. **← AI results** in the breadcrumb goes back to the search. Works from favorites, recent and the normal search too.
 
+**Characters – order and series:** above the characters, *By series* | *All* switches between a line per series (anime) and every character side by side; *Sort: … ▾* orders them by name, scenes found, clips, newest or **My own order** (drag a character onto another to put it before or after it). A series normally comes from the folder a character's clips share; **+ New series …** makes one of your own – drag characters onto its line or right-click a character › *Series …*. Right-click the line of a series to rename or delete it.
+
 **Similar scenes:** right-click a clip or image › **Find similar scenes** – all clips that look like it, best first (the clip has to be in the AI index).
 
 **Search by picture:** drop a picture from Explorer onto the search field, or copy one (screenshot, browser …) and paste it into the search field with `Ctrl+V`.
@@ -278,6 +280,7 @@ The panel takes After Effects' own panel color, highlight color and UI font – 
 - Panel: `%APPDATA%\Adobe\CEP\extensions\Library for After Effects`
 - Settings, filter buttons, the state of the panel: `%APPDATA%\Library for After Effects\library-settings.json`
 - Favorites, recently used, My folders, scene packs: `…\library-lists.json` · ratings, labels, tags, In/Out: `…\library-tags.json` (clips are named by their path inside the library folder)
+- Each of these three files has a **`.bak`** next to it – its last good state, made again every 10 minutes at most. A file that can't be read when the panel opens (cut off or empty after a power cut or a full disk) is put aside as `<name>.damaged-…` and the backup is loaded; the panel never saves over a file it could not read
 - `settings.json` and `library-meta.json` in the same folder are from versions before 1.18: read once, never changed again (an older panel finds everything as it left it)
 - Downloaded ffmpeg: `%APPDATA%\Library for After Effects\ffmpeg`
 - Copies / WAVs of picked audio tracks: `%LOCALAPPDATA%\Library for After Effects\Audio track copies`
@@ -288,6 +291,7 @@ The panel takes After Effects' own panel color, highlight color and UI font – 
 
 - **Panel missing in Window › Extensions:** run the installer again, restart After Effects completely.
 - **"Library did not start":** a file of the panel is damaged or a script stopped with an error – the panel says which, and *Install the newest version again* loads the newest release (every file checked). `Update-Library.bat` does the same from outside After Effects.
+- **An update made things worse:** Settings › System › *Go back to it …* puts the version before the last update in place again (it stays on the computer); the *Library did not start* screen has **Go back to version …** too. The version you left is not installed again by itself.
 - **"Node.js is not enabled":** broken install – run the installer again.
 - **"Panel script isn't loaded"** or **"still runs the panel script of an older version":** restart After Effects once. (Before 1.9 the panel could keep running the AE-side script of the version After Effects was started with after an update – that's why *one after another* did nothing.)
 - **Nothing happens when dropping:** After Effects needs an active comp (click into the timeline or comp viewer once).
@@ -312,7 +316,9 @@ tfrog.library/          the CEP extension (this folder is what gets installed)
   ai/library_interp.py  slow motion: anime-aware frame interpolation (GMFSS Fortuna / RIFE)
   jsx/host.jsx          ExtendScript: import / insert / replace / presets
 version.json            version + sha256 of every panel file – read by the updater
-tools/release.py        checks the panel (syntax, tests), bumps the version and writes version.json  (--check: only the checks)
+version.json.sig        signature of version.json – there once a release key is set (see below)
+tools/release.py        checks the panel (syntax, tests), bumps the version, writes and signs version.json  (--check: only the checks)
+tools/sign.js           makes the release key, signs and verifies (used by release.py)
 tools/tests/            checks for core.js and boot.js, run with Node (no After Effects needed)
 install.ps1 / .bat      installers
 ```
@@ -323,6 +329,8 @@ Checks for the Node side (saved scan, thumbnail queue and index, watchers, folde
 python tools/release.py --check        (syntax of every script + all tests)
 node tools/tests/test_core.js
 node tools/tests/test_library.js
+node tools/tests/test_panel.js         (starts the whole panel in a made-up page: views, settings, keys, characters)
+node tools/tests/test_oldest.js        (does the panel use anything the oldest After Effects in the manifest doesn't have?)
 node tools/tests/test_snap_win.js
 ```
 
@@ -336,6 +344,10 @@ git push
 ```
 
 `release.py` runs the checks first (needs Node.js; without it only the ExtendScript check runs) and refuses ES3-incompatible code in `jsx/` (ExtendScript breaks on reserved words like `native` or `class`, arrow functions, template strings). GitHub then runs the same checks, builds the ZXP and makes the release `v1.2.0` – **installed panels update from that release**, so a version whose checks fail reaches nobody (see *Actions* in the repository when an update doesn't arrive). Run it **after** the last change – the updater checks every file against its sha256 and refuses mismatches. Installed panels only update to a higher version number.
+
+**Signed updates:** `python tools/release.py --make-key` (once) makes a release key: the private part goes to `~/.library-for-after-effects/release-key.pem` (or the file `LIBRARY_RELEASE_KEY` names) and **never into the repository – keep a copy somewhere safe**; the public part is written into `js/core.js` and `js/boot.js` (`UPDATE_KEYS`). From then on `release.py` signs `version.json` (`version.json.sig`) and installed panels that have the key take only a release with a valid signature. A panel learns the key with the update that brings it, so the first signed release protects everything after it. To change the key later, ship one release that lists the old and the new public key (add the new one by hand to `UPDATE_KEYS` in both files – `node tools/sign.js public <keyfile>` prints it) and is still signed with the old one; the release after that can be signed with the new key. Without a key everything works as before, unsigned.
+
+**Fixed downloads:** the ffmpeg build and the uv version the panel downloads stand in `js/core.js` (`FFMPEG_PIN`, `UV_PIN`) with their sha256. A newer one is a new tag / version together with its checksums; `release.py --check` says when the ffmpeg build gets old (BtbN keeps month-end builds for about two years).
 
 For live development, link the repo instead of copying it (the in-panel updater is switched off for linked installs – use `git pull`):
 

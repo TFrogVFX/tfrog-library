@@ -1,12 +1,12 @@
 {
-  "version": "1.21.0",
-  "shown": "1.2.0",
-  "notes": "Characters: own folders, a picture each, grouped by series",
+  "version": "2.1.1",
+  "shown": "1.1.1",
+  "notes": "Characters: own folders, a picture each, series, sorting. Scene cut goes on where it stopped. Go back to the version before an update. Del always asks, backups for settings and tags, fixed ffmpeg and uv builds.",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "fc49356603f01ef9b7c246404dce8b5355103fc2925548022dd35553f61e0c33",
-      "size": 17605
+      "sha256": "9c072aba3990dc0470a4bcef2c30307376aeaa8ea210acc215779e0bbead38c6",
+      "size": 22083
     },
     {
       "path": "index.html",
@@ -15,8 +15,8 @@
     },
     {
       "path": "CSXS/manifest.xml",
-      "sha256": "4d4df9863868788f62b9a985635cd54f37b73cfd074361f67009aa163e954556",
-      "size": 1851
+      "sha256": "9f6d6ea1518dceff98b2685a3c1b05cdcd163875242d7a337627d31424b8d4cb",
+      "size": 1849
     },
     {
       "path": "ai/library_ai.py",
@@ -40,8 +40,8 @@
     },
     {
       "path": "css/style.css",
-      "sha256": "183e720efaf921aa3b790ee25753a6ec77b39a6b91d94409366b349f82429515",
-      "size": 86277
+      "sha256": "ea746a3762fb2abf5f4cba768bea25847e411d0918c430516dc0423bd0868d71",
+      "size": 86918
     },
     {
       "path": "fonts/OFL-JetBrainsMono.txt",
@@ -60,13 +60,13 @@
     },
     {
       "path": "js/app.js",
-      "sha256": "2ff6840ff054925bacf974183ff18bfc5133ad4d69dd09bf7e0387809b48ec45",
-      "size": 437501
+      "sha256": "24b71a25eba82e093491aa0495de24bc0696dbfb7e2916055307422aa6e7ad3e",
+      "size": 451954
     },
     {
       "path": "js/boot.js",
-      "sha256": "406b61b08fc905c9f2074d5679d01691e6123dfba9ae90fbb735e0374bcc7359",
-      "size": 10492
+      "sha256": "fdebb033f5ecd4e0716568102ef20f7fe7edeadef8737f7f54164d86af7b76fb",
+      "size": 17148
     },
     {
       "path": "js/cep.js",
@@ -75,8 +75,8 @@
     },
     {
       "path": "js/core.js",
-      "sha256": "053e83182a16604fbc695316abf25389263e18ab53570b5bcd1852a0783bea12",
-      "size": 362102
+      "sha256": "11373ef10738f568530db961b84ffb05b40ddf995518663e9fd4ae8b76eac518",
+      "size": 387352
     },
     {
       "path": "js/exr.js",
@@ -100,8 +100,8 @@
     },
     {
       "path": "jsx/host.jsx",
-      "sha256": "fe579bda50c5b44beefdf89f49b7bf8a0cb2899cc4aa38cdf5ca884e0b8ea0ab",
-      "size": 64456
+      "sha256": "35ef103d27c4efd9427362e4fa13056c7df9689de44fb5f47086a76b53b1c04c",
+      "size": 64798
     }
   ]
 }

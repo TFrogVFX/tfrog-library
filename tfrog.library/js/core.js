@@ -32,12 +32,15 @@
   const DEV_REPO = 'TFrogVFX/tfrog-library-dev';   // dev channel: unreleased versions in a PRIVATE repo (needs a token)
   const DEV_BRANCH = 'main';
   const REPO_PANEL_DIR = 'tfrog.library';          // the panel's folder in the repo
+  const PREV_DIR = '.previous';                    // inside the panel's folder: the version before the last update ("Go back")
+  const SKIP_FILE = '.skip-update';                // … and the version that was left with "Go back": not installed again by itself
   const CACHE_DIR = '.library_thumbnails';         // thumbnails inside a library folder (setting "Inside each library folder")
   const OLD_CACHE_DIR = '.tfrog_library';
   const CACHE_VER = 1;
   const CONFIG_FILE = '_library.json';             // folder settings
   const OLD_CONFIG_FILE = '_tfrog.json';
   const IS_WIN = process.platform === 'win32';
+  const IS_MAC = process.platform === 'darwin';
   const THUMB_SIZES = { small: 192, medium: 320, large: 480 }; // max edge of a thumbnail
   const STRIP_N = 10;                                          // frames in a hover strip
   const STRIP_W = { small: 160, medium: 200, large: 240 };    // width of one strip frame
@@ -147,6 +150,73 @@
     try { fs.writeFileSync(p + '.tmp', txt, 'utf8'); fs.renameSync(p + '.tmp', p); }
     catch (e) { fs.writeFileSync(p, txt, 'utf8'); try { fs.unlinkSync(p + '.tmp'); } catch (x) { /* ignore */ } }
   }
+  /* ---------- What the user made – settings, lists, tags – is read and written with a safety net ----------
+     A file that is there but can't be read (cut off, empty, not JSON – a power cut, a full disk) is never written
+     over: it is put aside as "<name>.damaged-<time>" and the last good copy ("<name>.bak") is read instead.
+     Before a file is replaced, the one on disk becomes its ".bak" – only when it can be read, and at most every
+     BAK_EVERY, so the backup is never the copy of a damaged file and never just a moment old. */
+  const BAK_EVERY = 10 * 60 * 1000;
+  // -> { j: the object } | { none: true } (no such file) | { bad: true } (there, but not readable as JSON)
+  function parseStore(f) {
+    let txt = null;
+    for (let i = 0; i < 2 && txt === null; i++) {
+      try { txt = fs.readFileSync(f, 'utf8'); } catch (e) { if (e && e.code === 'ENOENT') return { none: true }; }
+    }
+    if (txt === null) return { bad: true };
+    try { const j = JSON.parse(txt.replace(/^\uFEFF/, '')); return j && typeof j === 'object' ? { j } : { bad: true }; } catch (e) { return { bad: true }; }
+  }
+  // -> { data, state, kept } · state: 'ok' | 'none' (no file) | 'bak' (read from the backup) | 'lost' (no backup either)
+  //    kept: where the damaged file is now – '' when it could not be put aside (then it must not be written over)
+  function readStore(p) {
+    const a = parseStore(p);
+    if (a.j) return { data: a.j, state: 'ok', kept: '' };
+    if (a.none) return { data: null, state: 'none', kept: '' };
+    let kept = p + '.damaged-' + Date.now().toString(36);
+    try { fs.renameSync(p, kept); } catch (e) { kept = ''; }
+    const b = parseStore(p + '.bak');
+    return b.j ? { data: b.j, state: 'bak', kept } : { data: null, state: 'lost', kept };
+  }
+  // at: { <file>: when its backup was made last } – kept by the caller
+  function writeStore(p, txt, at) {
+    if (!at[p] || Date.now() - at[p] > BAK_EVERY) {
+      try {
+        const cur = fs.readFileSync(p, 'utf8');
+        JSON.parse(cur.replace(/^\uFEFF/, ''));
+        writeTextSync(p + '.bak', cur);
+        at[p] = Date.now();
+      } catch (e) { /* no file yet, or not readable: the backup that is there stays */ }
+    }
+    writeTextSync(p, txt);
+  }
+  /* ---------- Undo: only what changed (see Library.undoStart) ---------- */
+  const UNDO_FIELDS = ['t', 'r', 'c', 'io', 'h'];   // of a clip's info: tags, rating, label, In/Out, hidden
+  // the part of a clip's info that Undo covers, as text ('' = none of it)
+  function infoPart(x) {
+    if (!x) return '';
+    const o = {};
+    let n = 0;
+    UNDO_FIELDS.forEach(f => { if (x[f] !== undefined) { o[f] = x[f]; n++; } });
+    return n ? JSON.stringify(o) : '';
+  }
+  const undoSize = st => Object.keys(st.s).reduce((t, k) => t + k.length + st.s[k].length, 0) + st.i.reduce((t, x) => t + x[0].length + x[1].length, 0);
+  // what a step was, in words · nowI: [[clip key, its info after]]
+  function undoWhat(st, nowI, names) {
+    const out = [];
+    if (st.i.length) {
+      const f = { r: 0, c: 0, t: 0, h: 0, io: 0 }, after = new Map(nowI);
+      st.i.forEach(x => {
+        const p = x[1] ? JSON.parse(x[1]) : {}, a = after.get(x[0]), q = a ? JSON.parse(a) : {};
+        for (const g in f) if (JSON.stringify(p[g]) !== JSON.stringify(q[g])) f[g]++;
+      });
+      const nm = { r: 'rating', c: 'label', t: 'tags', h: 'hide / show', io: 'In / Out' };
+      const what = Object.keys(f).filter(g => f[g]).map(g => nm[g]);
+      if (what.length) out.push(what.join(', ') + ' · ' + st.i.length + ' clip' + (st.i.length === 1 ? '' : 's'));
+    }
+    const what = [];
+    Object.keys(st.s).forEach(k => { const n = (names && names[k]) || k; if (what.indexOf(n) < 0) what.push(n); });
+    if (what.length) out.push(what.join(', '));
+    return out.join(' · ') || 'change';
+  }
   const exists = p => { try { fs.accessSync(p); return true; } catch (e) { return false; } };
   function rmrf(p) {
     let st; try { st = fs.lstatSync(p); } catch (e) { return; }
@@ -243,6 +313,67 @@
     return { ranges, total, B, starts: [0].concat(B) };
   }
   const safeName = n => String(n).replace(/[\\/:*?"<>|]/g, '_').replace(/^\s+|\s+$/g, '').replace(/[. ]+$/, '');
+
+  /* ---------- macOS: into the Trash ----------
+     Deleting in the panel never deletes for good. A file on the disk the home folder is on is moved into ~/.Trash,
+     one on another disk into that disk's own trash (<disk>/.Trashes/<user id> – when the disk has one). Where that
+     isn't possible (a network share has no trash, or macOS doesn't let the panel in) Finder is asked to do it.
+     A file that can't go to a trash stays where it is and counts as not removed.
+     NOT TRIED ON A MAC YET (the check in tools/tests moves files into a stand-in folder, Finder is not asked there):
+     try it on one before a release – a clip on the system disk, one on an external disk, one on a network share. */
+  function macTrashDir(p) {
+    const home = os.homedir();
+    let dev, homeDev;
+    try { dev = fs.lstatSync(p).dev; homeDev = fs.statSync(home).dev; } catch (e) { return null; }
+    if (dev === homeDev) return path.join(home, '.Trash');
+    // where the disk is mounted: the topmost folder that is still on the same device
+    let d = path.dirname(path.resolve(p));
+    for (;;) {
+      const up = path.dirname(d);
+      if (up === d) break;
+      let ud;
+      try { ud = fs.statSync(up).dev; } catch (e) { break; }
+      if (ud !== dev) break;
+      d = up;
+    }
+    const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+    if (uid === null || !exists(path.join(d, '.Trashes'))) return null;
+    return path.join(d, '.Trashes', String(uid));
+  }
+  // Finder moves them (it knows every kind of disk, and "Put Back" works) – the paths go in as arguments, not as text
+  // of the script, so no name can change what the script does
+  async function finderTrash(paths) {
+    const lines = ['on run argv', 'set fl to {}', 'repeat with p in argv', 'set end of fl to (POSIX file (p as text))', 'end repeat',
+      'tell application "Finder" to delete fl', 'end run'];
+    const args = [];
+    lines.forEach(l => { args.push('-e', l); });
+    for (let i = 0; i < paths.length; i += 200) await run('osascript', args.concat(paths.slice(i, i + 200)), 120000);
+  }
+  // -> how many of the files are gone from where they were · dirOf / finder: for the tests
+  async function macTrash(paths, dirOf, finder) {
+    const rest = [];
+    for (const p of paths) {
+      let ok = false;
+      const dir = (dirOf || macTrashDir)(p);
+      if (dir) {
+        try {
+          fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+          const base = path.basename(p), ext = path.extname(base), st = base.slice(0, base.length - ext.length);
+          for (let i = 0; i < 100 && !ok; i++) {
+            // a file of that name in the trash is never replaced: the name is taken first ("wx" fails when it exists)
+            const dst = path.join(dir, i ? st + ' ' + (i + 1) + ext : base);
+            let fd;
+            try { fd = fs.openSync(dst, 'wx'); } catch (e) { if (e && e.code === 'EEXIST') continue; throw e; }
+            fs.closeSync(fd);
+            try { fs.renameSync(p, dst); ok = true; } catch (e) { try { fs.unlinkSync(dst); } catch (x) { /* ignore */ } throw e; }
+          }
+        } catch (e) { ok = false; }
+      }
+      if (!ok) rest.push(p);
+    }
+    if (rest.length) { try { await (finder || finderTrash)(rest); } catch (e) { /* they stay */ } }
+    return paths.filter(p => !exists(p)).length;
+  }
 
   /* ---------- Processes / ffmpeg ---------- */
   function run(bin, args, timeoutMs, prio) { return runEnv(bin, args, null, timeoutMs, prio); }
@@ -2007,11 +2138,18 @@
   }
 
   /* ---------- HTTP / updates ---------- */
+  /* Everything the panel loads comes over https – also where a redirect leads. Plain http only to this computer
+     itself (127.0.0.1 / localhost: the little servers of the tests), which never leaves the machine. */
+  const LOOPBACK = /^(?:127\.0\.0\.1|localhost|\[::1\])$/i;
+  function netModule(u) {
+    if (u.protocol === 'https:') return https;
+    if (u.protocol === 'http:' && LOOPBACK.test(u.hostname)) return http;
+    throw new Error('Not loaded: only https is allowed (' + u.protocol + '//' + u.host + ')');
+  }
   function httpGet(url, headers, timeoutMs, hops) {
     return new Promise((resolve, reject) => {
-      let u;
-      try { u = new URL(url); } catch (e) { reject(e); return; }
-      const mod = u.protocol === 'http:' ? http : https;
+      let u, mod;
+      try { u = new URL(url); mod = netModule(u); } catch (e) { reject(e); return; }
       const req = mod.get(u, { headers: Object.assign({ 'User-Agent': 'tfrog-library', 'Cache-Control': 'no-cache' }, headers || {}) }, res => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (hops || 0) < 5) {
           res.resume();
@@ -2040,9 +2178,8 @@
   }
   function httpDownload(url, dest, onProgress, hops) {
     return new Promise((resolve, reject) => {
-      let u;
-      try { u = new URL(url); } catch (e) { reject(e); return; }
-      const mod = u.protocol === 'http:' ? http : https;
+      let u, mod;
+      try { u = new URL(url); mod = netModule(u); } catch (e) { reject(e); return; }
       const req = mod.get(u, { headers: { 'User-Agent': 'tfrog-library' } }, res => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (hops || 0) < 6) {
           res.resume();
@@ -2078,7 +2215,41 @@
       req.setTimeout(60000, () => req.destroy(new Error('Timeout (' + u.host + ')')));
     });
   }
-  const FF_BUILDS = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/';
+  /* Updates are signed. version.json – the list of an update's files with their checksums – comes with a signature
+     (version.json.sig, made by tools/release.py with the maker's private key; that key is not in the repository).
+     A panel with public keys here installs only what one of them signed: whoever can change the repository, or gets
+     between the panel and GitHub, still can't make an update. No key here (yet): updates are taken as before –
+     checked by their checksums only.   python tools/release.py --make-key   puts the public key here and into
+     boot.js (both lists have to be the same; release.py checks that).
+     The dev channel is not part of this: it needs the developer's own token for a private repository. */
+  const UPDATE_KEYS = [];
+  const keyPem = line => '-----BEGIN PUBLIC KEY-----\n' + String(line).replace(/\s+/g, '').replace(/(.{64})/g, '$1\n').replace(/\n$/, '') + '\n-----END PUBLIC KEY-----\n';
+  // is sig (base64 text) the signature of buf by one of the keys?
+  function signedBy(buf, sig, keys) {
+    const sg = Buffer.from(String(sig || '').trim(), 'base64');
+    if (!sg.length) return false;
+    return (keys || []).some(k => { try { return crypto.createVerify('RSA-SHA256').update(buf).verify(keyPem(k), sg); } catch (e) { return false; } });
+  }
+  /* The programs the panel downloads and then starts are fixed: one version each, with the sha256 of the file
+     written here – what arrives is exactly the file that was looked at when it was picked, whoever serves it.
+     ffmpeg (Windows): a month-end build of github.com/BtbN/FFmpeg-Builds. Those stay for about two years; the
+     "latest" builds are made new every day and can't be fixed. A newer one: tag, name and sha256 together (the
+     sha256 stands in that release's checksums.sha256) – tools/release.py says when the build gets old. */
+  const FF_BUILDS = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/';
+  const FFMPEG_PIN = { tag: 'autobuild-2026-11-30-12-45', name: 'ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1.zip', sha256: '9eed0a1d7afe36f2ecb44c03104a545c62ef87cc017f7d862ea18bffe0204a14' };
+  /* uv – what "Install AI" installs Python and the packages with: one version, a sha256 per kind of computer
+     (from that release's own .sha256 files). A newer one: the version and all the checksums together. */
+  const UV_PIN = { version: '0.13.15', base: 'https://github.com/astral-sh/uv/releases/download/', files: {
+    'win32-x64': ['uv-x86_64-pc-windows-msvc.zip', 'acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c'],
+    'win32-arm64': ['uv-x86_64-pc-windows-msvc.zip', 'acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c'],
+    'darwin-arm64': ['uv-aarch64-apple-darwin.tar.gz', 'fd5de59c5e2bb987ee79ecfc4176973a0ad0befa8a8833e2dbf09a17678a6c21'],
+    'darwin-x64': ['uv-x86_64-apple-darwin.tar.gz', '75e3ab5a3697d6dcc63c1a164d22e1737b7f3d14f81ee0a139eae6727f95def5'],
+    'linux-x64': ['uv-x86_64-unknown-linux-gnu.tar.gz', '0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab'] } };
+  // the uv for this computer -> { url, name, sha256 } or null (o: "platform-arch", for the tests)
+  function uvAsset(o) {
+    const f = UV_PIN.files[o || (process.platform + '-' + process.arch)];
+    return f ? { url: UV_PIN.base + UV_PIN.version + '/' + f[0], name: f[0], sha256: f[1] } : null;
+  }
   const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex');
   // what git (and GitHub's tree API) calls a file: sha1 of "blob <size>\0<bytes>" – panel files are stored as they are (-text)
   const gitBlobSha = buf => crypto.createHash('sha1').update('blob ' + buf.length + '\0').update(buf).digest('hex');
@@ -2097,14 +2268,21 @@
     return m ? m[1] : null;
   }
   function readText(p) { try { return fs.readFileSync(p, 'utf8'); } catch (e) { return ''; } }
-  /* The shown version starts again at 1.0.0 (that is what 1.18.2 was). Inside – manifest, version.json, release tags –
-     the number counts on from 1.18.2: After Effects loads the higher of two installed copies (e.g. an old one from the
-     ZXP Installer), and panels only update to a higher number. So 1.19.x is shown as 1.0.x, 1.20.x as 1.1.x …;
-     up to 1.18.x a number is shown as it is (the old numbering). */
+  /* The number people see is not the number inside (manifest, version.json, release tags). Inside it only ever goes
+     up: After Effects loads the higher of two installed copies (e.g. an old one from the ZXP Installer), and panels
+     only update to a higher number. Three numberings so far:
+       up to 1.18.x     shown as it is (the old numbering)
+       1.19.x – 1.22.x  shown as 1.0.x – 1.3.x (19 less in the middle): the shown number started again at 1.0.0
+       from 2.0.0 on    one less in front: 2.1.1 is shown as 1.1.1, 2.2.0 as 1.2.0
+     The last step put the shown numbers in order (several small versions became one 1.1.1, the next one is 1.2.0):
+     numbers that older versions were shown with are used again – inside they are higher, so every installed panel
+     still takes them as newer. */
   const VER_SHIFT = 19;
   function shownVer(v) {
-    const t = String(v == null ? '' : v).replace(/^v/, ''), m = /^1\.(\d+)\.(\d+)$/.exec(t);
-    return m && +m[1] >= VER_SHIFT ? '1.' + (+m[1] - VER_SHIFT) + '.' + m[2] : t;
+    const t = String(v == null ? '' : v).replace(/^v/, ''), m = /^(\d+)\.(\d+)\.(\d+)$/.exec(t);
+    if (!m) return t;
+    if (+m[1] >= 2) return (+m[1] - 1) + '.' + m[2] + '.' + m[3];
+    return +m[1] === 1 && +m[2] >= VER_SHIFT ? '1.' + (+m[2] - VER_SHIFT) + '.' + m[3] : t;
   }
   /* CHANGELOG.md → [{ title, ver, dev, old, items }]: "## 1.2.0" a version (shown numbers), "## Unreleased (dev)" what
      isn't released yet, everything after "# Before 1.0.0" the old numbering. items: the lines (markdown) of its list. */
@@ -2163,6 +2341,9 @@
     return path.join(localBase(), 'AI');
   }
   const venvPython = root => path.join(root, 'venv', IS_WIN ? path.join('Scripts', 'python.exe') : path.join('bin', 'python'));
+  // everything "Install AI" puts into <root> – and so everything "Remove" takes out of it again (install.json last:
+  // as long as it is there the panel still knows the install and Remove can be tried again)
+  const AI_OWN_PARTS = ['cache', 'hf', 'amverge', 'vfi', 'python', 'uv', 'venv', 'packages.txt', 'install.json'];
   function ownAiEnv(settings) {
     const root = aiRootOf(settings), py = venvPython(root);
     if (!exists(py) || !exists(path.join(root, 'install.json'))) return null;
@@ -2236,9 +2417,6 @@
   }
   const TORCH_INDEX = 'https://download.pytorch.org/whl/';
   const AI_PACKS = 'amverge[ml,upscale,depth,scout]';
-  const UV_URL = IS_WIN ? 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip'
-    : process.platform === 'darwin' ? 'https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-apple-darwin.tar.gz'
-      : 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz';
 
   // Python with torch + transformers: own setting, else the panel's own AI, else AMVerge's Scene Scout environment
   function findAiEnv(settings) {
@@ -2470,6 +2648,27 @@
       this.watchers = [];
       this.scanning = false;
       this._bgDone = false;
+      this.recovered = [];       // settings / lists / tags that could not be read at the start: { file, from: 'bak' | 'lost', kept }
+      this._noSave = new Set();  // … and could not be put aside either: not written over in this session
+      this._bakAt = {};
+    }
+
+    /* The panel's own files (settings, lists, tags) – see readStore / writeStore. What could not be read is noted
+       for the panel: this.recovered and the event 'recovered'. */
+    _readStore(name) {
+      const r = readStore(path.join(this.dir, name));
+      if (r.state === 'bak' || r.state === 'lost') {
+        if (!r.kept) this._noSave.add(name);
+        const note = { file: name, from: r.state, kept: r.kept };
+        this.recovered.push(note);
+        this.emit('recovered', note);
+      }
+      return r.data;
+    }
+    _writeStore(name, txt) {
+      if (this._noSave.has(name)) return false;
+      writeStore(path.join(this.dir, name), txt, this._bakAt);
+      return true;
     }
 
     async init() {
@@ -2482,7 +2681,8 @@
       this.migrated = moved;
       try { fs.mkdirSync(this.dir, { recursive: true }); } catch (e) { /* ignore */ }
       const sFile = exists(path.join(this.dir, SETTINGS_FILE)) ? SETTINGS_FILE : OLD_SETTINGS_FILE;
-      const s = readJson(path.join(this.dir, sFile), {});
+      // a damaged library-settings.json is put aside and its backup is read (never the defaults written over it)
+      const s = (sFile === SETTINGS_FILE ? this._readStore(sFile) : readJson(path.join(this.dir, sFile), {})) || {};
       // paths in the settings that pointed into a moved folder
       if (moved.length && s && typeof s === 'object') {
         const fix = v => {
@@ -2503,7 +2703,7 @@
       }
       this.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), s && typeof s === 'object' ? s : {});
       // favorites, My folders, scene packs …: a file of their own since 1.18 (before: part of settings.json)
-      const lists = listsIn(readJson(path.join(this.dir, LISTS_FILE), null));
+      const lists = listsIn(this._readStore(LISTS_FILE));
       if (lists) Object.assign(this.settings, lists);
       ['favorites', 'recent', 'roots', 'collections', 'filters', 'packs'].forEach(k => { if (!Array.isArray(this.settings[k])) this.settings[k] = []; });
       if (!this.settings.placed || typeof this.settings.placed !== 'object') this.settings.placed = {};
@@ -2539,9 +2739,9 @@
         const st = this.settings, small = {};
         for (const k of Object.keys(st)) if (LIST_KEYS.indexOf(k) < 0) small[k] = st[k];
         const txt = JSON.stringify(small, null, 2);
-        if (txt !== this._sTxt) { writeTextSync(path.join(this.dir, SETTINGS_FILE), txt); this._sTxt = txt; }
+        if (txt !== this._sTxt) { this._writeStore(SETTINGS_FILE, txt); this._sTxt = txt; }
         const lt = JSON.stringify(listsOut(st, keyCodec(st.roots)));
-        if (lt !== this._lTxt) { writeTextSync(path.join(this.dir, LISTS_FILE), lt); this._lTxt = lt; }
+        if (lt !== this._lTxt) { this._writeStore(LISTS_FILE, lt); this._lTxt = lt; }
       } catch (e) { this.emit('error', e); }
     }
 
@@ -3037,8 +3237,9 @@
       if (!layers || !layers.length) return null;
       const man = auto ? undefined : this.exrChoice(a);
       if (man !== undefined && layers.indexOf(man) >= 0) return man;
-      const hit = matchExrLayer(layers, splitNames((a.diskCfg || a.cfg || {}).exrLayers)) ??
-        matchExrLayer(layers, splitNames(this.settings.exrLayers));
+      // (written without "??": an After Effects with an older browser inside can't read that and loads nothing of this file)
+      let hit = matchExrLayer(layers, splitNames((a.diskCfg || a.cfg || {}).exrLayers));
+      if (hit === null || hit === undefined) hit = matchExrLayer(layers, splitNames(this.settings.exrLayers));
       if (hit !== null && hit !== undefined) return hit;
       return layers.indexOf('') >= 0 ? '' : layers[0];
     }
@@ -3663,6 +3864,33 @@
         return;
       }
       this.scanning = true;
+      let changed;
+      try { changed = await this._scanRead(want, dirs); }
+      catch (e) {
+        // whatever went wrong while reading: the next scan must be able to start. (The flag used to stay set –
+        // then nothing was read again until the panel was reloaded: F5 and the watchers did nothing.)
+        this.scanning = false;
+        this.emit('scan-failed', e);
+        throw e;
+      }
+      this.scanning = false;
+      if (!want) this._wFail = null;   // a full scan: folders whose watcher kept failing are watched again
+      this.setupWatchers();
+      if (changed) this.queueAll();
+      this.emit('scan', this);
+      if (this._againAll || this._againSet) {
+        const all = this._againAll, set = this._againSet;
+        this._againAll = false; this._againSet = null;
+        if (all) return this.scanAll();
+        const dm = new Map();
+        set.forEach((v, k) => { if (v) dm.set(k, Array.from(v)); });
+        return this.scanAll(Array.from(set.keys()), dm);
+      }
+      this._retryLater();
+      this._probeTracksLater();
+    }
+    // the reading part of scanAll: this.roots / assets / lastScan as the folders are now -> changed (see lastScan)
+    async _scanRead(want, dirs) {
       this.emit('scan-start');
       const old = new Map(this.roots.map(r => [r.path, r]));
       const todo = this.settings.roots.filter(rp => !want || want.has(rp) || !old.has(rp));
@@ -3734,21 +3962,7 @@
         // queued jobs of files that are gone
         for (const [id, j] of this.jobs) if (j.state === 'queued' && !this.map.has(j.a.key)) { j.state = 'cancelled'; this.jobs.delete(id); }
       }
-      this.scanning = false;
-      if (!want) this._wFail = null;   // a full scan: folders whose watcher kept failing are watched again
-      this.setupWatchers();
-      if (changed) this.queueAll();
-      this.emit('scan', this);
-      if (this._againAll || this._againSet) {
-        const all = this._againAll, set = this._againSet;
-        this._againAll = false; this._againSet = null;
-        if (all) return this.scanAll();
-        const dm = new Map();
-        set.forEach((v, k) => { if (v) dm.set(k, Array.from(v)); });
-        return this.scanAll(Array.from(set.keys()), dm);
-      }
-      this._retryLater();
-      this._probeTracksLater();
+      return changed;
     }
 
     /* --- The last scan of a library folder, saved next to its thumbnails (scan.json) --- */
@@ -3908,7 +4122,7 @@
       if (!this._ms) {
         // library-tags.json (1.18: keys inside the library folders); before that library-meta.json (full paths),
         // which is read once and then stays as it is
-        const t = readJson(path.join(this.dir, TAGS_FILE), null);
+        const t = this._readStore(TAGS_FILE);
         if (t && t.v === 2 && Array.isArray(t.roots) && t.items && typeof t.items === 'object') {
           const c = keyCodec(t.roots), items = {};
           Object.keys(t.items).forEach(k => { const key = c.dec(k), x = t.items[k]; if (key && x && typeof x === 'object') items[key] = x; });
@@ -3946,6 +4160,7 @@
     setInfo(list, patch) {
       const items = this._metaStore().items;
       for (const a of list) {
+        this._infoTouch(a.key);
         const x = Object.assign({}, items[a.key] || {});
         if (patch.rating !== undefined) { if (patch.rating) x.r = patch.rating; else delete x.r; }
         if (patch.label !== undefined) { const n = labelId(patch.label); if (n) x.c = n; else delete x.c; }
@@ -3968,16 +4183,107 @@
       this._mT = setTimeout(() => this.flushMeta(), 400);
       this.emit('info', list);
     }
-    // the whole clip info (tags, ratings, labels, hidden, In/Out) as text – for Undo in the panel
-    infoSnapshot() { return JSON.stringify(this._metaStore().items); }
-    infoRestore(json) {
-      const ms = this._metaStore();
-      try { ms.items = JSON.parse(json || '{}') || {}; } catch (e) { return; }
-      this.hiddenV = (this.hiddenV || 0) + 1;
-      this._tagCache = null;
-      clearTimeout(this._mT);
-      this._mT = setTimeout(() => this.flushMeta(), 400);
-      this.emit('info', null);
+    /* --- Undo / Redo – only what changed. A step holds what the changed things were BEFORE: per clip the part of
+       its info that Undo covers (tags, rating, label, In/Out, hidden – as text), per list of the settings its text.
+       Not a copy of everything: before, every step wrote out the info of every clip in the library and all lists.
+         undoStart({ keys, names })  once – keys: the lists of the settings that are part of it, names: what to call them
+         undoCommit()                closes a step -> the step, or null when nothing changed since the last one
+         undoBack(redo)              takes the last step back (or does it again) -> { what, keys, clips } or null
+       What is put back is only what a step changed – what happened to other clips since stays as it is. --- */
+    undoStart(o) {
+      this._uKeys = ((o && o.keys) || []).slice();
+      this._uNames = (o && o.names) || {};
+      this._uLast = {};
+      this._uKeys.forEach(k => { this._uLast[k] = this._uText(k); });
+      this._uJournal = new Map();
+      this.undoPast = [];
+      this.undoFuture = [];
+    }
+    // a list of the settings as text ('' = not there) – a character's last search result is no step of its own
+    _uText(k) {
+      let v = this.settings[k];
+      if (k === 'chars' && Array.isArray(v)) v = v.map(c => { if (!c || !c.last) return c; const x = Object.assign({}, c); delete x.last; return x; });
+      return v === undefined ? '' : JSON.stringify(v);
+    }
+    // called before a clip's info changes: what Undo would put back (the first time in a step counts)
+    _infoTouch(key) {
+      const j = this._uJournal;
+      if (!j || this._uBusy || j.has(key)) return;
+      j.set(key, infoPart(this._metaStore().items[key]));
+    }
+    undoCommit() {
+      if (!this._uKeys || this._uBusy) return null;
+      const st = { s: {}, i: [], what: '' }, nowI = [];
+      this._uKeys.forEach(k => { const t = this._uText(k); if (t !== this._uLast[k]) { st.s[k] = this._uLast[k]; this._uLast[k] = t; } });
+      const items = this._metaStore().items;
+      this._uJournal.forEach((before, key) => { const after = infoPart(items[key]); if (after !== before) { st.i.push([key, before]); nowI.push([key, after]); } });
+      this._uJournal = new Map();
+      if (!Object.keys(st.s).length && !st.i.length) return null;
+      st.what = undoWhat(st, nowI, this._uNames);
+      this.undoPast.push(st);
+      this.undoFuture = [];
+      // at most 40 steps and ~30 M characters of them
+      let size = 0;
+      for (let i = this.undoPast.length - 1; i >= 0; i--) {
+        size += undoSize(this.undoPast[i]);
+        if (i < this.undoPast.length - 40 || size > 3e7) { this.undoPast.splice(0, i + 1); break; }
+      }
+      return st;
+    }
+    undoBack(redo) {
+      if (!this._uKeys) return null;
+      const from = redo ? this.undoFuture : this.undoPast, to = redo ? this.undoPast : this.undoFuture;
+      const st = from.pop();
+      if (!st) return null;
+      // what is there now goes onto the other pile: that is the same step the other way
+      const inv = { s: {}, i: [], what: st.what };
+      this._uBusy = true;
+      try {
+        Object.keys(st.s).forEach(k => {
+          inv.s[k] = this._uText(k);
+          const lastOf = k === 'chars' ? new Map((this.settings.chars || []).filter(c => c && c.last).map(c => [c.id, c.last])) : null;
+          if (st.s[k] === '') delete this.settings[k]; else this.settings[k] = JSON.parse(st.s[k]);
+          if (lastOf && Array.isArray(this.settings.chars)) this.settings.chars = this.settings.chars.map(c => c && lastOf.has(c.id) ? Object.assign({}, c, { last: lastOf.get(c.id) }) : c);
+          this._uLast[k] = this._uText(k);
+        });
+        if (st.i.length) {
+          const items = this._metaStore().items;
+          st.i.forEach(e => {
+            const key = e[0], cur = items[key], b = e[1] ? JSON.parse(e[1]) : {};
+            inv.i.push([key, infoPart(cur)]);
+            // only the part Undo covers – the picked audio track, the EXR layer … of the clip stay as they are now
+            const x = Object.assign({}, cur || {});
+            UNDO_FIELDS.forEach(f => { if (b[f] !== undefined) x[f] = b[f]; else delete x[f]; });
+            if (Object.keys(x).length) items[key] = x; else delete items[key];
+          });
+          this.hiddenV = (this.hiddenV || 0) + 1;
+          this._tagCache = null;
+          clearTimeout(this._mT);
+          this._mT = setTimeout(() => this.flushMeta(), 400);
+        }
+      } finally { this._uBusy = false; }
+      to.push(inv);
+      if (Object.keys(st.s).length) this.saveSettings();
+      if (st.i.length) this.emit('info', null);
+      return { what: st.what, keys: Object.keys(st.s), clips: st.i.length };
+    }
+    // memory getting short: only the last few steps stay -> how many went
+    undoShrink(keep) {
+      if (!this._uKeys) return 0;
+      const n = Math.max(0, this.undoPast.length - keep) + this.undoFuture.length;
+      if (this.undoPast.length > keep) this.undoPast.splice(0, this.undoPast.length - keep);
+      this.undoFuture = [];
+      return n;
+    }
+    /* Clips got other names for the panel (moved or renamed files, a library folder with a new path): the steps
+       before name clips that are not there under that name any more – they go, and what the lists are now is
+       where the next step starts from. */
+    undoForget() {
+      if (!this._uKeys) return;
+      this.undoPast = [];
+      this.undoFuture = [];
+      this._uJournal = new Map();
+      this._uKeys.forEach(k => { this._uLast[k] = this._uText(k); });
     }
     flushMeta() {
       clearTimeout(this._mT);
@@ -3985,7 +4291,7 @@
       try {
         const c = keyCodec(this.settings.roots), items = {}, src = this._ms.items;
         Object.keys(src).forEach(k => { items[c.enc(k)] = src[k]; });
-        writeTextSync(path.join(this.dir, TAGS_FILE), JSON.stringify({ v: 2, roots: c.roots, items }));
+        this._writeStore(TAGS_FILE, JSON.stringify({ v: 2, roots: c.roots, items }));
       } catch (e) { this.emit('error', e); }
     }
     // all tags with how many assets of the library have them
@@ -4005,6 +4311,7 @@
       for (const k in items) {
         const t = items[k].t;
         if (!t || !t.some(g => g.toLowerCase() === f)) continue;
+        this._infoTouch(k);
         let n = t.filter(g => g.toLowerCase() !== f);
         if (to && !n.some(g => g.toLowerCase() === to.toLowerCase())) n.push(to);
         if (n.length) items[k].t = n; else delete items[k].t;
@@ -4110,7 +4417,7 @@
       (s.collections || []).concat(s.packs || []).forEach(c => { const r = swap(c.keys); if (r) { c.keys = r; st = true; } });
       if (s.placed) m.forEach((nk, ok) => { if (s.placed[ok] && !s.placed[nk]) { s.placed[nk] = s.placed[ok]; delete s.placed[ok]; st = true; } });
       if (st) this.saveSettings();
-      if (n || st) this.emit('info', []);
+      if (n || st) { this.undoForget(); this.emit('info', []); }
       return n + (st ? 1 : 0);
     }
     // the AI search index of a library folder names its clips by where they lie: moved clips keep their vectors
@@ -4219,6 +4526,7 @@
       const ms = this._metaStore(), items = {};
       Object.keys(ms.items).forEach(k => { items[map.str(k)] = ms.items[k]; });
       ms.items = items;
+      this.undoForget();
       this._tagCache = null;
       const reg = this._trkReg();
       Object.keys(reg.m).forEach(k => { if (typeof reg.m[k] === 'string') reg.m[k] = map.str(reg.m[k]); });
@@ -4278,6 +4586,7 @@
           // a path inside the folder: nothing absolute, nothing that leads out of it
           if (!o || typeof o !== 'object' || !r2 || r2[0] === '/' || /^[a-zA-Z]:/.test(r2) || r2.split('/').some(x => !x || x === '.' || x === '..')) continue;
           const key = rk + '/' + (IS_WIN ? r2.toLowerCase() : r2);
+          this._infoTouch(key);
           const x = Object.assign({}, items[key] || {});
           if (Array.isArray(o.tags)) { const t = (x.t || []).slice(); o.tags.forEach(g => { g = String(g).trim(); if (g && !t.some(y => y.toLowerCase() === g.toLowerCase())) t.push(g); }); if (t.length) x.t = t; }
           if (o.rating > 0 && o.rating <= 5) x.r = Math.round(o.rating);
@@ -4743,7 +5052,7 @@
         let q = p;
         while (q && !exists(q)) q = path.dirname(q);
         if (!fs.statfsSync) return null;
-        const st = fs.statfsSync(q);
+        const st = fs.statfsSync(q);   // old-ok: Node 18.15+ – the Node in After Effects (CEP 11, 12) has none, then nothing is known (null, the line above)
         return st.bavail * st.bsize;
       } catch (e) { return null; }
     }
@@ -4762,8 +5071,12 @@
       const tmp = path.join(os.tmpdir(), 'aelib-uv-' + Date.now());
       fs.mkdirSync(tmp, { recursive: true });
       try {
-        const arc = path.join(tmp, path.basename(UV_URL));
-        await httpDownload(UV_URL, arc);
+        // one fixed version, checked against its sha256 (UV_PIN) before anything of it is unpacked or started
+        const pin = (opts && opts.uvAsset) || uvAsset();
+        if (!pin) throw new Error('There is no installer (uv) for this kind of computer (' + process.platform + ' ' + process.arch + ')');
+        const arc = path.join(tmp, pin.name);
+        const dl = await httpDownload(pin.url, arc);
+        if (!/^[0-9a-f]{64}$/.test(String(pin.sha256 || '')) || dl.sha256 !== pin.sha256) throw new Error('Checksum mismatch for ' + pin.name + ' – nothing was installed');
         const out = path.join(tmp, 'x');
         fs.mkdirSync(out);
         const tar = IS_WIN ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
@@ -4830,6 +5143,7 @@
         ev({ step: 'packs', msg: 'AI parts (search, upscale, depth map, scene cut) …' });
         await this._uv(root, uv, ['pip', 'install', '--python', py].concat(opts.packages || [AI_PACKS, 'huggingface_hub']), 'packs', ev);
         writeJsonSync(path.join(root, 'install.json'), { date: new Date().toISOString(), torch: gpu.torch, gpu: gpu.name, driver: gpu.driver, panel: this.version });
+        await this._aiNotePackages(root, uv, py);
         if (root !== aiRootOf({})) { this.settings.aiRoot = root; this.saveSettings(); }
         this._envC = null; this._toolC = null;
         ev({ step: 'packs', done: true });
@@ -4893,6 +5207,14 @@
       return list.filter(x => care.test(x.name)).map(x => ({ name: x.name, version: x.version, latest: x.latest_version }));
     }
     // own environment only: newer PyTorch (same CUDA build) and newer AI parts
+    /* Which packages (and versions) the AI really has: written into <root>/packages.txt after an install or an
+       update. Nothing reads it yet – it is what a fixed, checksummed list of the AI's packages can be made from. */
+    async _aiNotePackages(root, uv, py) {
+      try {
+        const r = await runEnv(uv, ['pip', 'freeze', '--python', py], this._uvEnv(root), 120000);
+        if (r.code === 0 && r.out.trim()) writeTextSync(path.join(root, 'packages.txt'), r.out);
+      } catch (e) { /* only a note */ }
+    }
     async aiUpdatePackages(onEv) {
       const own = this.aiOwn();
       if (!own) throw new Error('Only the panel\'s own AI can be updated here (AMVerge updates its own)');
@@ -4907,18 +5229,22 @@
         ev({ step: 'packs', msg: 'AI parts …' });
         await this._uv(own.root, uv, ['pip', 'install', '--python', own.python, AI_PACKS, 'huggingface_hub', '--upgrade-package', 'amverge', '--upgrade-package', 'transformers', '--upgrade-package', 'huggingface_hub', '--upgrade-package', 'spandrel', '--upgrade-package', 'transnetv2-pytorch'], 'packs', ev);
         try { rmrf(path.join(own.root, 'cache')); } catch (e) { /* ignore */ }
+        await this._aiNotePackages(own.root, uv, own.python);
         const info = Object.assign({}, own.info, { updated: new Date().toISOString() });
         writeJsonSync(path.join(own.root, 'install.json'), info);
         this._envC = null; this._toolC = null;
         ev({ step: 'done', done: true });
       } finally { this._aiJob = null; }
     }
+    /* Only what "Install AI" put there goes, not the folder as a whole: it can be a folder that was typed in and
+       holds other things too. The folder itself goes when nothing else is left in it. */
     async aiUninstall() {
       const own = this.aiOwn();
       if (!own) return false;
       this.aiStop();
       await new Promise(r => setTimeout(r, 500));
-      rmrf(own.root);
+      for (const n of AI_OWN_PARTS) rmrf(path.join(own.root, n));
+      try { fs.rmdirSync(own.root); } catch (e) { /* something else is in it: that stays */ }
       if (this.settings.aiRoot) { delete this.settings.aiRoot; this.saveSettings(); }
       this._envC = null; this._toolC = null;
       this.emit('ai');
@@ -5010,7 +5336,7 @@
       }
       return out;
     }
-    // into the Recycle Bin on Windows (a mistake can be undone there), elsewhere deleted
+    // into the Recycle Bin on Windows / the Trash on macOS (a mistake can be undone there)
     // the same file twice (copied, other name): its size + 3 × 64 KB (start, middle, end) – fast, also over the network
     async quickHash(p) {
       const fd = await fsp.open(p, 'r');
@@ -5038,7 +5364,7 @@
       if (a.side) ['thumb', 'video'].forEach(k => { if (a.side[k] && mine(a.side[k]) && out.indexOf(a.side[k]) < 0) out.push(a.side[k]); });
       return out;
     }
-    // deleted from disk (Recycle Bin on Windows) with what belongs to them; their thumbnails in the panel's own
+    // deleted from disk (Recycle Bin on Windows, Trash on macOS) with what belongs to them; their thumbnails in the panel's own
     // folder go after the next scan by themselves -> { files, n, gone: [keys] }
     async deleteAssets(list) {
       const files = [];
@@ -5049,6 +5375,8 @@
     async trashFiles(paths) {
       paths = paths.filter(p => exists(p));
       if (!paths.length) return 0;
+      if (IS_MAC) return macTrash(paths);
+      // (Linux: no After Effects there – only the tests come by here)
       if (!IS_WIN) { let n = 0; paths.forEach(p => { try { fs.unlinkSync(p); n++; } catch (e) { /* ignore */ } }); return n; }
       const list = path.join(os.tmpdir(), 'aelib-trash-' + Date.now() + '.txt');
       fs.writeFileSync(list, paths.join('\r\n'), 'utf8');
@@ -5964,24 +6292,23 @@
       if (!IS_WIN && !opts.test) throw new Error('Automatic download is for Windows. On macOS: brew install ffmpeg');
       const prog = (stage, a, b) => { if (onProgress) onProgress(stage, a, b); };
       prog('check');
-      // newest release build listed in checksums.sha256 (fallback: master build)
-      let name = 'ffmpeg-master-latest-win64-gpl.zip', want = null;
-      const base = opts.base || FF_BUILDS;
-      try {
-        const lines = String(await httpGet(base + 'checksums.sha256', null, 20000)).split(/\r?\n/);
-        const sums = {};
-        lines.forEach(l => { const m = /^([0-9a-f]{64})\s+\*?(\S+)$/.exec(l.trim()); if (m) sums[m[2]] = m[1]; });
-        const rel = Object.keys(sums).filter(n => /^ffmpeg-n\d+\.\d+-latest-win64-gpl-\d+\.\d+\.zip$/.test(n))
-          .sort((a, b) => cmpVer(/n(\d+\.\d+)/.exec(b)[1], /n(\d+\.\d+)/.exec(a)[1]));
-        if (opts.name) name = opts.name; else if (rel.length) name = rel[0];
-        want = sums[name] || null;
-      } catch (e) { /* no checksum list -> download unchecked master build */ }
+      // one fixed build with its checksum (FFMPEG_PIN) · opts.base + name + sha256: the tests' own server
+      const pin = opts.base ? { url: opts.base + opts.name, name: opts.name, sha256: opts.sha256 }
+        : { url: FF_BUILDS + FFMPEG_PIN.tag + '/' + FFMPEG_PIN.name, name: FFMPEG_PIN.name, sha256: FFMPEG_PIN.sha256 };
+      const name = String(pin.name || ''), want = String(pin.sha256 || '');
+      // a program the panel is going to start is only installed when its download can be checked
+      if (!name || !/^[0-9a-f]{64}$/.test(want)) throw new Error('There is no checksum for the ffmpeg download – nothing is loaded');
       const tmp = path.join(os.tmpdir(), 'aelib-ffmpeg-' + Date.now());
       fs.mkdirSync(tmp, { recursive: true });
       try {
         const zip = path.join(tmp, name);
-        const dl = await httpDownload(base + name, zip, (g, t) => prog('download', g, t));
-        if (want && dl.sha256 !== want) throw new Error('Checksum mismatch for ' + name + ' – try again later');
+        let dl;
+        try { dl = await httpDownload(pin.url, zip, (g, t) => prog('download', g, t)); }
+        catch (e) {
+          if (/^HTTP 404/.test(String(e && e.message))) throw new Error('This ffmpeg build is not on GitHub any more (' + FFMPEG_PIN.tag + ') – update the panel, or choose an ffmpeg you already have');
+          throw e;
+        }
+        if (dl.sha256 !== want) throw new Error('Checksum mismatch for ' + name + ' – nothing was installed');
         prog('unpack');
         const out = path.join(tmp, 'x');
         fs.mkdirSync(out);
@@ -6075,6 +6402,8 @@
        is on the main branch at that moment – GitHub makes a release only after the checks passed (workflow), and
        the files under a tag belong together and never change. null: the version on main is not released (yet). */
     _updHost() { return this._updHosts || { api: 'https://api.github.com/repos/', raw: 'https://raw.githubusercontent.com/' }; }
+    // the public keys an update has to be signed with (none: not signed yet – see UPDATE_KEYS)
+    _keys() { return this._updKeys || UPDATE_KEYS; }
     async _latestTag(repo) {
       const H = this._updHost(), raw = H.raw + repo + '/';
       try {
@@ -6153,8 +6482,10 @@
       this.settings.lastUpdateCheck = Date.now();
       this.saveSettings();
       const changed = this._changedFiles(d.files).length;
-      const newer = changed > 0 && (!!(o && o.manual) || d.sha !== this.settings.devCommit);
-      const r = { version: 'dev ' + d.sha.slice(0, 7), notes: d.msg, newer, changed, dev: { sha: d.sha }, base: '', info: { version: 'dev ' + d.sha.slice(0, 7), files: d.files } };
+      // "Go back" left this commit: it is offered, but not installed by itself again (a commit after it is)
+      const left = changed > 0 && d.sha === this.settings.devCommit && !!this.skippedUpdate();
+      const newer = changed > 0 && (!!(o && o.manual) || d.sha !== this.settings.devCommit || left);
+      const r = { version: 'dev ' + d.sha.slice(0, 7), notes: d.msg, newer, changed, skipped: left, dev: { sha: d.sha }, base: '', info: { version: 'dev ' + d.sha.slice(0, 7), files: d.files } };
       if (!changed && d.sha !== this.settings.devCommit) { this.settings.devCommit = d.sha; this.saveSettings(); }
       this.update = newer ? r : null;
       this.emit('update', this.update);
@@ -6201,12 +6532,23 @@
         }
         base = this._updHost().raw + repo + '/' + tag + '/';
       }
-      const info = JSON.parse(String(await httpGet(base + 'version.json?t=' + Date.now(), null, 15000)));
+      const raw = await httpGet(base + 'version.json?t=' + Date.now(), null, 15000);
+      // the list has to be signed by the maker of the panel, exactly as it came (see UPDATE_KEYS)
+      const keys = this._keys();
+      if (keys.length) {
+        let sig = null;
+        try { sig = await httpGet(base + 'version.json.sig?t=' + Date.now(), null, 15000); }
+        catch (e) { if (!/^HTTP 404/.test(String(e && e.message))) throw e; }
+        if (!sig || !signedBy(raw, String(sig), keys)) throw new Error('The update on GitHub is not signed by the maker of the panel – it is not installed');
+      }
+      const info = JSON.parse(String(raw));
       if (!info || !info.version || !Array.isArray(info.files) || !info.files.length) throw new Error('version.json on GitHub is invalid');
       this.settings.lastUpdateCheck = Date.now();
       this.saveSettings();
       const newer = o && o.exact ? this._changedFiles(info.files).length > 0 : cmpVer(info.version, this.version) > 0;
-      const r = { version: String(info.version), shown: String(info.shown || shownVer(info.version)), notes: String(info.notes || ''), newer, base, info };
+      // the version "Go back" left: it is offered, but never installed by itself again (skipped)
+      const skip = newer ? this.skippedUpdate() : null;
+      const r = { version: String(info.version), shown: String(info.shown || shownVer(info.version)), notes: String(info.notes || ''), newer, base, info, skipped: !!(skip && String(skip.version) === String(info.version)), signed: keys.length > 0 };
       this.update = r.newer ? r : null;
       this.emit('update', this.update);
       return r;
@@ -6271,10 +6613,56 @@
       }
     }
 
+    /* The version before. An update copies the installed panel into "<panel>/.previous" first (with a list of its
+       files); boot.js puts it back ("Go back": TF_BOOT.goBack – also when the panel doesn't start any more) and
+       notes the version it left in ".skip-update", so that one isn't installed again by itself. */
+    _keepPrevious(dst) {
+      const prev = path.join(dst, PREV_DIR), part = prev + '.part';
+      try {
+        if (!exists(path.join(dst, 'CSXS', 'manifest.xml'))) return false;
+        rmrf(part);
+        const files = [];
+        for (const f of listFiles(dst)) {
+          const rel = path.relative(dst, f).replace(/\\/g, '/'), top = rel.split('/')[0];
+          if (top === PREV_DIR || top === PREV_DIR + '.part' || top === 'META-INF' || rel === '.debug' || rel === '.write-test' || rel === SKIP_FILE) continue;
+          const out = path.join(part, ...rel.split('/'));
+          fs.mkdirSync(path.dirname(out), { recursive: true });
+          fs.copyFileSync(f, out);
+          files.push(rel);
+        }
+        const v = manifestVersion(dst) || this.version;
+        writeJsonSync(path.join(part, 'previous.json'), { version: v, shown: shownVer(v), dev: this.devChannel ? String(this.settings.devCommit || '').slice(0, 7) : '', devSha: this.devChannel ? String(this.settings.devCommit || '') : '', at: Date.now(), files });
+        rmrf(prev);
+        fs.renameSync(part, prev);
+        return true;
+      } catch (e) {
+        // no room, a file in use …: the update goes on – the copy made by the update before (if any) stays
+        try { rmrf(part); } catch (x) { /* ignore */ }
+        return false;
+      }
+    }
+    // -> { version, shown, dev, at, files } of the version "Go back" would bring, or null
+    previousVersion() {
+      const j = this.extPath ? readJson(path.join(this.extPath, PREV_DIR, 'previous.json'), null) : null;
+      return j && j.version && Array.isArray(j.files) && j.files.length ? j : null;
+    }
+    // -> { version, at, back }: the version that was left with "Go back" (back: the dev commit that was put back), or null
+    skippedUpdate() {
+      const j = this.extPath ? readJson(path.join(this.extPath, SKIP_FILE), null) : null;
+      return j && j.version ? j : null;
+    }
+    // the dev commit whose files are installed (after "Go back": the one that was put back, not the newest one seen)
+    devOnDisk() {
+      const j = this.skippedUpdate();
+      return String((j && j.back) || this.settings.devCommit || '');
+    }
+
     async installUpdate(upd, onProgress) {
       if (!upd || !upd.info) throw new Error('No update data');
       const kind = this.installKind();
       if (kind === 'dev') throw new Error('This panel runs from a git checkout or a linked folder – update it with "git pull".');
+      // only a list that checkUpdate found signed is installed (the dev channel has its own way in: the token)
+      if (this._keys().length && !upd.dev && !upd.signed) throw new Error('This update was not checked against its signature – check for updates again');
       // write-protected install (ZXP Installer into Program Files): install the new version into the user's
       // extension folder instead – CEP loads the higher version, and from then on the panel updates itself
       const moved = kind === 'readonly';
@@ -6283,9 +6671,12 @@
       const files = upd.info.files.map(f => {
         const rel = String(f.path || '').replace(/\\/g, '/');
         if (!rel || rel.split('/').indexOf('..') >= 0 || path.isAbsolute(rel) || /^[a-z]:/i.test(rel)) throw new Error('Bad path in version.json: ' + rel);
+        // every file is checked against its checksum (a release: sha256, the dev channel: git's hash) – an update
+        // that lists a file without one is not installed
+        if (!/^[0-9a-f]{64}$/.test(String(f.sha256 || '')) && !/^[0-9a-f]{40}$/.test(String(f.git || ''))) throw new Error('The update has no checksum for ' + rel + ' – not installed');
         return { rel, sha256: f.sha256, git: f.git };
       });
-      const ok = (buf, f) => f.sha256 ? sha256(buf) === f.sha256 : f.git ? gitBlobSha(buf) === f.git : true;
+      const ok = (buf, f) => f.sha256 ? sha256(buf) === f.sha256 : f.git ? gitBlobSha(buf) === f.git : false;
       const stage = path.join(os.tmpdir(), 'aelib-update-' + Date.now());
       try {
         let i = 0;
@@ -6304,6 +6695,9 @@
         }
         if (!exists(path.join(stage, 'CSXS', 'manifest.xml'))) throw new Error('Update is missing CSXS/manifest.xml');
         const restart = moved || manifestCore(readText(path.join(dst, 'CSXS', 'manifest.xml'))) !== manifestCore(readText(path.join(stage, 'CSXS', 'manifest.xml')));
+        // the panel as it is installed now stays on disk – "Go back" (Settings › System, or the "Library did not start"
+        // screen) puts it back when the new version doesn't work
+        this._keepPrevious(dst);
         // everything downloaded and checked -> copy over the installed panel
         const keep = new Set();
         for (const f of files) {
@@ -6312,7 +6706,8 @@
           fs.mkdirSync(path.dirname(out), { recursive: true });
           fs.copyFileSync(path.join(stage, ...f.rel.split('/')), out);
         }
-        for (const p of listFiles(dst)) { if (!keep.has(p.toLowerCase())) { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } } }
+        const prevDir = path.join(dst, PREV_DIR).toLowerCase() + path.sep;
+        for (const p of listFiles(dst)) { if (!keep.has(p.toLowerCase()) && p.toLowerCase().indexOf(prevDir) !== 0) { try { fs.unlinkSync(p); } catch (e) { /* ignore */ } } }
         if (wasSigned) {
           // the ZXP signature no longer matches the updated files -> drop it and let CEP load the panel unsigned
           try { rmrf(path.join(dst, 'META-INF')); } catch (e) { /* ignore */ }
@@ -6406,7 +6801,7 @@
   }
 
   return {
-    FALLBACK_VERSION, UPDATE_REPO, IS_WIN, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
+    FALLBACK_VERSION, UPDATE_REPO, UPDATE_KEYS, signedBy, FFMPEG_PIN, UV_PIN, uvAsset, IS_WIN, IS_MAC, macTrash, readStore, writeStore, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
     AE_LABELS, labelId, nearestLabel, exrLayersOfFile, exrInfo, exrForFF, matchExrLayer, splitNames,
     PACK_EXT, PACK_NOTE, zipList, zipRead, ZipOut, crc32,
     Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, shownVer, parseChangelog, path,

@@ -633,6 +633,22 @@ function makeZip(file, entries, lie) {
     assert.strictEqual(r.newer, true);
     await L.installUpdate(r);
     assert.strictEqual(fs.readFileSync(path.join(ext, 'js', 'app.js'), 'utf8'), 'app dev 2');
+    // Go back on the dev channel: the commit before is in place and named – the one that was left is offered,
+    // but not installed by itself again; the commit after it is a normal update
+    assert.deepStrictEqual([L.previousVersion().dev, L.devOnDisk()], ['aaaaaaa', devSha]);
+    const bwin = { addEventListener() {}, location: { pathname: '/x/index.html', reload() {} } };
+    require('vm').runInContext(fs.readFileSync(path.join(path.dirname(require.resolve(path.resolve(process.argv[2] || path.join(__dirname, '..', '..', 'tfrog.library', 'js', 'core.js')))), 'boot.js'), 'utf8'),
+      require('vm').createContext({ window: bwin, document: { addEventListener() {}, body: null, getElementById: () => null }, location: bwin.location, setTimeout, Buffer, decodeURIComponent, encodeURIComponent, console }));
+    await bwin.TF_BOOT.goBack({ require, dir: ext });
+    // (what was on disk before that update: commit a… with the app.js this test wrote over it above)
+    assert.deepStrictEqual([fs.readFileSync(path.join(ext, 'js', 'app.js'), 'utf8'), fs.existsSync(path.join(ext, 'js', 'new.js')), L.devOnDisk(), L.settings.devCommit], ['app 2.0.0', true, 'a'.repeat(40), devSha]);
+    r = await L.checkUpdate();
+    assert.deepStrictEqual([r.newer, r.skipped, r.version], [true, true, 'dev bbbbbbb']);
+    devSha = 'c'.repeat(40); dev = Object.assign({}, dev, { 'js/app.js': 'app dev 3' });
+    r = await L.checkUpdate();
+    assert.deepStrictEqual([r.newer, r.skipped], [true, false]);
+    await L.installUpdate(r);
+    assert.deepStrictEqual([fs.readFileSync(path.join(ext, 'js', 'app.js'), 'utf8'), L.devOnDisk(), L.skippedUpdate()], ['app dev 3', devSha, null]);
     // back to the release: same version number, other files -> the release is installed exactly
     L.setDevChannel(false);
     assert.strictEqual(L.settings.devToken, TOKEN, 'the token is kept for next time');
@@ -682,13 +698,13 @@ function makeZip(file, entries, lie) {
     assert.strictEqual(typeof win.TF_BOOT.install, 'function');
     const files = { 'index.html': '<html>new</html>', 'CSXS/manifest.xml': '<x ExtensionBundleVersion="9.9.9"/>', 'js/app.js': 'console.log("new app")', 'js/with space.js': '1' };
     const sha = t => crypto.createHash('sha256').update(t).digest('hex');
-    let lie = false, apiOk = true;
+    let lie = false, apiOk = true, noSum = false;
     const srv = http.createServer((q, res) => {
       const u = decodeURIComponent(q.url.replace(/\?.*$/, ''));
       const send = (c, b) => { res.writeHead(c); res.end(b); };
       if (u === '/api/o/r/releases/latest') return apiOk ? send(200, JSON.stringify({ tag_name: 'v9.9.9' })) : send(403, '{}');
       if (u === '/raw/o/r/main/version.json') return send(200, JSON.stringify({ version: '9.9.9' }));
-      if (u === '/raw/o/r/v9.9.9/version.json') return send(200, JSON.stringify({ version: '9.9.9', files: Object.keys(files).map(f => ({ path: f, sha256: sha(files[f]) })) }));
+      if (u === '/raw/o/r/v9.9.9/version.json') return send(200, JSON.stringify({ version: '9.9.9', files: Object.keys(files).map(f => ({ path: f, sha256: noSum && f === 'js/app.js' ? '' : sha(files[f]) })) }));
       const m = /^\/raw\/o\/r\/v9\.9\.9\/tfrog\.library\/(.+)$/.exec(u);
       if (m && files[m[1]] !== undefined) return send(200, lie && m[1] === 'js/app.js' ? 'tampered' : files[m[1]]);
       send(404, 'no');
@@ -703,6 +719,12 @@ function makeZip(file, entries, lie) {
     assert.strictEqual(fs.readFileSync(path.join(dir, 'js', 'app.js'), 'utf8'), 'broken(');
     assert.strictEqual(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), 'old');
     lie = false;
+    // a list that names a file without a checksum: nothing is loaded at all · plain http to another computer: not asked
+    noSum = true;
+    await assert.rejects(win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts }), /no checksum for js\/app\.js/);
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), 'old');
+    noSum = false;
+    await assert.rejects(win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts: { api: 'http://192.0.2.1/api/', raw: 'http://192.0.2.1/raw/' } }), /only https/);
     const steps = [];
     const r = await win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts, onStep: (i, n) => steps.push(i + '/' + n) });
     assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { version: '9.9.9', files: 4 });
@@ -798,6 +820,13 @@ function makeZip(file, entries, lie) {
     stop(L);
   });
 
+  await check('version numbers: the shown one for every numbering there was – and a number shown again still counts as newer', async () => {
+    const shown = { '1.18.2': '1.18.2', '1.19.0': '1.0.0', '1.20.2': '1.1.2', '1.21.0': '1.2.0', '1.22.0': '1.3.0', '2.1.1': '1.1.1', '2.2.0': '1.2.0', '2.10.3': '1.10.3', '3.0.0': '2.0.0', 'v2.2.0': '1.2.0', 'dev abc1234': 'dev abc1234', '': '' };
+    for (const v of Object.keys(shown)) assert.strictEqual(Core.shownVer(v), shown[v], v);
+    // the new 1.1.1 and 1.2.0 are newer than everything that was installed before – also than the versions that were shown as 1.2.0 and 1.3.0
+    for (const old of ['1.20.1', '1.20.2', '1.21.0', '1.21.1', '1.22.0']) assert.ok(Core.cmpVer('2.1.1', old) > 0 && Core.cmpVer('2.2.0', '2.1.1') > 0, old);
+  });
+
   await check('moved files: what looks the same twice is not guessed', async () => {
     const A = (file, sig, k) => ({ type: 'video', ext: 'mp4', file, sig, size: 4, key: k });
     // two clip_0000.mp4 of the same size and time are gone, two are new: nothing is paired
@@ -822,6 +851,372 @@ function makeZip(file, entries, lie) {
     assert.strictEqual(m.str(A + 'rary'), A + 'rary', 'a longer name is another folder');
     assert.strictEqual(m.str(path.join(A, 'sub')), path.join(base, 'New', 'sub'));
     assert.strictEqual(m.str(k(A) + '|a/b'), k(path.join(base, 'New')) + '|a/b');
+  });
+
+  await check('settings, lists and tags: a damaged file is put aside and its backup is read – nothing is written over it', async () => {
+    const cfgDir = path.join(base, 'safe-cfg');
+    const f = n => path.join(cfgDir, n), read = n => fs.readFileSync(f(n), 'utf8');
+    const L = await mk(null, { cfgDir });
+    L.settings.gridCols = 7;
+    L._metaStore().items['x:/elsewhere/a.mp4'] = { r: 4 };
+    L.flushSettings(); L.flushMeta();
+    assert.ok(!fs.existsSync(f('library-settings.json.bak')), 'nothing was there before: no backup yet');
+    L.settings.gridCols = 8;
+    L._metaStore().items['x:/elsewhere/a.mp4'] = { r: 5 };
+    L.flushSettings(); L.flushMeta();
+    assert.strictEqual(JSON.parse(read('library-settings.json.bak')).gridCols, 7, 'the file before did not become the backup');
+    assert.strictEqual(JSON.parse(read('library-settings.json')).gridCols, 8);
+    // a moment later: the backup stays as it is (it is not just the save before)
+    L.settings.gridCols = 9;
+    L.flushSettings();
+    assert.strictEqual(JSON.parse(read('library-settings.json.bak')).gridCols, 7);
+    stop(L);
+    // a power cut: the settings cut off, the tags empty
+    const cut = read('library-settings.json').slice(0, 40);
+    fs.writeFileSync(f('library-settings.json'), cut);
+    fs.writeFileSync(f('library-tags.json'), '');
+    const M = await mk(null, { cfgDir });
+    assert.strictEqual(M.settings.gridCols, 7, 'the backup of the settings was not read');
+    assert.strictEqual(M._metaStore().items['x:/elsewhere/a.mp4'].r, 4, 'the backup of the tags was not read');
+    assert.deepStrictEqual(M.recovered.map(x => x.file + ':' + x.from).sort(), ['library-settings.json:bak', 'library-tags.json:bak']);
+    const kept = M.recovered.find(x => x.file === 'library-settings.json').kept;
+    assert.strictEqual(fs.readFileSync(kept, 'utf8'), cut, 'the damaged file is not kept as it was');
+    M.settings.gridCols = 11;
+    M.flushAll();
+    assert.strictEqual(JSON.parse(read('library-settings.json')).gridCols, 11);
+    assert.strictEqual(fs.readFileSync(kept, 'utf8'), cut);
+    stop(M);
+    // damaged and no backup: it starts empty – and the damaged file is still there after the next save
+    const cfg2 = path.join(base, 'safe-cfg2');
+    touch(path.join(cfg2, 'library-tags.json'), '{"v":2,"roots":["x"],"items":{"0|a.mp4":{"r":');
+    const N = await mk(null, { cfgDir: cfg2 });
+    assert.deepStrictEqual(N._metaStore().items, {});
+    assert.strictEqual(N.recovered.length, 1);
+    assert.strictEqual(N.recovered[0].from, 'lost');
+    N._metaStore().items['x:/elsewhere/b.mp4'] = { r: 1 };
+    N.flushMeta();
+    assert.ok(/"r":$/.test(fs.readFileSync(N.recovered[0].kept, 'utf8')), 'the damaged tags file was written over');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(cfg2, 'library-tags.json'), 'utf8')).v, 2);
+    stop(N);
+  });
+
+  await check('downloads: only https (also where a redirect leads), and an update that lists a file without a checksum is not installed', async () => {
+    const srv = http.createServer((q, res) => {
+      if (/^\/hop\//.test(q.url)) { res.writeHead(302, { Location: 'http://192.0.2.1/elsewhere/version.json' }); res.end(); return; }
+      res.writeHead(404); res.end('no');
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const ext = path.join(base, 'httpspanel');
+    touch(path.join(ext, 'CSXS', 'manifest.xml'), '<m ExtensionBundleVersion="1.0.0"/>');
+    const L = await mk(null);
+    L.extPath = ext; L.version = '1.0.0';
+    // plain http to another computer: not even asked
+    L.settings.updateBase = 'http://192.0.2.1/base/';
+    await assert.rejects(L.checkUpdate(), /only https/);
+    // … and not where a redirect leads
+    L.settings.updateBase = 'http://127.0.0.1:' + port + '/hop/';
+    await assert.rejects(L.checkUpdate(), /only https/);
+    // a list that names a file without a checksum: nothing is installed
+    const before = fs.readFileSync(path.join(ext, 'CSXS', 'manifest.xml'), 'utf8');
+    const upd = { version: '9.9.9', base: 'http://127.0.0.1:' + port + '/raw/', info: { version: '9.9.9', files: [{ path: 'CSXS/manifest.xml', sha256: '' }, { path: 'js/app.js' }] } };
+    await assert.rejects(L.installUpdate(upd), /no checksum/);
+    assert.strictEqual(fs.readFileSync(path.join(ext, 'CSXS', 'manifest.xml'), 'utf8'), before);
+    assert.ok(!fs.existsSync(path.join(ext, 'js', 'app.js')));
+    srv.close();
+    stop(L);
+  });
+
+  await check('ffmpeg and uv are fixed builds: what is downloaded has to be the file with the checksum written in the panel', async () => {
+    const crypto = require('crypto');
+    const sha = t => crypto.createHash('sha256').update(t).digest('hex');
+    const hits = [];
+    const srv = http.createServer((q, res) => { hits.push(q.url); res.writeHead(200); res.end('not the real file'); });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const baseUrl = 'http://127.0.0.1:' + srv.address().port + '/ff/';
+    const L = await mk(null);
+    // no checksum: not even asked for · another file than the checksum says: nothing is installed
+    await assert.rejects(L.downloadFfmpeg(null, { test: true, base: baseUrl, name: 'ffmpeg.zip' }), /no checksum/);
+    assert.deepStrictEqual(hits, []);
+    await assert.rejects(L.downloadFfmpeg(null, { test: true, base: baseUrl, name: 'ffmpeg.zip', sha256: sha('the real file') }), /Checksum mismatch/);
+    assert.deepStrictEqual(hits, ['/ff/ffmpeg.zip']);
+    assert.ok(!fs.existsSync(path.join(L.dir, 'ffmpeg')), 'something was installed although the checksum is wrong');
+    // the builds written in the panel: a tag that stays (not "latest") and a whole sha256 each
+    assert.ok(/^autobuild-\d{4}-\d\d-\d\d-\d\d-\d\d$/.test(Core.FFMPEG_PIN.tag) && /win64-gpl.*\.zip$/.test(Core.FFMPEG_PIN.name) && /^[0-9a-f]{64}$/.test(Core.FFMPEG_PIN.sha256));
+    assert.ok(/^\d+\.\d+\.\d+$/.test(Core.UV_PIN.version));
+    for (const k of Object.keys(Core.UV_PIN.files)) {
+      const a = Core.uvAsset(k);
+      assert.ok(a.url.indexOf('/releases/download/' + Core.UV_PIN.version + '/') > 0 && a.url.indexOf('latest') < 0 && /^[0-9a-f]{64}$/.test(a.sha256), 'uv for ' + k + ' is not fixed');
+    }
+    assert.ok(/apple-darwin/.test(Core.uvAsset('darwin-x64').name) && /x86_64/.test(Core.uvAsset('darwin-x64').name) && /aarch64/.test(Core.uvAsset('darwin-arm64').name), 'an Intel Mac and an Apple-silicon Mac need different files');
+    assert.strictEqual(Core.uvAsset('sunos-x64'), null);
+    // uv: a file that is not the one the checksum names is neither unpacked nor kept
+    const root = path.join(base, 'uv-root');
+    hits.length = 0;
+    await assert.rejects(L._getUv(root, { uvAsset: { url: baseUrl + 'uv.zip', name: 'uv.zip', sha256: sha('the real uv') } }), /Checksum mismatch/);
+    assert.deepStrictEqual([hits, fs.existsSync(path.join(root, 'uv'))], [['/ff/uv.zip'], false]);
+    srv.close();
+    stop(L);
+  });
+
+  await check('a scan that stops with an error does not block the next one', async () => {
+    const lib5 = path.join(base, 'scanfail');
+    touch(path.join(lib5, 'a.png'), 'x');
+    const L = await mk(lib5);
+    let said = 0;
+    L.on('scan-failed', () => { said++; });
+    L.cacheBase = () => { throw new Error('boom'); };
+    await assert.rejects(L.scanAll(), /boom/);
+    assert.strictEqual(L.scanning, false, 'the scan flag stayed set');
+    assert.strictEqual(said, 1);
+    delete L.cacheBase;
+    await L.scanAll();
+    assert.strictEqual(L.assets.length, 1);
+    stop(L);
+  });
+
+  await check('AI › Remove takes only what Install AI put there – a folder that holds other things keeps them', async () => {
+    const py = root => path.join(root, 'venv', Core.IS_WIN ? path.join('Scripts', 'python.exe') : path.join('bin', 'python'));
+    const root = path.join(base, 'ai-typed');
+    touch(py(root), ''); touch(path.join(root, 'install.json'), '{}'); touch(path.join(root, 'hf', 'hub', 'm.bin'), 'x'); touch(path.join(root, 'vfi', 'w.pth'), 'x');
+    touch(path.join(root, 'my project', 'notes.txt'), 'mine');
+    const L = await mk(null);
+    L.settings.aiRoot = root;                 // (always a folder of this test – never the AI installed on this computer)
+    assert.ok(L.aiOwn() && L.aiOwn().root === root, 'the install was not found');
+    assert.strictEqual(await L.aiUninstall(), true);
+    assert.deepStrictEqual(fs.readdirSync(root), ['my project']);
+    assert.strictEqual(fs.readFileSync(path.join(root, 'my project', 'notes.txt'), 'utf8'), 'mine');
+    // a folder of its own (nothing else in it) goes completely
+    const own = path.join(base, 'ai-own');
+    touch(py(own), ''); touch(path.join(own, 'install.json'), '{}');
+    L.settings.aiRoot = own;
+    assert.ok(L.aiOwn() && L.aiOwn().root === own);
+    await L.aiUninstall();
+    assert.ok(!fs.existsSync(own));
+    stop(L);
+  });
+
+  await check('macOS trash: files are moved there, a file of the same name in it is never replaced, what can\'t be moved stays', async () => {
+    const d = path.join(base, 'mactrash'), tr = path.join(d, 'Trash');
+    const a = path.join(d, 'a', 'clip.mp4'), b = path.join(d, 'b', 'clip.mp4'), c = path.join(d, 'c', 'keep.mp4');
+    touch(a, 'one'); touch(b, 'two'); touch(c, 'three');
+    let asked = [];
+    const n = await Core.macTrash([a, b, c], p => /keep/.test(p) ? null : tr, async list => { asked = list; });
+    assert.strictEqual(n, 2);
+    assert.strictEqual(fs.readFileSync(path.join(tr, 'clip.mp4'), 'utf8'), 'one');
+    assert.strictEqual(fs.readFileSync(path.join(tr, 'clip 2.mp4'), 'utf8'), 'two');
+    assert.deepStrictEqual(asked, [c], 'what has no trash folder was not handed to Finder');
+    assert.ok(fs.existsSync(c), 'a file that could not go to a trash was deleted');
+  });
+
+  await check('undo: a step holds only what changed – clip info and lists go back and forth, the rest stays as it is', async () => {
+    const lib9 = path.join(base, 'undo-lib');
+    for (let i = 0; i < 30; i++) touch(path.join(lib9, 'clip_' + pad(i) + '.mp4'));
+    const L = await mk(lib9);
+    await L.scanAll();
+    const A = L.assets;
+    // many clips have info already – none of that is part of a step
+    L.setInfo(A.slice(0, 20), { rating: 2 });
+    L.settings.favorites = [A[0].key];
+    L.undoStart({ keys: ['favorites', 'chars'], names: { favorites: 'favorites', chars: 'characters' } });
+    assert.strictEqual(L.undoCommit(), null, 'nothing changed: no step');
+    L.setInfo([A[1]], { rating: 5 }); L.setInfo([A[1]], { addTags: ['x'] });
+    let st = L.undoCommit();
+    assert.deepStrictEqual(st.i.map(x => x[0]), [A[1].key], 'the step holds more than the one clip that changed');
+    assert.deepStrictEqual([st.what, st.s], ['rating, tags · 1 clip', {}]);
+    L.settings.favorites.push(A[2].key);
+    st = L.undoCommit();
+    assert.deepStrictEqual([Object.keys(st.s), st.i.length, st.what], [['favorites'], 0, 'favorites']);
+    // what Undo doesn't cover (the picked audio track) changes on the same clip meanwhile: it stays
+    L.setTrackChoice([A[1]], 1);
+    L.setInfo([A[5]], { hidden: true });
+    L.undoCommit();
+    assert.strictEqual(L.undoPast.length, 3);
+    L.undoBack();
+    assert.strictEqual(L.isHidden(A[5]), false, 'hide was not taken back');
+    let r = L.undoBack();
+    assert.deepStrictEqual([r.keys, r.what, L.settings.favorites], [['favorites'], 'favorites', [A[0].key]]);
+    r = L.undoBack();
+    assert.deepStrictEqual([r.clips, L.info(A[1]).rating, L.info(A[1]).tags, L.trackChoice(A[1])], [1, 2, [], 1], 'rating and tags back, the audio track as it is now');
+    assert.strictEqual(L.info(A[3]).rating, 2, 'a clip that was not part of the step changed');
+    assert.strictEqual(L.undoBack(), null, 'nothing left to undo');
+    // redo: the same steps the other way
+    L.undoBack(true);
+    assert.deepStrictEqual([L.info(A[1]).rating, L.info(A[1]).tags], [5, ['x']]);
+    L.undoBack(true);
+    assert.deepStrictEqual(L.settings.favorites, [A[0].key, A[2].key]);
+    assert.strictEqual(L.undoFuture.length, 1);
+    // a new change: nothing to redo any more
+    L.setInfo([A[7]], { rating: 1 });
+    L.undoCommit();
+    assert.strictEqual(L.undoFuture.length, 0);
+    // tags renamed everywhere: one step with every clip that had it
+    L.setInfo([A[10], A[11]], { addTags: ['old'] }); L.undoCommit();
+    L.renameTag('old', 'new');
+    st = L.undoCommit();
+    assert.strictEqual(st.i.length, 2);
+    L.undoBack();
+    assert.deepStrictEqual([L.info(A[10]).tags, L.info(A[11]).tags], [['old'], ['old']]);
+    // a character's last search result is no step of its own – and stays when its name goes back
+    L.settings.chars = [{ id: 'c1', name: 'A', refs: [] }];
+    L.undoCommit();
+    L.settings.chars[0].last = { n: 3 };
+    assert.strictEqual(L.undoCommit(), null);
+    L.settings.chars[0].name = 'B';
+    L.undoCommit();
+    L.undoBack();
+    assert.deepStrictEqual(L.settings.chars, [{ id: 'c1', name: 'A', refs: [], last: { n: 3 } }]);
+    // memory getting short: only the last steps stay
+    const before = L.undoPast.length, redo = L.undoFuture.length;
+    assert.ok(before > 2 && redo === 1);
+    assert.strictEqual(L.undoShrink(2), before - 2 + redo);
+    assert.deepStrictEqual([L.undoPast.length, L.undoFuture.length], [2, 0]);
+    // files renamed in Explorer: the steps before name clips that are gone – they are forgotten, nothing is put back wrong
+    L._rekey([[A[9].key, A[9].key + '.moved']]);
+    assert.deepStrictEqual([L.undoPast.length, L.undoFuture.length, L.undoCommit()], [0, 0, null]);
+    stop(L);
+  });
+
+  await check('go back: an update keeps the version before, boot.js puts it back, and the version left is not installed again by itself', async () => {
+    const vm = require('vm'), crypto = require('crypto');
+    const sha = t => crypto.createHash('sha256').update(t).digest('hex');
+    const man = v => '<m ExtensionBundleVersion="' + v + '"><Extension Id="x" Version="' + v + '" /></m>';
+    const v1 = { 'index.html': 'one', 'CSXS/manifest.xml': man('1.0.0'), 'js/app.js': 'app 1', 'js/only-in-1.js': 'gone in 2' };
+    let rel = { tag: 'v2.0.0', files: { 'index.html': 'two', 'CSXS/manifest.xml': man('2.0.0'), 'js/app.js': 'app 2 (broken)', 'js/only-in-2.js': 'new in 2' } };
+    const srv = http.createServer((q, res) => {
+      const u = decodeURIComponent(q.url.replace(/\?.*$/, ''));
+      const send = (c, b) => { res.writeHead(c); res.end(b); };
+      if (u === '/api/o/r/releases/latest') return send(200, JSON.stringify({ tag_name: rel.tag }));
+      if (u === '/raw/o/r/' + rel.tag + '/version.json') return send(200, JSON.stringify({ version: rel.tag.slice(1), files: Object.keys(rel.files).map(f => ({ path: f, sha256: sha(rel.files[f]) })) }));
+      const m = new RegExp('^/raw/o/r/' + rel.tag.replace(/\./g, '\\.') + '/tfrog\\.library/(.+)$').exec(u);
+      if (m && rel.files[m[1]] !== undefined) return send(200, rel.files[m[1]]);
+      send(404, 'no');
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const ext = path.join(base, 'backpanel'), at = f => path.join(ext, ...f.split('/')), read = f => fs.readFileSync(at(f), 'utf8');
+    for (const f of Object.keys(v1)) touch(at(f), v1[f]);
+    const L = await mk(null);
+    L.extPath = ext; L.version = '1.0.0';
+    L.settings.updateRepo = 'o/r';
+    L._updHosts = { api: 'http://127.0.0.1:' + port + '/api/', raw: 'http://127.0.0.1:' + port + '/raw/' };
+    assert.strictEqual(L.previousVersion(), null, 'nothing to go back to before the first update');
+    let r = await L.checkUpdate();
+    assert.deepStrictEqual([r.newer, r.skipped], [true, false]);
+    await L.installUpdate(r);
+    assert.deepStrictEqual([read('js/app.js'), fs.existsSync(at('js/only-in-1.js')), read('js/only-in-2.js')], ['app 2 (broken)', false, 'new in 2']);
+    // the version before is still there, complete
+    const pv = L.previousVersion();
+    assert.deepStrictEqual([pv.version, pv.files.slice().sort()], ['1.0.0', Object.keys(v1).sort()]);
+    for (const f of Object.keys(v1)) assert.strictEqual(read('.previous/' + f), v1[f]);
+    // boot.js – the part that still runs when the panel doesn't start – puts it back
+    const bootSrc = fs.readFileSync(path.join(path.dirname(require.resolve(path.resolve(process.argv[2] || path.join(__dirname, '..', '..', 'tfrog.library', 'js', 'core.js')))), 'boot.js'), 'utf8');
+    const win = { addEventListener() {}, location: { pathname: '/x/index.html', reload() {} } };
+    vm.runInContext(bootSrc, vm.createContext({ window: win, document: { addEventListener() {}, body: null, getElementById: () => null }, location: win.location, setTimeout, Buffer, decodeURIComponent, Promise, JSON, Date, Error, parseInt, String, Array, RegExp }));
+    assert.strictEqual(win.TF_BOOT.previous({ require, dir: ext }).version, '1.0.0');
+    const back = await win.TF_BOOT.goBack({ require, dir: ext });
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(back)), { version: '1.0.0', restart: false });
+    for (const f of Object.keys(v1)) assert.strictEqual(read(f), v1[f], f + ' is not back');
+    assert.ok(!fs.existsSync(at('js/only-in-2.js')), 'a file only the newer version had is still there');
+    assert.ok(!fs.existsSync(at('.previous')), 'the copy of the version before should be gone once it is in place');
+    assert.strictEqual(win.TF_BOOT.previous({ require, dir: ext }), null);
+    await assert.rejects(win.TF_BOOT.goBack({ require, dir: ext }), /no version before/);
+    // the version that was left: offered, but marked – the panel does not install it by itself again
+    L.version = '1.0.0';
+    assert.strictEqual(L.skippedUpdate().version, '2.0.0');
+    r = await L.checkUpdate();
+    assert.deepStrictEqual([r.newer, r.skipped], [true, true]);
+    // … the one after it is a normal update again, and installing it clears the mark
+    rel = { tag: 'v2.0.1', files: Object.assign({}, rel.files, { 'CSXS/manifest.xml': man('2.0.1'), 'js/app.js': 'app 2 fixed' }) };
+    r = await L.checkUpdate();
+    assert.deepStrictEqual([r.version, r.newer, r.skipped], ['2.0.1', true, false]);
+    await L.installUpdate(r);
+    assert.deepStrictEqual([read('js/app.js'), L.skippedUpdate(), L.previousVersion().version], ['app 2 fixed', null, '1.0.0']);
+    // a copy that is not complete is not put back half
+    fs.unlinkSync(at('.previous/js/app.js'));
+    await assert.rejects(win.TF_BOOT.goBack({ require, dir: ext }), /incomplete/);
+    assert.strictEqual(read('js/app.js'), 'app 2 fixed');
+    srv.close();
+    stop(L);
+  });
+
+  await check('signed updates: only a list signed with a key of the panel is taken – in the panel and on the start-failed screen', async () => {
+    const crypto = require('crypto'), vm = require('vm');
+    const mkKey = () => { const kp = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }); return { priv: kp.privateKey, pub: kp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') }; };
+    const mine = mkKey(), other = mkKey();
+    const sign = (kp, txt) => crypto.createSign('RSA-SHA256').update(Buffer.from(txt)).sign(kp.priv).toString('base64') + '\n';
+    const sha = t => crypto.createHash('sha256').update(t).digest('hex');
+    const files = { 'index.html': 'three', 'CSXS/manifest.xml': '<m ExtensionBundleVersion="3.0.0"/>', 'js/app.js': 'app 3' };
+    const list = JSON.stringify({ version: '3.0.0', files: Object.keys(files).map(f => ({ path: f, sha256: sha(files[f]) })) });
+    let body = list, sig = sign(mine, list);   // what GitHub hands out as version.json / version.json.sig (null: there is none)
+    const srv = http.createServer((q, res) => {
+      const u = decodeURIComponent(q.url.replace(/\?.*$/, ''));
+      const send = (c, b) => { res.writeHead(c); res.end(b); };
+      if (u === '/api/o/r/releases/latest') return send(200, JSON.stringify({ tag_name: 'v3.0.0' }));
+      if (u === '/raw/o/r/v3.0.0/version.json') return send(200, body);
+      if (u === '/raw/o/r/v3.0.0/version.json.sig') return sig === null ? send(404, 'no') : send(200, sig);
+      const m = /^\/raw\/o\/r\/v3\.0\.0\/tfrog\.library\/(.+)$/.exec(u);
+      if (m && files[m[1]] !== undefined) return send(200, files[m[1]]);
+      send(404, 'no');
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const hosts = { api: 'http://127.0.0.1:' + srv.address().port + '/api/', raw: 'http://127.0.0.1:' + srv.address().port + '/raw/' };
+    const ext = path.join(base, 'signpanel');
+    touch(path.join(ext, 'CSXS', 'manifest.xml'), '<m ExtensionBundleVersion="1.0.0"/>'); touch(path.join(ext, 'js', 'app.js'), 'app 1');
+    const L = await mk(null);
+    L.extPath = ext; L.version = '1.0.0'; L.settings.updateRepo = 'o/r'; L._updHosts = hosts;
+    assert.deepStrictEqual(Core.UPDATE_KEYS.filter(x => typeof x !== 'string' || x.length < 100), [], 'UPDATE_KEYS in core.js holds something that is no key');
+    // a panel without a key takes the list as it comes (as before) – one with a key only a signed one
+    sig = null;
+    assert.strictEqual((await L.checkUpdate()).signed, Core.UPDATE_KEYS.length > 0);
+    L._updKeys = [mine.pub];
+    await assert.rejects(L.checkUpdate(), /not signed/, 'a list without a signature was taken');
+    sig = sign(other, list);
+    await assert.rejects(L.checkUpdate(), /not signed/, 'a list signed by someone else was taken');
+    sig = sign(mine, list); body = list.replace(sha(files['js/app.js']), sha('other code'));
+    await assert.rejects(L.checkUpdate(), /not signed/, 'a list that was changed after signing was taken');
+    body = list;
+    let r = await L.checkUpdate();
+    assert.deepStrictEqual([r.newer, r.signed], [true, true]);
+    // a list that never went through that check is not installed
+    await assert.rejects(L.installUpdate({ version: '3.0.0', base: hosts.raw + 'o/r/v3.0.0/', info: JSON.parse(list) }), /not checked against its signature/);
+    assert.strictEqual(fs.readFileSync(path.join(ext, 'js', 'app.js'), 'utf8'), 'app 1');
+    await L.installUpdate(r);
+    assert.strictEqual(fs.readFileSync(path.join(ext, 'js', 'app.js'), 'utf8'), 'app 3');
+    // a second key (a new one comes while the old one still counts)
+    L._updKeys = [other.pub, mine.pub]; L.version = '1.0.0';
+    assert.strictEqual((await L.checkUpdate()).signed, true);
+    assert.ok(Core.signedBy(Buffer.from('a'), sign(mine, 'a'), [mine.pub]) && !Core.signedBy(Buffer.from('b'), sign(mine, 'a'), [mine.pub]) && !Core.signedBy(Buffer.from('a'), '', [mine.pub]) && !Core.signedBy(Buffer.from('a'), sign(mine, 'a'), ['no key']));
+    // the same on the "Library did not start" screen (boot.js has its own copy of the check)
+    const bootSrc = fs.readFileSync(path.join(path.dirname(require.resolve(path.resolve(process.argv[2] || path.join(__dirname, '..', '..', 'tfrog.library', 'js', 'core.js')))), 'boot.js'), 'utf8');
+    const win = { addEventListener() {}, location: { pathname: '/x/index.html', reload() {} } };
+    vm.runInContext(bootSrc, vm.createContext({ window: win, document: { addEventListener() {}, body: null, getElementById: () => null }, location: win.location, setTimeout, Buffer, decodeURIComponent, encodeURIComponent, Promise, JSON, Date, Error, parseInt, String, Array, RegExp }));
+    const dir = path.join(base, 'signboot');
+    touch(path.join(dir, 'js', 'app.js'), 'broken(');
+    sig = null;
+    await assert.rejects(win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts, keys: [mine.pub] }), /not signed/);
+    sig = sign(other, list);
+    await assert.rejects(win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts, keys: [mine.pub] }), /not signed/);
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'js', 'app.js'), 'utf8'), 'broken(', 'something was installed although the list is not signed');
+    sig = sign(mine, list);
+    await win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts, keys: [mine.pub] });
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'js', 'app.js'), 'utf8'), 'app 3');
+    // tools/sign.js – what tools/release.py signs with – makes signatures the panel takes
+    const cp = require('child_process'), signJs = path.join(__dirname, '..', 'sign.js'), kf = path.join(base, 'keys', 'release-key.pem'), vf = path.join(base, 'keys', 'version.json');
+    const run = a => cp.spawnSync(process.execPath, [signJs].concat(a), { encoding: 'utf8' });
+    const pub = run(['make-key', kf]).stdout.trim();
+    assert.ok(pub.length > 300 && /BEGIN PRIVATE KEY/.test(fs.readFileSync(kf, 'utf8')), 'no key was made');
+    assert.notStrictEqual(run(['make-key', kf]).status, 0, 'a key that is there was written over');
+    assert.strictEqual(run(['public', kf]).stdout.trim(), pub);
+    fs.writeFileSync(vf, list);
+    assert.strictEqual(run(['sign', kf, vf]).status, 0);
+    assert.ok(Core.signedBy(Buffer.from(list), fs.readFileSync(vf + '.sig', 'utf8'), [pub]), 'the panel does not take a signature of tools/sign.js');
+    assert.strictEqual(run(['verify', vf, other.pub, pub]).status, 0);
+    assert.notStrictEqual(run(['verify', vf, other.pub]).status, 0);
+    fs.writeFileSync(vf, list + ' ');
+    assert.notStrictEqual(run(['verify', vf, pub]).status, 0, 'a changed file still counts as signed');
+    srv.close();
+    stop(L);
   });
 
   fs.rmSync(base, { recursive: true, force: true });

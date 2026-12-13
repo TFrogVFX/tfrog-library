@@ -118,20 +118,14 @@ function _tfLevel(parent, seg, apply) {
 }
 
 function _tfTargetFolder(opts, rel, segs, apply) {
-    var f, parts, i;
+    var f, i;
     // own structure from the panel: list of folders below the project root ([] = project root)
     if (segs && (segs instanceof Array)) {
         f = app.project.rootFolder;
         for (i = 0; i < segs.length; i++) { if (segs[i]) f = _tfLevel(f, segs[i], apply); }
         return f;
     }
-    if (!opts.projectFolder) return app.project.rootFolder;
-    f = _tfChildFolder(app.project.rootFolder, opts.projectFolder);
-    if (opts.mirror && rel) {
-        parts = String(rel).split('/');
-        for (i = 0; i < parts.length; i++) { if (parts[i]) f = _tfChildFolder(f, parts[i]); }
-    }
-    return f;
+    return app.project.rootFolder;
 }
 
 function _tfFootageMap() {
@@ -346,11 +340,14 @@ function tfLib_labels() {
     return _tfJSON({ ok: true, labels: out });
 }
 
-// a layer (and its footage, when it has no label yet) gets the clip's / folder's label
-function _tfLabel(L, item, n) {
+// a layer gets the clip's / folder's label – and so does its footage in the Project panel when it was imported just
+// now (fresh). After Effects gives every new footage item a label of its own (Preferences > Labels > Label Defaults),
+// so "has no label yet" was almost never true and the footage kept that one. Footage that was in the project before
+// keeps the label it has there, unless it has none.
+function _tfLabel(L, item, n, fresh) {
     if (!n) return;
     try { L.label = n; } catch (e) {}
-    try { if (item && !item.label) item.label = n; } catch (e2) {}
+    try { if (item && (fresh || !item.label)) item.label = n; } catch (e2) {}
 }
 
 // the asset with the copy of the clip whose first audio track is the picked one (one layer in AE)
@@ -402,7 +399,7 @@ function _tfApplyPreset(a, comp, r) {
 }
 
 /* ---------- API for the panel ---------- */
-var TFLIB_HOST_VERSION = "1.21.0";
+var TFLIB_HOST_VERSION = "2.1.1";
 function tfLib_ping() {
     return _tfJSON({ ok: true, ae: app.version, host: TFLIB_HOST_VERSION });
 }
@@ -435,7 +432,7 @@ function tfLib_insert(json) {
             for (i = 0; i < sel.length; i++) {
                 Lq = sel[i];
                 try {
-                    if (Lq.source) { Lq.replaceSource(res0.item, true); r.replaced++; _tfLabel(Lq, res0.item, a0.label); }
+                    if (Lq.source) { Lq.replaceSource(res0.item, true); r.replaced++; _tfLabel(Lq, res0.item, a0.label, !res0.reused); }
                 } catch (e1) { r.msgs.push(Lq.name + ": " + e1.toString()); }
             }
         } else {
@@ -466,7 +463,7 @@ function tfLib_insert(json) {
                         }
                         added.push(Ln);
                         r.added++;
-                        _tfLabel(Ln, res.item, a.label);
+                        _tfLabel(Ln, res.item, a.label, !res.reused);
                         if (a.track && a.track.wav) {
                             try {
                                 La = _tfTrackUnder(comp, Ln, _tfWavItem(a.track.wav, map, _tfTargetFolder(opts, a.folder, a.segs), a.name + " \u00B7 " + a.track.label), a.track.label);
@@ -1150,7 +1147,7 @@ function _tfInRanges(rg, f) {
 }
 
 function tfLib_sceneApply(json) {
-    var p, r = { ok: true, layers: 0, cuts: 0, removed: 0, msgs: [] }, i, j, x, L, comp, it, map, f, io, cur, nl, tm, rg, b, bs, t, mv, pieces, fd, mid, sn;
+    var p, r = { ok: true, layers: 0, cuts: 0, removed: 0, msgs: [] }, i, j, x, L, comp, it, map, f, io, cur, nl, tm, rg, b, bs, t, mv, pieces, fd, mid;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
     app.beginUndoGroup("Library: Scene cut");
     try {
@@ -1192,7 +1189,6 @@ function tfLib_sceneApply(json) {
                 }
                 if (p.mode === 'markers') {
                     mv = L.property("ADBE Marker");
-                    sn = 1;
                     for (j = 0; j < rg.length; j++) {
                         t = tm.at(rg[j][0]);
                         if (t <= L.inPoint + fd * 0.5 || t >= L.outPoint - fd * 0.5) continue;
@@ -1228,7 +1224,7 @@ function tfLib_sceneApply(json) {
 // mode "place" put them where the scenes are on the layer (the original is switched off) or one after another
 // at the playhead (library videos).
 function tfLib_sceneClips(json) {
-    var p, r = { ok: true, imported: 0, placed: 0, tracks: 0, fused: 0, msgs: [] }, i, j, x, L, comp, map, fold, items, c, it, f, tm, a, b, nl, prev, t0, srcFold, muted, wl;
+    var p, r = { ok: true, imported: 0, placed: 0, tracks: 0, fused: 0, msgs: [] }, i, j, x, L, comp, map, fold, items, c, it, f, tm, a, b, nl, prev, t0, srcFold, muted, wl, fresh;
     try { p = _tfParse(json); } catch (e0) { return _tfJSON({ ok: false, error: "Payload: " + e0.toString() }); }
     app.beginUndoGroup("Library: Scene cut clips");
     try {
@@ -1247,8 +1243,10 @@ function tfLib_sceneClips(json) {
                 items = [];
                 for (j = 0; j < x.clips.length; j++) {
                     c = x.clips[j];
+                    fresh = false;
                     if (c.clip) {
                         // a copy whose first audio track is the picked one
+                        fresh = !(map[_tfNorm(c.clip)] && map[_tfNorm(c.clip)].length);
                         it = _tfWavItem(c.clip, map, fold, c.itemName || null);
                         r.fused++;
                     } else if (map[_tfNorm(c.path)]) it = map[_tfNorm(c.path)][0];
@@ -1257,10 +1255,12 @@ function tfLib_sceneClips(json) {
                         if (!f.exists) throw new Error("File not found: " + c.path);
                         it = app.project.importFile(new ImportOptions(f));
                         r.imported++;
+                        fresh = true;
                     }
                     try { if (it.parentFolder !== fold) it.parentFolder = fold; } catch (e2) {}
                     items.push(it);
-                    try { if (x.label && !it.label) it.label = x.label; } catch (eLb) {}
+                    // imported just now: the clips' label (see _tfLabel) – footage that was there keeps its own
+                    try { if (x.label && (fresh || !it.label)) it.label = x.label; } catch (eLb) {}
                 }
                 if (p.mode !== 'place') continue;
                 if (L) {

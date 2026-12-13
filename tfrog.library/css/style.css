@@ -27,7 +27,7 @@ input, select {
   border: 1px solid var(--line); border-radius: var(--r2); padding: 3px 7px; outline: none;
 }
 input:focus, select:focus { border-color: var(--acc); }
-input[type=checkbox] { accent-color: var(--acc); margin: 0; }
+input[type=checkbox] { accent-color: var(--acc); margin: 0; }   /* old-ok: before Chromium 93 a box keeps the browser's own colour */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--mut); }
@@ -1085,4 +1085,11 @@ select.dd-open { border-color: var(--acc); }
 #chars > .chg.shut .tw { transform: none; }
 #chars > .chg .hint { font-weight: 400; }
 #chars > .chg:hover { color: var(--acc); }
+/* characters: a series of your own, dropping a character onto a series line / before or after another character */
+#chars > .chg.own .tw { color: var(--acc); }
+#chars > .chg.drop { color: var(--acc); border-bottom-color: var(--acc); background: var(--acc2); }
+#chars > .chc { position: relative; }
+#chars > .chc.dbefore::before, #chars > .chc.dafter::after { content: ''; position: absolute; top: 0; bottom: 0; width: 3px; background: var(--acc); pointer-events: none; z-index: 3; }
+#chars > .chc.dbefore::before { left: 0; }
+#chars > .chc.dafter::after { right: 0; }
 .chav { width: 18px; height: 18px; border-radius: 50%; object-fit: cover; vertical-align: -5px; margin-right: 5px; border: 1px solid var(--line2); }

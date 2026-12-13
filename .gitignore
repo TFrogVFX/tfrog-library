@@ -4,3 +4,5 @@ __pycache__/
 .DS_Store
 Thumbs.db
 /dist/
+# a private key never belongs into the repository (tools/release.py keeps it in the home folder)
+*.pem

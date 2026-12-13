@@ -9,6 +9,8 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const norm = s => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   const plural = (n, w, end) => n + ' ' + w + (n === 1 ? '' : (end || 's'));
+  // where a deleted file goes – the Recycle Bin (Windows), the Trash (macOS): a mistake can be undone there
+  const BIN = Core && Core.IS_WIN ? 'Recycle Bin' : Core && Core.IS_MAC ? 'Trash' : '';
 
   let L = null;
   const S = {
@@ -157,16 +159,21 @@
     L.on('ai-progress', throttle(status, 400));
     L.on('idle', debounce(() => { if (L.aiShouldAutoIndex()) L.aiIndex({ auto: true }).catch(e => console.warn('[tfrog] AI index:', e.message)); }, 3000));
     L.on('error', e => console.warn('[tfrog]', e));
+    // reading the library stopped with an error: the next one can start (F5) – the button stops turning
+    L.on('scan-failed', e => { $('#btnRefresh').classList.remove('spin'); blog('scan failed: ' + ((e && (e.stack || e.message)) || e)); status(); });
+    L.on('recovered', storeNotesLater);
     window.addEventListener('beforeunload', () => { blog('panel closed'); try { L.flushAll(); } catch (e) { /* ignore */ } });
     loadHost();
     bindTips();
     bindProgress();
     bindPlayer();
     bindTreeDrag();
+    bindCharDrag();
     if (window.TFTools) window.TFTools.init(toolApi());
     if (window.TFAI) window.TFAI.init(toolApi());
     render();
     if (window.TF_BOOT) window.TF_BOOT.started();
+    if (L.recovered.length) storeNotesLater();
     if (L.settings.justUpdated) {
       toast('Library updated to ' + verLabel(L.settings.justUpdated) + (L.settings.justUpdatedNotes ? ' – ' + L.settings.justUpdatedNotes : '') + ' · Settings › What\'s new shows what changed');
       delete L.settings.justUpdated; delete L.settings.justUpdatedNotes; L.saveSettings();
@@ -182,6 +189,24 @@
       await L.scanAll();
     } else memRestore();
     if (askFf) { L.settings.ffmpegAsked = true; L.saveSettings(); ffmpegDialog(); }
+  }
+
+  /* ---- A settings / lists / tags file that could not be read when the panel opened (cut off or empty – a power cut,
+     a full disk): Core put it aside and read its last backup instead (readStore in core.js). Said once, a moment after
+     the start, and written into the log with the name the damaged file has now. ---- */
+  const STORE_NAMES = { 'library-settings.json': 'settings', 'library-lists.json': 'favorites, My folders and scene packs', 'library-tags.json': 'tags and ratings' };
+  let storeT = 0, storeSaid = 0;
+  function storeNotesLater() { clearTimeout(storeT); storeT = setTimeout(storeNotes, 2500); }
+  function storeNotes() {
+    const list = L.recovered.slice(storeSaid);
+    storeSaid = L.recovered.length;
+    if (!list.length) return;
+    list.forEach(n => blog('!! ' + n.file + ' could not be read – ' + (n.from === 'bak' ? 'its backup (.bak) was loaded' : 'no backup either, it starts empty') +
+      (n.kept ? ' · the damaged file is kept as ' + n.kept : ' · the damaged file could not be put aside: nothing is saved over it in this session')));
+    const bak = list.every(n => n.from === 'bak');
+    toast('The file with your ' + list.map(n => STORE_NAMES[n.file] || n.file).join(' / ') + ' was damaged – ' +
+      (bak ? 'the last backup was loaded.' : 'and no backup could be read, so that starts empty.') +
+      ' The damaged file is kept in the settings folder (Settings › System › Settings folder).', true);
   }
 
   /* ---- Memory guard. A CEP panel that runs out of memory goes white. Every 10 s the panel looks at its memory:
@@ -210,8 +235,7 @@
   const mgBusy = () => (window.TFTools && window.TFTools.busy()) || L.packBusy() || L.aiInstallRunning() || !!L._modelJob || L.scanning;
   function memFree() {
     let n = 0;
-    if (UNDO.past.length > 5) { n += UNDO.past.length - 5; UNDO.past.splice(0, UNDO.past.length - 5); }
-    if (UNDO.future.length) { n += UNDO.future.length; UNDO.future = []; }
+    n += L.undoShrink(5);
     S.cards.forEach(c => { if (c._media && S.hover !== c.dataset.k) { detachMedia(c); n++; } });
     if (window.TFTools && window.TFTools.freeMemory) n += window.TFTools.freeMemory() || 0;
     return n;
@@ -338,7 +362,7 @@
   function seqFps(a) { return a.type === 'sequence' ? (seqFpsSet((a.cfg || {}).fps) || seqFpsSet(L.settings.seqFps)) : 0; }
   function hostOpts(seq) {
     const s = L.settings;
-    return { projectFolder: '', mirror: false, aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead, sequence: !!seq, still: stillSecs() };
+    return { aboveSelection: !!s.aboveSelection, atPlayhead: !!s.atPlayhead, sequence: !!seq, still: stillSecs() };
   }
   function hostAsset(a, blend) {
     // added while one of My folders is open: its settings (blend, scale, color) come first; in a library folder
@@ -571,6 +595,9 @@
       else if (act === 'chSort') { L.settings.charSort = b.dataset.v; L.saveSettings(); renderGrid(); }
       else if (act === 'chEdit') charMenu(b, S.view.refs || S.ai.char.id);
       else if (act === 'chAll') charOpen(b.dataset.id);
+      else if (act === 'chsView') { L.settings.chView = b.dataset.v === 'all' ? 'all' : 'series'; L.saveSettings(); charsChanged(); }
+      else if (act === 'chsSort') { e.stopPropagation(); charSortMenu(b); }
+      else if (act === 'chsNew') charSeriesNew();
     });
     $('#stJobs').addEventListener('click', e => jobsMenu(e.currentTarget));
 
@@ -622,7 +649,12 @@
       if (g) { const sh = new Set(L.settings.charShut || []), k = g.dataset.chg; if (sh.has(k)) sh.delete(k); else sh.add(k); L.settings.charShut = Array.from(sh); L.saveSettings(); renderPacks(); return; }
       const c = e.target.closest('.chc'); if (c) charOpen(c.dataset.ch);
     });
-    chEl.addEventListener('contextmenu', e => { const c = e.target.closest('.chc'); if (c) { e.preventDefault(); e.stopPropagation(); charMenu(e, c.dataset.ch); } });
+    chEl.addEventListener('contextmenu', e => {
+      const c = e.target.closest('.chc'), g = c ? null : e.target.closest('.chg');
+      if (!c && !g) return;
+      e.preventDefault(); e.stopPropagation();
+      if (c) charMenu(e, c.dataset.ch); else charSeriesMenu(e, g.dataset.chg);
+    });
     $('#chbar').addEventListener('click', e => {
       const b = e.target.closest('[data-ep]');
       if (!b) return;
@@ -1605,7 +1637,7 @@
       (open && dk ? (dk.keep ? '<b class="qk on" data-qa="unkeep"' + TIP(dk.nk > 1 ? 'Stays – click: let this one go too' : 'This one stays') + '>✓ Stays</b>'
         : '<b class="qk" data-qa="keep"' + TIP('Keep this one instead – the others go') + '>Keep instead</b><b data-qa="keep2"' + TIP('Keep this one too') + '>+ Keep</b>') : '') +
       (hid ? '<b data-qa="show"' + TIP('Show it again everywhere') + '>Show</b>' : '<b data-qa="hide"' + TIP('Hide it everywhere (the file stays)') + '>Hide</b>') +
-      '<b class="qd" data-qa="del"' + TIP('Delete the file' + (Core.IS_WIN ? ' (Recycle Bin)' : '') + ' with its thumbnail') + '>Delete</b>';
+      '<b class="qd" data-qa="del"' + TIP('Delete the file' + (BIN ? ' (' + BIN + ')' : '') + ' with its thumbnail') + '>Delete</b>';
     // an opened group: what tells the copies apart
     if (open && dk) { const nf = c.querySelector('.nmf'); if (nf) nf.textContent = dupFacts(a); }
     const dl = S.ai && S.ai.dups ? S.ai.dups.get(a.key) : null, db = c.querySelector('.b-dup');
@@ -1750,7 +1782,7 @@
     }
     if (v.kind === 'dups') { el.innerHTML = dupCrumb(); return; }
     if (v.kind === 'chars' && v.refs) { el.innerHTML = charRefsCrumb(v.refs); return; }
-    if (v.kind === 'chars') { el.innerHTML = '<b>☺ Characters</b> <span class="hint">– ' + plural(chars().length, 'character') + ' · the AI finds every scene with them</span>'; return; }
+    if (v.kind === 'chars') { el.innerHTML = charsCrumb(); return; }
     if (v.kind === 'packs') {
       el.innerHTML = '<b>▣ Scene packs</b> <span class="hint">– ' + plural(packs().length, 'pack') + ', only in Library</span> <span data-pact="new">+ New …</span> <span data-pact="import">Import …</span>';
       return;
@@ -1824,7 +1856,7 @@
     else if (L.aiLoading) r = 'AI: loading model …';
     else if (L.aiLeft) r = 'AI index · ' + L.aiLeft;
     right.classList.remove('warn', 'upd');
-    const dev = L.devChannel ? '  ·  DEV ' + (String(L.settings.devCommit || '').slice(0, 7) || '…') : '';
+    const dev = L.devChannel ? '  ·  DEV ' + (L.devOnDisk().slice(0, 7) || '…') : '';
     if (S.restartPending) {
       right.textContent = '↻ ' + verLabel(S.restartPending) + ' installed – restart After Effects';
       right.classList.add('upd');
@@ -3151,7 +3183,9 @@
     if (!on) { if (el.firstChild) el.textContent = ''; return; }
     const q = norm(S.q || '').trim();
     const list = chars().filter(c => !q || norm(c.name).indexOf(q) >= 0);
-    const gs = charGroups(list), many = gs.length > 1;
+    const flat = chFlat(), shut = new Set(L.settings.charShut || []);
+    // the series made by hand are there while nothing is searched for – also empty, to drop characters onto
+    const gs = charGroups(list, !q), many = gs.length > 1 || gs.some(g => g.own);
     const card = c => {
       const refs = c.refs.map(k => L.get(k)).filter(Boolean), pu = charPicUrl(c);
       const cov = pu ? '<img src="' + esc(pu) + '" alt="" draggable="false">' : refs.slice(0, 4).map(a => {
@@ -3160,14 +3194,14 @@
         return t ? '<img src="' + esc(Core.fileUrl(t.path) + '?v=' + t.v) + '" alt="" draggable="false">' : '<i>' + esc(phLabel(a)) + '</i>';
       }).join('');
       const last = c.last ? plural(c.last.n, 'scene') + (c.last.eps > 1 ? ' in ' + c.last.eps + ' folders' : '') : 'not searched yet';
-      return '<div class="card pkc chc" data-ch="' + esc(c.id) + '"' + TIP(c.name + '\nFrom ' + plural(refs.length, 'clip') + ' that show them\nClick: every scene with them · right-click: picture, group, add clips, rename, delete') + '><div class="th"><div class="pk-cov n' + (pu ? 1 : Math.min(4, refs.length)) + '">' + cov + '</div>' +
-        '<span class="b b-type">☺</span><span class="b b-dur">' + refs.length + '</span></div><div class="nm"><b>' + esc(c.name) + '</b><small>' + esc(last) + '</small></div></div>';
+      return '<div class="card pkc chc" data-ch="' + esc(c.id) + '"' + TIP(c.name + '\nFrom ' + plural(refs.length, 'clip') + ' that show them\nClick: every scene with them · right-click: picture, series, add clips, rename, delete\nDrag: onto the line of a series, or before / after another character (your own order)') + '><div class="th"><div class="pk-cov n' + (pu ? 1 : Math.min(4, refs.length)) + '">' + cov + '</div>' +
+        '<span class="b b-type">☺</span><span class="b b-dur">' + refs.length + '</span></div><div class="nm"><b>' + esc(c.name) + '</b><small>' + esc(last + (flat ? ' · ' + charGroup(c) : '')) + '</small></div></div>';
     };
-    // by group (series): a line each, folded away on a click (remembered)
-    const shut = new Set(L.settings.charShut || []);
+    const head = g => '<div class="chg' + (shut.has(g.g) && !q ? ' shut' : '') + (g.own ? ' own' : '') + '" data-chg="' + esc(g.g) + '"' + TIP('Click: fold / unfold · drop a character here: into this series · right-click: rename, delete, new series') + '><span class="tw">▶</span>' + esc(g.g) +
+      ' <span class="hint">' + g.list.length + (g.own && !g.list.length ? ' · drag characters here' : '') + '</span></div>';
+    // all side by side – or by series: a line each, folded away on a click (remembered)
     el.innerHTML = '<p class="hint">Click a character: every scene with them. New one: select clips that show someone › right-click › <b>New character from these clips …</b></p>' +
-      gs.map(g => (many ? '<div class="chg' + (shut.has(g.g) && !q ? ' shut' : '') + '" data-chg="' + esc(g.g) + '"' + TIP('Click: fold / unfold') + '><span class="tw">▶</span>' + esc(g.g) + ' <span class="hint">' + g.list.length + '</span></div>' : '') +
-        (many && shut.has(g.g) && !q ? '' : g.list.map(card).join(''))).join('');
+      (flat ? charSorted(list).map(card).join('') : gs.map(g => (many ? head(g) : '') + (many && shut.has(g.g) && !q ? '' : g.list.map(card).join(''))).join(''));
     if (!chars().length) el.innerHTML = '<p class="hint">No characters yet.<br>Select a few clips that show someone (different shots are best) › right-click › <b>New character from these clips …</b><br>Then a click here shows every scene with them (AI).</p>';
     else if (q && !list.length) el.innerHTML = '<p class="hint">No character called “' + esc(S.q) + '”.</p>';
   }
@@ -3805,7 +3839,7 @@
     const v = await openModal('Delete 1-frame clips',
       '<p>' + plural(found.length, 'clip') + ' in ' + esc(where) + ' ' + (found.length > 1 ? 'have' : 'has') + ' only a single frame:</p>' +
       '<p class="hint mono" style="max-height:180px;overflow:auto">' + names + '</p>' +
-      '<p class="hint">' + (Core.IS_WIN ? 'They go to the Recycle Bin.' : 'They are deleted.') + ' The other clips keep their names.' +
+      '<p class="hint">' + (BIN ? 'They go to the ' + BIN + '.' : 'They are deleted.') + ' The other clips keep their names.' +
       (inAe ? ' <b class="bad">' + inAe + ' of them ' + (inAe > 1 ? 'are' : 'is') + ' used in the open After Effects project</b> and will be missing there.' : '') + '</p>',
       [{ label: 'Select them', value: 'sel' }, { label: 'Cancel', value: false }, { label: 'Delete', pri: true, value: true }]);
     if (v === 'sel') {
@@ -3821,7 +3855,7 @@
     }
     if (!v) return;
     const n = await L.trashFiles(found.map(x => x.a.path));
-    toast(plural(n, 'clip') + (Core.IS_WIN ? ' moved to the Recycle Bin' : ' deleted') + (n < found.length ? ' · ' + (found.length - n) + ' could not be removed (open in another program?)' : ''), n < found.length);
+    toast(plural(n, 'clip') + (BIN ? ' moved to the ' + BIN : ' deleted') + (n < found.length ? ' · ' + (found.length - n) + ' could not be removed (open in another program?)' : ''), n < found.length);
     L.scanAll();
   }
   // clips that are black, white or one flat color all through (from the brightness of their hover strip)
@@ -3844,7 +3878,7 @@
     const v = await openModal('Black / empty clips',
       '<p>' + plural(found.length, 'clip') + ' in ' + esc(where) + ' ' + (found.length > 1 ? 'are' : 'is') + ' black, white or one color all the way through' + esc(miss) + ':</p>' +
       '<p class="hint mono" style="max-height:180px;overflow:auto">' + names + '</p>' +
-      '<p class="hint"><b>Hide</b> keeps the files (right-click › Show again brings them back). <b>Delete</b>: ' + (Core.IS_WIN ? 'to the Recycle Bin.' : 'deleted.') +
+      '<p class="hint"><b>Hide</b> keeps the files (right-click › Show again brings them back). <b>Delete</b>: ' + (BIN ? 'to the ' + BIN + '.' : 'deleted.') +
       (inAe ? ' <b class="bad">' + inAe + ' of them ' + (inAe > 1 ? 'are' : 'is') + ' used in the open After Effects project.</b>' : '') + '</p>',
       [{ label: 'Select them', value: 'sel' }, { label: 'Cancel', value: false }, { label: 'Hide them', value: 'hide' }, { label: 'Delete', pri: true, value: true }]);
     if (v === 'sel') {
@@ -3859,7 +3893,7 @@
     if (v === 'hide') { setHidden(found, true); return; }
     if (!v) return;
     const n = await L.trashFiles(found.map(a => a.path));
-    toast(plural(n, 'clip') + (Core.IS_WIN ? ' moved to the Recycle Bin' : ' deleted') + (n < found.length ? ' · ' + (found.length - n) + ' could not be removed (open in another program?)' : ''), n < found.length);
+    toast(plural(n, 'clip') + (BIN ? ' moved to the ' + BIN : ' deleted') + (n < found.length ? ' · ' + (found.length - n) + ' could not be removed (open in another program?)' : ''), n < found.length);
     L.scanAll();
   }
   async function newFolder(dir) {
@@ -4173,7 +4207,7 @@
       ['system', 'System', '⛭',
         sgroup('Updates',
           srow('New versions', '<select id="sUpdMode">' + opt([['auto', 'Install automatically'], ['notify', 'Only show a notice'], ['off', 'Don\'t check']], updMode) + '</select>', 'Install automatically: when the panel opens it checks GitHub (at most once an hour), installs a new version and reloads itself – no new installation, settings and library stay.') +
-          '<div class="row"><span class="hint">Installed: <b>' + esc(verLabel(L.version)) + '</b></span><button class="btn sm" id="sUpd">Check now</button><button class="btn sm" id="sNewsGo"' + TIP('What changed in each version – and what an update brings') + '>What\'s new</button></div><div id="sUpdState"></div>',
+          '<div class="row"><span class="hint">Installed: <b>' + esc(verLabel(L.version)) + '</b></span><button class="btn sm" id="sUpd">Check now</button><button class="btn sm" id="sNewsGo"' + TIP('What changed in each version – and what an update brings') + '>What\'s new</button></div><div id="sUpdState"></div>' + prevRow(),
           kind === 'dev' ? 'This copy runs from a git checkout – update it with git pull.' : kind === 'readonly' ? 'This copy is write-protected (ZXP Installer). The next update is installed into your user folder; from then on updates install themselves.' : 'Panel folder: ' + (CEP.extPath || '')) +
         sgroup('ffmpeg',
           '<div id="sFfState">' + ffState() + '</div>' +
@@ -4191,7 +4225,7 @@
       ['news', 'What\'s new' + (newsUnseen() ? '<span class="wn-dot"></span>' : ''), '✦', '<div class="wn" id="sNews"><div id="sNewsUpd"></div>' + newsHtml(L.readChangelog()) + '</div>'],
       ['about', 'About', 'ⓘ',
         sgroup(esc(Core.APP_NAME),
-          '<p>Version <b id="sVer">' + esc(Core.shownVer(L.version)) + '</b>' + (L.devChannel ? ' <span class="hint mono">· dev ' + esc(String(s.devCommit || '').slice(0, 7) || '…') + '</span>' : '') + '</p>' +
+          '<p>Version <b id="sVer">' + esc(Core.shownVer(L.version)) + '</b>' + (L.devChannel ? ' <span class="hint mono">· dev ' + esc(L.devOnDisk().slice(0, 7) || '…') + '</span>' : '') + '</p>' +
           '<p>Made by <b>tfrog</b> – <a href="#" data-url="https://tfrog.de">tfrog.de</a></p>' +
           '<p>Source code and updates: <a href="#" data-url="https://github.com/' + esc(L.updateRepo) + '">github.com/' + esc(L.updateRepo) + '</a></p>',
           'Free to use. Built with ffmpeg; the AI tools use AMVerge\'s open AI tools, SigLIP 2, TransNetV2 and Depth Anything V2. Fonts: Space Grotesk and JetBrains Mono (SIL Open Font License).') +
@@ -4448,6 +4482,7 @@
         } catch (e) { st.innerHTML = '<span class="hint bad">Couldn\'t check: ' + esc(e.message) + '</span>'; }
         status();
       });
+      if ($('#sBack', md)) $('#sBack', md).addEventListener('click', () => { closeModal(true); goBackAsk(); });
       // dev channel: click the version 5 times
       let verClicks = 0, verT = 0;
       $('#sVer', md).addEventListener('click', () => {
@@ -5488,8 +5523,8 @@
     if (mode === 'off' || (!L.devChannel && Date.now() - (s.lastUpdateCheck || 0) < 3600 * 1000)) return;
     L.checkUpdate().then(r => {
       if (!r.newer) return;
-      if (mode === 'auto' && L.installKind() !== 'dev') installQuietly(r);
-      else toast('Update ' + verLabel(r.version) + ' available – click the update badge at the bottom right.');
+      if (mode === 'auto' && !r.skipped && L.installKind() !== 'dev') installQuietly(r);
+      else toast('Update ' + verLabel(r.version) + ' available' + (r.skipped ? ' (the version you went back from)' : '') + ' – click the update badge at the bottom right.');
     }).catch(() => { /* offline: try again next time */ });
   }
   // the dev channel needs a GitHub token that may read the private dev repo – without it GitHub gives nothing
@@ -5555,6 +5590,7 @@
       '<p>Installed: <b>' + esc(verLabel(L.version)) + '</b> → new: <b>' + esc(verLabel(upd.version)) + '</b></p>' +
       '<div id="uNews" class="wn">' + (upd.notes ? '<p class="hint">' + esc(upd.notes) + '</p>' : '') + '</div>' +
       (dev ? '<p class="hint bad">This panel runs from a git checkout / linked folder. Update it with <span class="mono">git pull</span>.</p>' : '') +
+      (upd.skipped ? '<p class="hint">You went back from this version – that is why it was not installed by itself.</p>' : '') +
       (kind === 'readonly' ? '<p class="hint">This copy was installed with the ZXP Installer into a write-protected folder. The update goes into your user folder instead – After Effects uses the newer one, and from then on updates install themselves. Restart After Effects afterwards.</p>' : '') +
       '<div id="uState" class="hint"></div>';
     updateNews(upd).then(secs => { const el = $('#uNews'); if (el && secs.length) { el.innerHTML = '<h3>What\'s new</h3>' + newsList(secs); bindUrls(el); } }).catch(() => { /* the notes stay */ });
@@ -5592,6 +5628,33 @@
     ]);
   }
 
+  /* ---- Go back: an update keeps the panel as it was (".previous" in the panel's folder) – boot.js puts it back,
+     here and on the "Library did not start" screen. The version left is not installed again by itself. ---- */
+  const prevName = pv => verLabel(pv.version) + (pv.dev ? ' (dev ' + pv.dev + ')' : '');
+  function prevRow() {
+    const pv = L.previousVersion();
+    if (!pv || !window.TF_BOOT || !window.TF_BOOT.goBack) return '';
+    return '<div class="row"><span class="hint">Before the last update: <b>' + esc(prevName(pv)) + '</b></span><button class="btn sm" id="sBack"' +
+      TIP('Puts the panel as it was before the last update in place again – it is still on this computer. The version you leave is not installed again by itself; “Check now” still offers it.') + '>Go back to it …</button></div>';
+  }
+  async function goBackAsk() {
+    const pv = L.previousVersion();
+    if (!pv || !window.TF_BOOT || !window.TF_BOOT.goBack) { toast('There is no version before on this computer.', true); return; }
+    const ok = await openModal('Go back to ' + esc(prevName(pv)),
+      '<p>The panel as it was before the last update is put in place again.</p>' +
+      '<p class="hint">The version you leave – ' + esc(verLabel(L.version)) + ' – is not installed again by itself. Settings › System › <b>Check now</b> still offers it. Your library folders, tags and settings stay as they are.</p>',
+      [{ label: 'Cancel', value: false }, { label: 'Go back', pri: true, value: true }]);
+    if (!ok) return;
+    try {
+      try { L.flushAll(); } catch (e) { /* ignore */ }
+      const r = await window.TF_BOOT.goBack({ require: window.cep_node && window.cep_node.require ? window.cep_node.require : require, dir: CEP.extPath });
+      blog('went back to ' + r.version + (r.restart ? ' (After Effects has to restart)' : ''));
+      if (r.restart) { S.restartPending = pv.version; status(); toast('Version ' + r.version + ' is back – restart After Effects to use it.'); return; }
+      toast('Version ' + r.version + ' is back – reloading …');
+      setTimeout(reloadPanel, 800);
+    } catch (e) { toast('Could not go back: ' + ((e && e.message) || e), true); }
+  }
+
   /* ================= What's new ================= */
   // the panel's CHANGELOG.md as a list per version; an update's own list shows what it brings before it is installed
   const bindUrls = el => $$('[data-url]', el).forEach(a => { if (a._u) return; a._u = 1; a.addEventListener('click', e => { e.preventDefault(); openUrl(a.dataset.url); }); });
@@ -5625,7 +5688,7 @@
     return theirs.filter(x => !x.dev && !have.has(x.ver || x.title));
   }
   // a dot on the tab until it was looked at once in this version
-  const newsKey = () => L.version + (L.devChannel ? '+' + String(L.settings.devCommit || '').slice(0, 7) : '');
+  const newsKey = () => L.version + (L.devChannel ? '+' + L.devOnDisk().slice(0, 7) : '');
   const newsUnseen = () => L.settings.newsSeen !== newsKey() && Core.parseChangelog(L.readChangelog()).some(x => x.items.length);
   function newsSeen(btn) {
     if (L.settings.newsSeen === newsKey()) return;
@@ -5681,7 +5744,7 @@
     if (e.key === 'Enter') { e.preventDefault(); const l = selected(); if (l.length) insert(l, l.length === 1 && l[0].type === 'project' ? 'import' : 'insert', undefined, e.ctrlKey || e.metaKey); return; }
     if (e.key.toLowerCase() === 'f' && !mod) { const l = selected(); if (l.length) toggleFav(l); return; }
     if (e.key.toLowerCase() === 'h' && !mod && !e.altKey) { const l = selected(); if (l.length) setHidden(l, !l.every(x => L.isHidden(x))); return; }
-    if (e.key === 'Delete' && !mod && !e.altKey) { const l = selected(); if (l.length) deleteClips(l); return; }
+    if (e.key === 'Delete' && !mod && !e.altKey) { const l = selected(); if (l.length) deleteClips(l, false, true); return; }
     if (/^[0-5]$/.test(e.key) && !mod && !e.altKey) { const l = selected(); if (l.length) { setRating(l, +e.key); toast(+e.key ? '★'.repeat(+e.key) + ' · ' + plural(l.length, 'asset') : 'Rating removed'); } return; }
     if (e.key.toLowerCase() === 't' && !mod) { const l = selected(); if (l.length) tagsDialog(l); return; }
     if (e.key === ' ') {
@@ -5854,7 +5917,7 @@
     const d = dupList(), nh = d.filter(a => !L.isHidden(a)).length;
     return cleanSwitch('dups') + ' ' + scope + ' <span class="hint">– ' + (DUP.groups.length ? plural(DUP.extra, 'duplicate') + ' of ' + plural(DUP.groups.length, 'clip') + ' · click a clip to see its copies' : 'none') + '</span>' +
       (nh ? ' <span data-act="dupHide"' + TIP('All that are not kept are hidden everywhere (the files stay) – ◌ Hidden shows them') + '>Hide all duplicates (' + nh + ')</span>' : '') +
-      (d.length ? ' <span data-act="dupDel" class="bad"' + TIP('Deletes all that are not kept' + (Core.IS_WIN ? ' (to the Recycle Bin)' : '') + ', with their thumbnails') + '>Delete all duplicates …</span>' : '') +
+      (d.length ? ' <span data-act="dupDel" class="bad"' + TIP('Deletes all that are not kept' + (BIN ? ' (to the ' + BIN + ')' : '') + ', with their thumbnails') + '>Delete all duplicates …</span>' : '') +
       ' <span data-act="dupAgain"' + TIP('Look again (after new clips came in)') + '>↻ Look again</span>';
   }
   // one clip opened: its copies, which stay, which go
@@ -5862,7 +5925,7 @@
     const kept = dupKept(g), go = dupGoing(g), a = L.get(kept[0]);
     return '<span data-act="dupBack"' + TIP('Back to all duplicates') + '>← Duplicates</span> <b>' + esc(a ? a.name : '') + '</b>' +
       ' <span class="hint">– ' + g.length + ' copies: ' + (go.length ? kept.length + ' ' + (kept.length > 1 ? 'stay' : 'stays') + ', ' + go.length + ' ' + (go.length > 1 ? 'go' : 'goes') : 'all stay') + '</span>' +
-      (go.length ? ' <span data-act="dupGDel" class="bad"' + TIP('Deletes the ones marked “goes”' + (Core.IS_WIN ? ' (Recycle Bin)' : '') + ' with their thumbnails') + '>Delete the ' + (go.length > 1 ? go.length + ' duplicates' : 'duplicate') + ' …</span>' : '') +
+      (go.length ? ' <span data-act="dupGDel" class="bad"' + TIP('Deletes the ones marked “goes”' + (BIN ? ' (' + BIN + ')' : '') + ' with their thumbnails') + '>Delete the ' + (go.length > 1 ? go.length + ' duplicates' : 'duplicate') + ' …</span>' : '') +
       (go.some(x => !L.isHidden(x)) ? ' <span data-act="dupGHide"' + TIP('Hides the ones marked “goes” – the files stay') + '>Hide ' + (go.length > 1 ? 'them' : 'it') + '</span>' : '') +
       (go.length ? ' <span data-act="dupGKeepAll"' + TIP('They are not the same after all – keep every copy') + '>Keep all</span>' : '') +
       ' <span data-act="dupGAll" class="bad"' + TIP('Deletes every copy, the ones that stay too') + '>Delete all ' + g.length + ' …</span>';
@@ -5928,7 +5991,7 @@
     if (!d.length) return;
     const inAe = d.filter(a => S.inProj.has(a.key)).length, bytes = d.reduce((t, a) => t + (a.size || 0), 0);
     const v = await openModal('Delete the duplicates',
-      '<p>' + plural(d.length, 'file') + ' (' + bytesTxt(bytes) + ') ' + (Core.IS_WIN ? 'go to the Recycle Bin' : 'are deleted') + ' – of every clip the copies marked <b>stays</b> stay.</p>' +
+      '<p>' + plural(d.length, 'file') + ' (' + bytesTxt(bytes) + ') ' + (BIN ? 'go to the ' + BIN : 'are deleted') + ' – of every clip the copies marked <b>stays</b> stay.</p>' +
       (inAe ? '<p class="bad"><b>' + inAe + ' of them ' + (inAe > 1 ? 'are' : 'is') + ' used in the open After Effects project</b> – AE will miss ' + (inAe > 1 ? 'them' : 'it') + '.</p>' : '') +
       '<p class="hint">Not sure? <b>Hide</b> them instead – the files stay.</p>',
       [{ label: 'Cancel', value: false }, { label: 'Hide them', value: 'hide' }, { label: 'Delete ' + d.length, pri: true, value: true }]);
@@ -5952,18 +6015,20 @@
   }
   /* ---- Delete from disk: the files (Recycle Bin on Windows) with what belongs to them – the picture next to a clip
      (AMVerge's clip_0001.jpg, name.preview.jpg), its preview video; the panel's own thumbnails go with the next scan. ---- */
-  async function deleteClips(list, asked) {
+  // key: the Del key. That one always asks, and its question can't be switched off: after a click the panel keeps the
+  // keyboard, and Del is the key that removes a layer in After Effects – pressed for a layer, it must not take a file.
+  async function deleteClips(list, asked, key) {
     list = list.filter(Boolean);
     if (!list.length) return false;
-    if (!asked && !S.noDelAsk) {
+    if (!asked && (key || !S.noDelAsk)) {
       const extra = list.reduce((t, a) => t + L.filesOfAsset(a).length - (a.type === 'sequence' ? 0 : 1), 0);
       const inAe = list.filter(a => S.inProj.has(a.key)).length, bytes = list.reduce((t, a) => t + (a.size || 0), 0);
       const one = list.length === 1;
       const v = await openModal(one ? 'Delete “' + esc(list[0].name) + '”' : 'Delete ' + list.length + ' clips',
-        '<p>' + (one ? esc(list[0].file || list[0].name) : plural(list.length, 'clip')) + (bytes ? ' (' + bytesTxt(bytes) + ')' : '') + (Core.IS_WIN ? ' go' + (one ? 'es' : '') + ' to the Recycle Bin' : (one ? ' is' : ' are') + ' deleted') +
+        '<p>' + (one ? esc(list[0].file || list[0].name) : plural(list.length, 'clip')) + (bytes ? ' (' + bytesTxt(bytes) + ')' : '') + (BIN ? ' go' + (one ? 'es' : '') + ' to the ' + BIN : (one ? ' is' : ' are') + ' deleted') +
         (extra ? ', with ' + plural(extra, 'picture or preview') + ' next to ' + (one ? 'it' : 'them') + ' (AMVerge thumbnails …)' : '') + ' – their thumbnails in the panel too.</p>' +
         (inAe ? '<p class="bad"><b>' + inAe + ' of them ' + (inAe > 1 ? 'are' : 'is') + ' used in the open After Effects project.</b></p>' : '') +
-        '<label class="schk"><input type="checkbox" id="delNoAsk"><span>Don\'t ask again until the panel is closed</span></label>',
+        (key ? '' : '<label class="schk"><input type="checkbox" id="delNoAsk"><span>Don\'t ask again until the panel is closed</span></label>'),
         [{ label: 'Cancel', value: false }, { label: 'Delete', pri: true, value: () => ({ ok: true, no: !!(document.getElementById('delNoAsk') || {}).checked }) }]);
       if (!v || !v.ok) return false;
       if (v.no) S.noDelAsk = true;
@@ -5972,7 +6037,7 @@
     if (QL.a && list.some(a => a.key === QL.a.key)) qlClose();
     const r = await L.deleteAssets(list);
     blog('deleted ' + r.n + ' of ' + r.files + ' files (' + list.length + ' clips)');
-    toast(plural(list.length, 'clip') + (Core.IS_WIN ? ' moved to the Recycle Bin' : ' deleted') + (r.files > list.length ? ' (' + r.n + ' files with their thumbnails)' : '') +
+    toast(plural(list.length, 'clip') + (BIN ? ' moved to the ' + BIN : ' deleted') + (r.files > list.length ? ' (' + r.n + ' files with their thumbnails)' : '') +
       (r.gone.length < list.length ? ' · ' + (list.length - r.gone.length) + ' could not be removed (open in another program?)' : ''), r.gone.length < list.length);
     const gone = new Set(r.gone);
     list.forEach(a => { if (gone.has(a.key)) S.sel.delete(a.key); });
@@ -6061,12 +6126,212 @@
     for (let i = n - 1; i >= 0; i--) { const l = label(chains[0][i]); if (l && !CH_GENERIC.test(l.trim())) return l; }
     return 'Other';
   }
-  // the characters by group, the groups and names in order (natural: E2 before E10)
-  function charGroups(list) {
-    const m = new Map();
+  /* ---- The overview of the characters: by series or all side by side, their order, series of your own ----
+     chView: 'series' (a line per series, its characters under it) | 'all' (every character side by side, no lines)
+     chOrder: { by: name | scenes | clips | new | hand, rev } – "hand" is the order of settings.chars itself (dragged)
+     charSeries: the names of the series made by hand – they are there also while nothing is in them */
+  const CH_SORTS = [['name', 'Name', 'A – Z'], ['scenes', 'Scenes found', 'most first'], ['clips', 'Clips that show them', 'most first'], ['new', 'Newest', 'newest first'], ['hand', 'My own order', 'drag them']];
+  const chOrder = () => { const o = L.settings.chOrder || {}; return { by: CH_SORTS.some(x => x[0] === o.by) ? o.by : 'name', rev: o.by !== 'hand' && !!o.rev }; };
+  const chFlat = () => L.settings.chView === 'all';
+  const chOverview = () => S.view.kind === 'chars' && !S.ai && !S.view.refs;
+  const charSeries = () => Array.isArray(L.settings.charSeries) ? L.settings.charSeries : (L.settings.charSeries = []);
+  const charBorn = c => parseInt(String(c.id).slice(1), 36) || 0;   // the id is made from the time it was created
+  function charSorted(list) {
+    const o = chOrder(), all = chars();
+    const val = { scenes: c => (c.last && c.last.n) || 0, clips: c => c.refs.length, new: charBorn, hand: c => all.indexOf(c) }[o.by];
+    const desc = o.by === 'scenes' || o.by === 'clips' || o.by === 'new';
+    const out = list.slice().sort((p, q) => (val ? (desc ? val(q) - val(p) : val(p) - val(q)) : 0) || COLL.compare(p.name, q.name));
+    return o.rev ? out.reverse() : out;
+  }
+  // the characters by series – the series in order (natural: E2 before E10, "Other" last), the characters as sorted.
+  // own: the series made by hand are there even when empty (the overview)
+  function charGroups(list, own) {
+    const m = new Map(), mine = charSeries();
+    if (own) mine.forEach(g => m.set(g, []));
     (list || chars()).forEach(c => { const g = charGroup(c); if (!m.has(g)) m.set(g, []); m.get(g).push(c); });
     return Array.from(m.entries()).sort((x, y) => (x[0] === 'Other') - (y[0] === 'Other') || COLL.compare(x[0], y[0]))
-      .map(([g, l]) => ({ g, list: l.sort((p, q) => COLL.compare(p.name, q.name)) }));
+      .map(([g, l]) => ({ g, own: mine.indexOf(g) >= 0, list: charSorted(l) }));
+  }
+  function charsChanged() { renderTree(); renderCrumb(); if (chOverview()) renderPacks(); }
+  // a series of your own with that name (the one that is there when only capitals differ) -> its name
+  function charSeriesAdd(name) {
+    name = String(name || '').trim();
+    if (!name) return '';
+    const hit = charSeries().find(x => x.toLowerCase() === name.toLowerCase());
+    if (hit) return hit;
+    L.settings.charSeries = charSeries().concat([name]);
+    return name;
+  }
+  // the characters `ids` into the series `name` · '' = back to the series of their folder -> how many moved
+  function charSetSeries(ids, name) {
+    const n = name ? charSeriesAdd(name) : '';
+    let k = 0;
+    chars().forEach(c => { if (ids.indexOf(c.id) < 0 || (c.group || '') === n) return; if (n) c.group = n; else delete c.group; k++; });
+    L.saveSettings();
+    charsChanged();
+    return k;
+  }
+  function charSeriesRename(old, nu) {
+    nu = String(nu || '').trim();
+    if (!nu || nu === old) return false;
+    // everyone in it – also the ones that were there by their folder – is in the renamed one now
+    chars().filter(c => charGroup(c) === old).forEach(c => { c.group = nu; });
+    L.settings.charSeries = charSeries().filter(x => x !== old);
+    nu = charSeriesAdd(nu);
+    L.settings.charShut = (L.settings.charShut || []).map(x => x === old ? nu : x);
+    L.saveSettings();
+    charsChanged();
+    return true;
+  }
+  // a series of your own goes: its characters are back in the series of their folder
+  function charSeriesDelete(name) {
+    if (charSeries().indexOf(name) < 0) return false;
+    chars().forEach(c => { if (c.group === name) delete c.group; });
+    L.settings.charSeries = charSeries().filter(x => x !== name);
+    L.saveSettings();
+    charsChanged();
+    return true;
+  }
+  // "My own order" starts from the order they are shown in right now
+  function charBake() { if (chOrder().by !== 'hand') L.settings.chars = charSorted(chars()); }
+  // the characters `ids` before (after) the character `refId` in the saved order
+  function charMove(ids, refId, after) {
+    const all = chars(), mv = all.filter(c => ids.indexOf(c.id) >= 0), rest = all.filter(c => ids.indexOf(c.id) < 0);
+    let i = rest.findIndex(c => c.id === refId);
+    if (i < 0 || !mv.length) return false;
+    if (after) i++;
+    L.settings.chars = rest.slice(0, i).concat(mv, rest.slice(i));
+    return true;
+  }
+  /* a character dropped · t: { g: series } onto the line of a series, or { c: id, after } onto another character:
+     before / after it in "My own order" – and, where they are shown by series, into the series of that one */
+  function charDrop(id, t) {
+    const c = chars().find(x => x.id === id);
+    if (!c || !t) return false;
+    const into = g => {
+      if (charGroup(c) === g) return false;
+      // the series its clips' folder gives it anyway: no name set by hand needed
+      const own = charGroup({ refs: c.refs }) === g && charSeries().indexOf(g) < 0;
+      if (own) delete c.group; else c.group = charSeriesAdd(g);
+      return true;
+    };
+    if (t.g !== undefined) {
+      if (!into(t.g)) return false;
+      L.saveSettings(); charsChanged();
+      toast('“' + c.name + '” → ' + t.g);
+      return true;
+    }
+    const ref = chars().find(x => x.id === t.c);
+    if (!ref || ref === c) return false;
+    const first = chOrder().by !== 'hand';
+    if (first) { charBake(); L.settings.chOrder = { by: 'hand', rev: false }; }
+    if (!chFlat()) into(charGroup(ref));
+    charMove([id], t.c, !!t.after);
+    L.saveSettings(); charsChanged();
+    if (first) toast('My own order – Sort ▾ above the characters changes it back');
+    return true;
+  }
+  async function charSeriesNew(ids) {
+    const n = await askText('New series', 'Name – e.g. the anime', '');
+    if (!n) return;
+    const name = charSeriesAdd(n);
+    L.settings.chView = 'series';
+    if (ids && ids.length) charSetSeries(ids, name); else { L.saveSettings(); charsChanged(); }
+    toast(ids && ids.length ? 'In the series “' + name + '” now' : 'Series “' + name + '” – drag characters onto its line (or right-click one › Series)');
+  }
+  function charSortMenu(at) {
+    const o = chOrder();
+    const set = (by, rev) => { if (by === 'hand') charBake(); L.settings.chOrder = { by, rev: by !== 'hand' && !!rev }; L.saveSettings(); charsChanged(); };
+    showMenu(at, [{ head: 'Sort the characters by' }].concat(CH_SORTS.map(x => ({ label: (x[0] === o.by ? '✓ ' : '\u2003') + x[1], hint: x[2], act: () => set(x[0], false) })),
+      o.by === 'hand' ? [] : [{ sep: true }, { label: (o.rev ? '✓ ' : '\u2003') + 'Reverse order', act: () => set(o.by, !o.rev) }]));
+  }
+  // right-click the line of a series
+  function charSeriesMenu(e, g) {
+    const own = charSeries().indexOf(g) >= 0, n = chars().filter(c => charGroup(c) === g).length;
+    showMenu(e, [
+      { head: g },
+      { label: 'Rename …', act: async () => { const nu = await askText('Rename series', 'Name', g); if (nu) charSeriesRename(g, nu); } },
+      { label: 'Delete this series', hint: own ? (n ? 'its characters go back to their folder\'s' : '') : 'comes from the folders', dis: !own, act: () => charSeriesDelete(g) },
+      { sep: true },
+      { label: 'New series …', act: () => charSeriesNew() }
+    ]);
+  }
+  // right-click a character › Series: the series of your own, the one of its folder, a new one
+  function charSeriesPick(e, ids) {
+    const c = chars().find(x => x.id === ids[0]);
+    if (!c) return;
+    const cur = c.group || '', auto = charGroup({ refs: c.refs });
+    showMenu(e, [{ head: 'Series of “' + c.name + '”' }]
+      .concat(charSeries().slice().sort(COLL.compare).map(n => ({ label: (cur === n ? '✓ ' : '\u2003') + n, act: () => charSetSeries(ids, n) })))
+      .concat([{ label: (!cur ? '✓ ' : '\u2003') + 'By its folder', hint: auto, act: () => charSetSeries(ids, '') }, { sep: true }, { label: 'New series …', act: () => charSeriesNew(ids) }]));
+  }
+  // the line above the characters: how they are laid out, their order, a new series
+  function charsCrumb() {
+    const o = chOrder(), flat = chFlat(), nm = (CH_SORTS.find(x => x[0] === o.by) || CH_SORTS[0])[1];
+    const seg = [['series', 'By series', 'A line per series (anime), its characters under it'], ['all', 'All', 'Every character side by side – no series lines']]
+      .map(x => '<span data-act="chsView" data-v="' + x[0] + '" class="' + ((x[0] === 'all') === flat ? 'on' : '') + '"' + TIP(x[2]) + '>' + x[1] + '</span>').join('');
+    return '<b>☺ Characters</b> <span class="hint">– ' + plural(chars().length, 'character') + '</span><span class="seg">' + seg + '</span>' +
+      ' <span class="scope" data-act="chsSort"' + TIP('The order of the characters – by name, by how many scenes were found, the newest first, or your own (drag them)') + '>Sort: ' + esc(nm) + (o.rev ? ' ↓' : '') + ' ▾</span>' +
+      ' <span data-act="chsNew"' + TIP('A series (anime) of your own: drag characters onto its line, or right-click a character › Series') + '>+ New series …</span>';
+  }
+  /* Dragging a character: onto the line of a series = into that series · onto another character = before / after it
+     (that is "My own order"). Like the clips, no browser drag: the panel keeps the mouse while the button is down. */
+  function bindCharDrag() {
+    const el = $('#chars');
+    let d = null;
+    const clear = () => $$('.drop, .dbefore, .dafter', el).forEach(x => x.classList.remove('drop', 'dbefore', 'dafter'));
+    const target = e => {
+      const t = document.elementFromPoint(e.clientX, e.clientY);
+      if (!t || !t.closest || !el.contains(t)) return null;
+      const g = t.closest('.chg');
+      if (g) return { g: g.dataset.chg, el: g };
+      const c = t.closest('.chc');
+      if (!c || c.dataset.ch === d.id) return null;
+      const r = c.getBoundingClientRect();
+      return { c: c.dataset.ch, after: e.clientX > r.left + r.width / 2, el: c };
+    };
+    const end = e => {
+      const cur = d;
+      d = null;
+      if (!cur || !cur.on) return;
+      try { el.releasePointerCapture(cur.pid); } catch (x) { /* ignore */ }
+      document.body.classList.remove('dragging');
+      if (cur.ghost) cur.ghost.remove();
+      clear();
+      // the click that follows the mouse-up must not open the character
+      S.swallowClick = true;
+      setTimeout(() => { S.swallowClick = false; }, 50);
+      if (e && e.type === 'pointerup' && cur.t) { blog('character dropped ' + (cur.t.g !== undefined ? 'on a series' : 'on a character')); charDrop(cur.id, cur.t); }
+    };
+    el.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      const c = e.target.closest && e.target.closest('.chc');
+      if (c) d = { id: c.dataset.ch, x: e.clientX, y: e.clientY, pid: e.pointerId, on: false, t: null, ghost: null };
+    });
+    document.addEventListener('pointermove', e => {
+      if (!d) return;
+      if (!(e.buttons & 1)) { end(null); return; }
+      if (!d.on) {
+        if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 6) return;
+        const c = chars().find(x => x.id === d.id);
+        if (!c) { d = null; return; }
+        d.on = true;
+        try { el.setPointerCapture(d.pid); } catch (x) { /* ignore */ }
+        closeMenu();
+        document.body.classList.add('dragging');
+        const g = document.createElement('div'), u = charPicUrl(c);
+        g.id = 'ghost';
+        g.innerHTML = (u ? '<img src="' + esc(u) + '" alt="">' : '<div class="gph">☺</div>') + '<span>' + esc(c.name) + '</span>';
+        document.body.appendChild(g);
+        d.ghost = g;
+      }
+      d.ghost.style.transform = 'translate(' + (zx(e.clientX) + 14) + 'px,' + (zx(e.clientY) + 10) + 'px)';
+      clear();
+      d.t = target(e);
+      if (d.t) d.t.el.classList.add(d.t.g !== undefined ? 'drop' : d.t.after ? 'dafter' : 'dbefore');
+    });
+    document.addEventListener('pointerup', end);
+    document.addEventListener('pointercancel', end);
   }
   /* the clip menu: “Shows …” – a few inline, more in their own menu by group (the clip's group first) */
   function charShowsItems(e, vis) {
@@ -6213,13 +6478,7 @@
       { label: 'Add the selected clips' + (sel.length ? ' (' + sel.length + ')' : ''), dis: !sel.length, act: () => charAdd(id, sel) },
       { label: 'Show the clips that define them (' + c.refs.length + ')', act: () => { S.ai = null; setView({ kind: 'chars', refs: id }); } },
       { label: 'Rename …', act: async () => { const n = await askText('Rename character', 'Name', c.name); if (n) { c.name = n; if (S.ai && S.ai.char && S.ai.char.id === id) { S.ai.char.name = n; S.ai.q = '☺ ' + n; } L.saveSettings(); renderTree(); renderGrid(true); } } },
-      { label: 'Group (series) …', hint: charGroup(c), act: async () => {
-        const n = await askText('Group of “' + c.name + '”', 'Group – e.g. the series (empty: by its folder, now “' + charGroup({ refs: c.refs }) + '”)', c.group || '');
-        if (n === null) return;
-        if (n) c.group = n; else delete c.group;
-        L.saveSettings(); renderTree();
-        if (S.view.kind === 'chars' && !S.ai && !S.view.refs) renderPacks();
-      } },
+      { label: 'Series …', hint: charGroup(c), act: () => charSeriesPick(e, [id]) },
       { head: 'Picture' },
       { label: 'From the selected clip' + (sel.length === 1 ? ' (' + sel[0].name + ')' : ''), sub: true, dis: sel.length !== 1, act: () => charPicSet(c, { key: sel[0].key }) },
       { label: 'Upload a picture …', sub: true, act: () => charPicUpload(c) },
@@ -6482,84 +6741,38 @@
 
   /* ================= Undo (Ctrl+Z) / Redo (Ctrl+Y, Ctrl+Shift+Z) =================
      What you did in the panel: ratings, labels, tags, hidden, In / Out, favorites, My folders, scene packs,
-     filters, the order and the places of folders (left bar and the AE structure). Files on disk (delete,
-     import, scene cut …) are not part of it. Every change is a snapshot of that state; changes within a moment
-     (several keys in a row) are one step. */
-  const UNDO = { past: [], future: [], cur: null, t: 0, busy: false };
-  const UKEYS = ['favorites', 'collections', 'packs', 'folderOrder', 'aeTree', 'importMode', 'filters', 'chars'];
-  // a character's last search result (how many scenes) is no step of its own
-  const noLast = cs => cs && cs.map(c => { if (!c || !c.last) return c; const x = Object.assign({}, c); delete x.last; return x; });
-  function undoSnap() { const o = {}; UKEYS.forEach(k => { o[k] = k === 'chars' ? noLast(L.settings[k]) : L.settings[k]; }); return { s: JSON.stringify(o), i: L.infoSnapshot() }; }
+     filters, characters and their series, the order and the places of folders (left bar and the AE structure).
+     Files on disk (delete, import, scene cut …) are not part of it. Changes within a moment (several keys in a
+     row) are one step, and a step holds only what changed – Core keeps them (undoStart / undoCommit / undoBack). */
+  const UNDO = { t: 0, busy: false };
+  const UKEYS = ['favorites', 'collections', 'packs', 'folderOrder', 'aeTree', 'importMode', 'filters', 'chars', 'charSeries'];
+  const UNAMES = { favorites: 'favorites', collections: 'My folders', packs: 'scene packs', folderOrder: 'folder order', aeTree: 'folders (left bar / AE)', importMode: 'folders (left bar / AE)',
+    filters: 'filters', chars: 'characters', charSeries: 'characters' };
   function undoStart() {
-    UNDO.cur = undoSnap();
+    L.undoStart({ keys: UKEYS, names: UNAMES });
     const save = L.saveSettings.bind(L);
     L.saveSettings = function () { save(); undoLater(); };
     L.on('info', undoLater);
   }
   // a step is closed 350 ms after its first change (not after the last one: background saves would keep it open)
-  function undoLater() { if (UNDO.busy || !UNDO.cur || UNDO.t) return; UNDO.t = setTimeout(undoCommit, 350); }
+  function undoLater() { if (UNDO.busy || UNDO.t) return; UNDO.t = setTimeout(undoCommit, 350); }
   function undoCommit() {
     clearTimeout(UNDO.t); UNDO.t = 0;
-    if (UNDO.busy || !UNDO.cur) return;
-    const now = undoSnap();
-    if (now.s === UNDO.cur.s && now.i === UNDO.cur.i) return;
-    UNDO.past.push({ snap: UNDO.cur, what: undoWhat(UNDO.cur, now) });
-    UNDO.future = [];
-    UNDO.cur = now;
-    // at most 40 steps and ~30 M characters of them
-    let size = 0;
-    for (let i = UNDO.past.length - 1; i >= 0; i--) {
-      size += UNDO.past[i].snap.s.length + UNDO.past[i].snap.i.length;
-      if (i < UNDO.past.length - 40 || size > 3e7) { UNDO.past.splice(0, i + 1); break; }
-    }
-  }
-  function undoWhat(a, b) {
-    const out = [];
-    if (a.i !== b.i) {
-      const x = JSON.parse(a.i), y = JSON.parse(b.i), f = { r: 0, c: 0, t: 0, h: 0, io: 0 };
-      let n = 0;
-      new Set(Object.keys(x).concat(Object.keys(y))).forEach(k => {
-        const p = x[k] || {}, q = y[k] || {};
-        let ch = false;
-        for (const g in f) if (JSON.stringify(p[g]) !== JSON.stringify(q[g])) { f[g]++; ch = true; }
-        if (ch) n++;
-      });
-      const names = { r: 'rating', c: 'label', t: 'tags', h: 'hide / show', io: 'In / Out' };
-      const what = Object.keys(f).filter(g => f[g]).map(g => names[g]);
-      if (what.length) out.push(what.join(', ') + ' · ' + plural(n, 'clip'));
-    }
-    if (a.s !== b.s) {
-      const x = JSON.parse(a.s), y = JSON.parse(b.s), what = [];
-      const names = { favorites: 'favorites', collections: 'My folders', packs: 'scene packs', folderOrder: 'folder order', aeTree: 'folders (left bar / AE)', importMode: 'folders (left bar / AE)', filters: 'filters', chars: 'characters' };
-      UKEYS.forEach(k => { if (JSON.stringify(x[k]) !== JSON.stringify(y[k]) && what.indexOf(names[k]) < 0) what.push(names[k]); });
-      if (what.length) out.push(what.join(', '));
-    }
-    return out.join(' · ') || 'change';
+    if (!UNDO.busy) L.undoCommit();
   }
   function undo(redo) {
     if (UNDO.t) undoCommit();
-    const from = redo ? UNDO.future : UNDO.past, to = redo ? UNDO.past : UNDO.future;
-    const step = from.pop();
-    if (!step) { toast(redo ? 'Nothing to redo' : 'Nothing to undo'); return; }
-    to.push({ snap: UNDO.cur, what: step.what });
-    const treeWas = JSON.stringify((JSON.parse(UNDO.cur.s) || {}).aeTree);
+    let r = null;
     UNDO.busy = true;
-    try {
-      const o = JSON.parse(step.snap.s);
-      const lastOf = new Map((L.settings.chars || []).filter(c => c && c.last).map(c => [c.id, c.last]));
-      UKEYS.forEach(k => { if (o[k] === undefined) delete L.settings[k]; else L.settings[k] = o[k]; });
-      if (L.settings.chars) L.settings.chars = L.settings.chars.map(c => c && lastOf.has(c.id) ? Object.assign({}, c, { last: lastOf.get(c.id) }) : c);
-      if (step.snap.i !== UNDO.cur.i) L.infoRestore(step.snap.i);
-      UNDO.cur = step.snap;
-      L.saveSettings();
-    } finally { UNDO.busy = false; }
+    try { r = L.undoBack(redo); } finally { UNDO.busy = false; }
+    if (!r) { toast(redo ? 'Nothing to redo' : 'Nothing to undo'); return; }
     labelsChanged();
     if (S.view.kind === 'coll' && !vfGet(S.view.id)) S.view = { kind: 'all' };
     if (S.view.kind === 'pack' && !packGet(S.view.id)) S.view = { kind: 'packs' };
     render(true);
-    if (CEP.available && treeWas !== JSON.stringify(L.settings.aeTree)) organizeProject(true);
-    blog((redo ? 'redo: ' : 'undo: ') + step.what);
-    toast((redo ? 'Redone: ' : 'Undone: ') + step.what);
+    if (CEP.available && r.keys.indexOf('aeTree') >= 0) organizeProject(true);
+    blog((redo ? 'redo: ' : 'undo: ') + r.what);
+    toast((redo ? 'Redone: ' : 'Undone: ') + r.what);
   }
 
   /* ================= Rating, labels, tags, collections ================= */
@@ -6839,5 +7052,6 @@
   }
 
   // for tests
-  window.__tfrog = { S, get L() { return L; }, MG, memCheck, memRestore, UNDO, render, insert, segsFor, refreshAeNames, aeTree, refreshInProject, editFilter, tagsDialog, importPackFile, openSettings, openUpdate, status };
+  window.__tfrog = { S, get L() { return L; }, MG, memCheck, memRestore, UNDO, render, insert, segsFor, refreshAeNames, aeTree, refreshInProject, editFilter, tagsDialog, importPackFile, openSettings, openUpdate, status, goBackAsk,
+    chars: { groups: charGroups, sorted: charSorted, setSeries: charSetSeries, rename: charSeriesRename, del: charSeriesDelete, move: charMove, drop: charDrop, crumb: charsCrumb, sortMenu: charSortMenu, seriesMenu: charSeriesMenu, pick: charSeriesPick, menu: charMenu, newSeries: charSeriesNew } };
 })();

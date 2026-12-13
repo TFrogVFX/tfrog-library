@@ -6,6 +6,18 @@
   'use strict';
   var REPO = 'TFrogVFX/tfrog-library';
   var HOSTS = { api: 'https://api.github.com/repos/', raw: 'https://raw.githubusercontent.com/' };
+  // the public keys the list of an update (version.json) has to be signed with – the same list as UPDATE_KEYS in
+  // core.js (tools/release.py keeps them the same). None: not signed yet – the files are checked by their checksums.
+  var UPDATE_KEYS = [];
+  function signedBy(crypto, buf, sig, keys) {
+    var sg = Buffer.from(String(sig || '').replace(/\s+/g, ''), 'base64'), i, pem;
+    if (!sg.length) return false;
+    for (i = 0; i < keys.length; i++) {
+      pem = '-----BEGIN PUBLIC KEY-----\n' + String(keys[i]).replace(/\s+/g, '').replace(/(.{64})/g, '$1\n').replace(/\n$/, '') + '\n-----END PUBLIC KEY-----\n';
+      try { if (crypto.createVerify('RSA-SHA256').update(buf).verify(pem, sg)) return true; } catch (e) { /* not this key */ }
+    }
+    return false;
+  }
   var errors = [], alive = false, started = false, shown = false, busy = false;
 
   function note(msg) { if (!started && msg && errors.indexOf(msg) < 0 && errors.length < 6) errors.push(String(msg).slice(0, 300)); }
@@ -38,7 +50,9 @@
     var hosts = o.hosts || HOSTS, repo = o.repo || REPO;
     function get(url, hops) {
       return new Promise(function (resolve, reject) {
-        var mod = /^http:/.test(url) ? req('http') : req('https');
+        // only https – also where a redirect leads (plain http only to this computer itself: the tests' server)
+        var mod = /^https:/i.test(url) ? req('https') : /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])[:\/]/i.test(url) ? req('http') : null;
+        if (!mod) { reject(new Error('Not loaded: only https is allowed')); return; }
         var rq = mod.get(url, { headers: { 'User-Agent': 'tfrog-library', 'Cache-Control': 'no-cache' } }, function (res) {
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (hops || 0) < 5) {
             res.resume();
@@ -87,11 +101,21 @@
       base = hosts.raw + repo + '/' + tag + '/';
       return get(base + 'version.json');
     }).then(function (b) {
+      // signed by the maker of the panel, exactly as it came? (o.keys: for the tests)
+      var keys = o.keys || UPDATE_KEYS;
+      if (!keys.length) return b;
+      return get(base + 'version.json.sig').then(function (sig) { return sig; }, function () { return null; }).then(function (sig) {
+        if (!sig || !signedBy(crypto, b, String(sig), keys)) throw new Error('The release on GitHub is not signed by the maker of the panel – nothing was installed');
+        return b;
+      });
+    }).then(function (b) {
       info = JSON.parse(String(b));
       if (!info || !info.version || !Array.isArray(info.files) || !info.files.length) throw new Error('version.json on GitHub is invalid');
       files = info.files.map(function (f) {
         var rel = String(f.path || '').replace(/\\/g, '/');
         if (!rel || rel.split('/').indexOf('..') >= 0 || rel[0] === '/' || /^[a-z]:/i.test(rel)) throw new Error('Bad path in version.json: ' + rel);
+        // every file is checked against its checksum – a list without one is not installed
+        if (!/^[0-9a-f]{64}$/.test(String(f.sha256 || ''))) throw new Error('version.json has no checksum for ' + rel);
         return { rel: rel, sha256: f.sha256 };
       });
       var i = 0;
@@ -99,7 +123,7 @@
         if (i >= files.length) return null;
         var f = files[i];
         return get(base + 'tfrog.library/' + f.rel.split('/').map(encodeURIComponent).join('/')).then(function (buf) {
-          if (f.sha256 && crypto.createHash('sha256').update(buf).digest('hex') !== f.sha256) throw new Error('Checksum mismatch: ' + f.rel);
+          if (crypto.createHash('sha256').update(buf).digest('hex') !== f.sha256) throw new Error('Checksum mismatch: ' + f.rel);
           var out = path.join.apply(path, [stage].concat(f.rel.split('/')));
           fs.mkdirSync(path.dirname(out), { recursive: true });
           fs.writeFileSync(out, buf);
@@ -120,6 +144,59 @@
       // the number people see (1.0.0 = 1.19.0 inside)
       return { version: String(info.shown || info.version), files: files.length };
     }, function (e) { rmrf(stage); throw e; });
+  }
+
+  /* ---- the version before ----
+     An update keeps the panel as it was in "<panel>/.previous" (core.js: installUpdate). goBack puts those files back –
+     also when the new version doesn't start – and notes the version it left in ".skip-update", so the updater
+     doesn't install that one again by itself (Settings › System › Updates still offers it).
+     o: { require, dir } · previous(o) -> { version, shown, dev, at, files } or null · goBack(o) -> Promise({ version, restart }) */
+  var PREV = '.previous', SKIP = '.skip-update';
+  function previous(o) {
+    try {
+      var j = JSON.parse(String(o.require('fs').readFileSync(o.require('path').join(o.dir, PREV, 'previous.json'), 'utf8')));
+      return j && j.version && Array.isArray(j.files) && j.files.length ? j : null;
+    } catch (e) { return null; }
+  }
+  function goBack(o) {
+    var req = o.require, fs = req('fs'), path = req('path');
+    return new Promise(function (resolve) {
+      var dir = path.resolve(o.dir), prev = path.join(dir, PREV), info = previous(o);
+      if (!info) throw new Error('There is no version before on this computer.');
+      if (fs.existsSync(path.join(dir, '.git')) || fs.existsSync(path.join(path.dirname(dir), '.git')) || path.resolve(fs.realpathSync(dir)).toLowerCase() !== dir.toLowerCase()) {
+        throw new Error('This panel runs from a git checkout or a linked folder – go back with git.');
+      }
+      var at = function (root, rel) { return path.join.apply(path, [root].concat(rel.split('/'))); };
+      var text = function (p) { try { return String(fs.readFileSync(p, 'utf8')); } catch (e) { return ''; } };
+      var plain = function (m) { return m.replace(/ExtensionBundleVersion="[^"]*"/, '').replace(/(<Extension\s+Id="[^"]*"\s+Version=)"[^"]*"/, '$1""'); };
+      // all of the version before has to be there before anything is touched
+      var keep = {};
+      info.files.forEach(function (rel) {
+        rel = String(rel);
+        if (!rel || rel.split('/').indexOf('..') >= 0 || rel[0] === '/' || /^[a-z]:/i.test(rel)) throw new Error('Bad path in the copy of the version before: ' + rel);
+        if (!fs.existsSync(at(prev, rel))) throw new Error('The copy of the version before is incomplete (' + rel + ' is missing).');
+        keep[rel.toLowerCase()] = true;
+      });
+      if (!keep['csxs/manifest.xml']) throw new Error('The copy of the version before is incomplete (no manifest).');
+      var nowM = text(path.join(dir, 'CSXS', 'manifest.xml')), left = /ExtensionBundleVersion="([^"]+)"/.exec(nowM);
+      // files only the newer version has: they go
+      (function walk(d, rel) {
+        fs.readdirSync(d).forEach(function (n) {
+          var r = rel ? rel + '/' + n : n, p = path.join(d, n);
+          if (r === PREV || r === PREV + '.part' || r === '.debug') return;
+          if (fs.statSync(p).isDirectory()) walk(p, r);
+          else if (!keep[r.toLowerCase()]) { try { fs.unlinkSync(p); } catch (e) { /* in use: it stays */ } }
+        });
+      })(dir, '');
+      info.files.forEach(function (rel) {
+        var out = at(dir, rel);
+        fs.mkdirSync(path.dirname(out), { recursive: true });
+        fs.copyFileSync(at(prev, rel), out);
+      });
+      if (left) { try { fs.writeFileSync(path.join(dir, SKIP), JSON.stringify({ version: left[1], at: Date.now(), back: String(info.devSha || '') })); } catch (e) { /* ignore */ } }
+      try { fs.rmSync(prev, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+      resolve({ version: String(info.shown || info.version), restart: plain(nowM) !== plain(text(path.join(dir, 'CSXS', 'manifest.xml'))) });
+    });
   }
 
   /* ---- what the user sees ---- */
@@ -161,6 +238,28 @@
       };
       row.appendChild(b2);
     }
+    // the version before the last update is still on this computer: one click puts it back
+    var pv = req ? previous({ require: req, dir: extDir() }) : null;
+    if (pv) {
+      var b4 = el('button', btn, 'Go back to version ' + (pv.shown || pv.version) + (pv.dev ? ' (dev ' + pv.dev + ')' : ''));
+      b4.onclick = function () {
+        if (busy) return;
+        busy = true;
+        b4.disabled = true;
+        state.style.color = '#aaa';
+        state.textContent = 'Putting the version before back …';
+        goBack({ require: req, dir: extDir() }).then(function (r) {
+          state.textContent = 'Version ' + r.version + ' is back' + (r.restart ? ' – restart After Effects to use it.' : ' – starting …');
+          if (!r.restart) setTimeout(function () { location.reload(); }, 800);
+        }, function (e) {
+          busy = false;
+          b4.disabled = false;
+          state.style.color = '#e88';
+          state.textContent = 'That did not work: ' + ((e && e.message) || e);
+        });
+      };
+      row.appendChild(b4);
+    }
     if (alive && !errors.length) {
       var b3 = el('button', btn, 'Keep waiting');
       b3.onclick = function () { shown = false; box.parentNode.removeChild(box); setTimeout(function () { if (!started) show(); }, 60000); };
@@ -169,7 +268,7 @@
     box.appendChild(row);
     box.appendChild(state);
     box.appendChild(el('div', 'margin-top:14px;color:#888', (req
-      ? 'Installing again loads the newest release from GitHub and checks every file. Your library folders, tags and settings are not touched. '
+      ? 'Installing again loads the newest release from GitHub and checks every file. ' + (pv ? 'Going back puts the version from before the last update in place again – it is not updated by itself to the version you left. ' : '') + 'Your library folders, tags and settings are not touched. '
       : 'Node.js is not enabled in this panel, so it can\'t repair itself. ') +
       'From outside After Effects, Update-Library.bat does the same: github.com/' + REPO + '/releases/latest'));
     document.body.appendChild(box);
@@ -179,7 +278,9 @@
     // app.js: its scripts were read and run · the panel is up
     alive: function () { alive = true; },
     started: function () { started = true; var b = document.getElementById('bootFail'); if (b && !busy) { b.parentNode.removeChild(b); shown = false; } },
-    install: install
+    install: install,
+    previous: previous,
+    goBack: goBack
   };
   document.addEventListener('DOMContentLoaded', function () {
     setTimeout(function () { if (!alive) show(); }, 6000);       // the scripts never ran

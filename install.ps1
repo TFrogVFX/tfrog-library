@@ -60,10 +60,10 @@ try {
         New-Item -ItemType Directory -Force -Path (Split-Path $out -Parent) | Out-Null
         $enc = ($rel -split '/' | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
         Invoke-WebRequest -Uri ($base + 'tfrog.library/' + $enc) -OutFile $out -UseBasicParsing -Headers $ua
-        if ($f.sha256) {
-            $h = (Get-FileHash -Algorithm SHA256 -Path $out).Hash.ToLower()
-            if ($h -ne [string]$f.sha256) { throw "Checksum mismatch: $rel - try again in a minute." }
-        }
+        # every file is checked against its checksum - a list without one is not installed
+        if (-not ([string]$f.sha256 -match '^[0-9a-f]{64}$')) { throw "version.json has no checksum for $rel - nothing was installed." }
+        $h = (Get-FileHash -Algorithm SHA256 -Path $out).Hash.ToLower()
+        if ($h -ne [string]$f.sha256) { throw "Checksum mismatch: $rel - try again in a minute." }
     }
     Write-Progress -Activity "Library $shown" -Completed
 

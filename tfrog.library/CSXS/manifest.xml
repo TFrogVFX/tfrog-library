@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<ExtensionManifest Version="7.0" ExtensionBundleId="de.tfrog.library" ExtensionBundleVersion="1.21.0"
+<ExtensionManifest Version="7.0" ExtensionBundleId="de.tfrog.library" ExtensionBundleVersion="2.1.1"
   ExtensionBundleName="Library" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <ExtensionList>
-    <Extension Id="de.tfrog.library.panel" Version="1.21.0" />
+    <Extension Id="de.tfrog.library.panel" Version="2.1.1" />
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>
-      <Host Name="AEFT" Version="[18.0,99.9]" />
+      <Host Name="AEFT" Version="[18.4,99.9]" />
     </HostList>
     <LocaleList>
       <Locale Code="All" />
     </LocaleList>
     <RequiredRuntimeList>
-      <RequiredRuntime Name="CSXS" Version="10.0" />
+      <RequiredRuntime Name="CSXS" Version="11.0" />
     </RequiredRuntimeList>
   </ExecutionEnvironment>
   <DispatchInfoList>
