@@ -56,7 +56,7 @@ jobs:
         run: |
           $j = Get-Content version.json -Raw | ConvertFrom-Json
           "version=$($j.version)" >> $env:GITHUB_OUTPUT
-          # the number people see (since 1.0.0: 1.0.0 = 1.19.0 inside, the tag keeps the inside number)
+          # the number people see (1.2.0 = 2.2.0 inside) – the release and its tag carry it
           $shown = if ($j.shown) { $j.shown } else { $j.version }
           "shown=$shown" >> $env:GITHUB_OUTPUT
           $notes = if ($j.notes) { $j.notes } else { 'Library ' + $shown }
@@ -100,7 +100,8 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.v.outputs.version }}
+          # the tag carries the number people see (1.2.0 -> v1.2.0); version.json keeps the number inside
+          tag_name: v${{ steps.v.outputs.shown }}
           name: Library ${{ steps.v.outputs.shown }}
           body: |
             ${{ steps.v.outputs.notes }}

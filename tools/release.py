@@ -3,7 +3,8 @@
 
     python tools/release.py 1.2.0 "What changed"
 
-Version numbers: the number people see is not the number inside (manifest, version.json, the release tag). Inside
+Version numbers: the number people see is not the number inside (manifest, version.json). The release and its tag
+carry the number people see ("Library 1.2.0", tag v1.2.0 - GitHub makes them, see .github/workflows/zxp.yml). Inside
 it only ever goes up, because After Effects loads the higher of two installed copies and panels only update to a
 higher number: shown x.y.z is (x+1).y.z inside (1.1.1 -> 2.1.1, 1.2.0 -> 2.2.0). Before that the shown numbers
 1.0.0 – 1.3.0 were 1.19.0 – 1.22.0 inside; when the shown numbers were put in order (1.1.1, 1.2.0 again) the number

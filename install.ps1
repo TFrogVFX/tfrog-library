@@ -13,8 +13,9 @@ Write-Host ''
 Write-Host '  Library for After Effects - install / update from GitHub' -ForegroundColor Green
 Write-Host ''
 
-# The newest release (tag "v1.2.3"): its files belong together and passed the checks. Without GitHub's API
-# (rate limit) the version on the main branch names the release; only if that one does not exist yet, main itself.
+# The newest release (tag "v1.2.3" - the number people see): its files belong together and passed the checks.
+# Without GitHub's API (rate limit) the version on the main branch names the release (releases made before 1.2.1
+# are tagged with the number inside, e.g. v2.2.0); only if that one does not exist yet, main itself.
 $raw = "https://raw.githubusercontent.com/$repo/"
 $tag = ''
 try {
@@ -25,9 +26,13 @@ if (-not $tag) {
     try {
         $main = Invoke-RestMethod -Uri ($raw + 'main/version.json') -Headers $ua
         if ([string]$main.version -match '^\d+\.\d+\.\d+$') {
-            $cand = 'v' + [string]$main.version
-            Invoke-RestMethod -Uri ($raw + $cand + '/version.json') -Headers $ua | Out-Null
-            $tag = $cand
+            foreach ($cand in @(('v' + [string]$main.shown), ('v' + [string]$main.version))) {
+                if (-not ($cand -match '^v\d+\.\d+\.\d+$')) { continue }
+                try {
+                    $t = Invoke-RestMethod -Uri ($raw + $cand + '/version.json') -Headers $ua
+                    if ([string]$t.version -eq [string]$main.version) { $tag = $cand; break }
+                } catch {}
+            }
         }
     } catch {}
 }
