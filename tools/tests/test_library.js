@@ -514,14 +514,14 @@ function makeZip(file, entries, lie) {
   /* ---------- updates ---------- */
   await check('updates come from the newest release, not from the main branch', async () => {
     const hits = [];
-    let api = { tag_name: 'v2.0.0' }, apiOk = true, tags = { 'v2.0.0': '2.0.0' }, main = '2.1.0';
+    let api = { tag_name: 'v2.0.0' }, apiOk = true, tags = { 'v2.0.0': '2.0.0' }, main = '2.1.0', mainShown = '';
     const srv = http.createServer((q, s) => {
       hits.push(q.url.replace(/\?.*$/, ''));
       const send = (code, body) => { s.writeHead(code, { 'Content-Type': 'application/json' }); s.end(body); };
       const u = q.url.replace(/\?.*$/, '');
       if (u === '/api/o/r/releases/latest') return apiOk ? send(200, JSON.stringify(api)) : send(403, '{}');
       const m = /^\/raw\/o\/r\/([^/]+)\/version\.json$/.exec(u);
-      if (m && m[1] === 'main') return send(200, JSON.stringify({ version: main, notes: 'on main', files: [{ path: 'x', sha256: '' }] }));
+      if (m && m[1] === 'main') return send(200, JSON.stringify(Object.assign({ version: main, notes: 'on main', files: [{ path: 'x', sha256: '' }] }, mainShown ? { shown: mainShown } : {})));
       if (m && tags[m[1]]) return send(200, JSON.stringify({ version: tags[m[1]], notes: 'released', files: [{ path: 'x', sha256: '' }] }));
       send(404, 'not found');
     });
@@ -547,6 +547,22 @@ function makeZip(file, entries, lie) {
     r = await L.checkUpdate();
     assert.strictEqual(r.version, '2.1.0');
     assert.strictEqual(r.base, 'http://127.0.0.1:' + port + '/raw/o/r/v2.1.0/');
+    // releases are tagged with the shown number (2.2.1 inside = v1.2.1): without the API that tag is found …
+    main = '2.2.1'; mainShown = '1.2.1'; tags['v1.2.1'] = '2.2.1';
+    r = await L.checkUpdate();
+    assert.deepStrictEqual([r.version, r.base], ['2.2.1', 'http://127.0.0.1:' + port + '/raw/o/r/v1.2.1/']);
+    // … a tag with that name that holds another version is not taken (the one with the number inside is)
+    tags['v1.2.1'] = '2.0.5'; tags['v2.2.1'] = '2.2.1';
+    r = await L.checkUpdate();
+    assert.deepStrictEqual([r.version, r.base], ['2.2.1', 'http://127.0.0.1:' + port + '/raw/o/r/v2.2.1/']);
+    // … and a release that isn't made yet under either name: not released yet
+    main = '2.3.0'; mainShown = '1.3.0';
+    r = await L.checkUpdate();
+    assert.deepStrictEqual([r.newer, r.pending], [false, true]);
+    // with the API: whatever the newest release is called
+    apiOk = true; api = { tag_name: 'v1.2.1' }; tags['v1.2.1'] = '2.2.1';
+    r = await L.checkUpdate();
+    assert.deepStrictEqual([r.version, r.newer], ['2.2.1', true]);
     srv.close();
     stop(L);
   });
@@ -698,12 +714,15 @@ function makeZip(file, entries, lie) {
     assert.strictEqual(typeof win.TF_BOOT.install, 'function');
     const files = { 'index.html': '<html>new</html>', 'CSXS/manifest.xml': '<x ExtensionBundleVersion="9.9.9"/>', 'js/app.js': 'console.log("new app")', 'js/with space.js': '1' };
     const sha = t => crypto.createHash('sha256').update(t).digest('hex');
-    let lie = false, apiOk = true, noSum = false;
+    let lie = false, apiOk = true, noSum = false, shownTag = false;
     const srv = http.createServer((q, res) => {
       const u = decodeURIComponent(q.url.replace(/\?.*$/, ''));
       const send = (c, b) => { res.writeHead(c); res.end(b); };
       if (u === '/api/o/r/releases/latest') return apiOk ? send(200, JSON.stringify({ tag_name: 'v9.9.9' })) : send(403, '{}');
-      if (u === '/raw/o/r/main/version.json') return send(200, JSON.stringify({ version: '9.9.9' }));
+      if (u === '/raw/o/r/main/version.json') return send(200, JSON.stringify(shownTag ? { version: '9.9.9', shown: '8.9.9' } : { version: '9.9.9' }));
+      if (shownTag && u === '/raw/o/r/v8.9.9/version.json') return send(200, JSON.stringify({ version: '9.9.9', files: Object.keys(files).map(f => ({ path: f, sha256: sha(files[f]) })) }));
+      const ms = shownTag && /^\/raw\/o\/r\/v8\.9\.9\/tfrog\.library\/(.+)$/.exec(u);
+      if (ms && files[ms[1]] !== undefined) return send(200, files[ms[1]]);
       if (u === '/raw/o/r/v9.9.9/version.json') return send(200, JSON.stringify({ version: '9.9.9', files: Object.keys(files).map(f => ({ path: f, sha256: noSum && f === 'js/app.js' ? '' : sha(files[f]) })) }));
       const m = /^\/raw\/o\/r\/v9\.9\.9\/tfrog\.library\/(.+)$/.exec(u);
       if (m && files[m[1]] !== undefined) return send(200, lie && m[1] === 'js/app.js' ? 'tampered' : files[m[1]]);
@@ -736,6 +755,11 @@ function makeZip(file, entries, lie) {
     fs.writeFileSync(path.join(dir, 'index.html'), 'old again');
     await win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts });
     assert.strictEqual(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), files['index.html']);
+    // … also when the release carries the shown number (v8.9.9 for 9.9.9 inside) – and only that tag exists
+    shownTag = true;
+    const rs = await win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts });
+    assert.strictEqual(rs.version, '9.9.9');
+    shownTag = false;
     // a developer's checkout is never written over
     fs.mkdirSync(path.join(dir, '.git'));
     await assert.rejects(win.TF_BOOT.install({ require, dir, repo: 'o/r', hosts }), /git checkout/);
@@ -1248,6 +1272,43 @@ function makeZip(file, entries, lie) {
     await assert.rejects(L._getUv(root, { uvAsset: { url: baseUrl + 'uv.zip', name: 'uv.zip', sha256: sha('the real uv') } }), /Checksum mismatch/);
     assert.deepStrictEqual([hits, fs.existsSync(path.join(root, 'uv'))], [['/ff/uv.zip'], false]);
     srv.close();
+    stop(L);
+  });
+
+  await check('amverge is held on the tested version: install, Update packages and the tools never just take the newest', async () => {
+    const pin = Core.AMVERGE_PIN;
+    assert.ok(/^\d+\.\d+\.\d+$/.test(pin), 'no fixed amverge version');
+    assert.ok(Core.AI_PACKS.endsWith('==' + pin) && /^amverge\[[^\]]*ml[^\]]*\]==/.test(Core.AI_PACKS), 'Install AI asks for another amverge: ' + Core.AI_PACKS);
+    // a newer amverge on PyPI is no update; an older installed one goes up to the pin, not to PyPI's newest
+    assert.deepStrictEqual(Core.outdatedOf([
+      { name: 'amverge', version: pin, latest_version: '99.0.0' }, { name: 'torch', version: '2.5.0', latest_version: '2.6.0' }, { name: 'requests', version: '1', latest_version: '2' }
+    ]), [{ name: 'torch', version: '2.5.0', latest: '2.6.0' }]);
+    assert.deepStrictEqual(Core.outdatedOf([{ name: 'amverge', version: '0.1.0', latest_version: '99.0.0' }]), [{ name: 'amverge', version: '0.1.0', latest: pin }]);
+    // AMVerge 2's own Python keeps its amverge (AMVerge has to keep working) – every other Python gets the pin
+    assert.strictEqual(Core.amvergeWanted('amverge', '99.1.0'), '99.1.0');
+    assert.strictEqual(Core.amvergeWanted('amverge', '?'), pin);
+    assert.strictEqual(Core.amvergeWanted('own', '99.1.0'), pin);
+    assert.strictEqual(Core.amvergeWanted('custom', ''), pin);
+    // Update packages: asks for AI_PACKS and does not lift amverge
+    const L = await mk(null);
+    const root = path.join(base, 'ai-pin');
+    fs.mkdirSync(root, { recursive: true });
+    const calls = [];
+    L.aiOwn = () => ({ root, python: path.join(root, 'py'), info: { torch: 'cpu' } });
+    L._getUv = async () => path.join(root, 'no-uv');
+    L._uv = async (r, uv, args) => { calls.push(args); };
+    await L.aiUpdatePackages();
+    const packs = calls.find(a => a.indexOf(Core.AI_PACKS) >= 0);
+    assert.ok(packs, 'Update packages did not ask for ' + Core.AI_PACKS);
+    assert.ok(!calls.some(a => a.some((x, i) => x === '--upgrade-package' && /^amverge/i.test(a[i + 1] || ''))), 'Update packages still lifts amverge to the newest');
+    // the tools' Install: the pinned version into a Python that is not AMVerge's
+    if (!Core.IS_WIN) {
+      const fake = path.join(root, 'fakepy.sh'), said = path.join(root, 'args.txt');
+      fs.writeFileSync(fake, '#!/bin/sh\necho "$@" > "' + said + '"\n', { mode: 0o755 });
+      L.settings.toolsPython = fake;
+      await L.toolsInstall();
+      assert.strictEqual(fs.readFileSync(said, 'utf8').trim(), '-m pip install amverge[upscale,depth,ml]==' + pin);
+    }
     stop(L);
   });
 

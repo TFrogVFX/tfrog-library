@@ -422,7 +422,7 @@
     const miss = tab === 'slowmo' ? 'PyTorch' : !st.amverge ? 'the amverge package' : tab === 'upscale' ? 'the Upscale parts (spandrel)' : tab === 'scenes' ? 'the scene detection (transnetv2-pytorch)' : 'the Depth map parts (torchvision)';
     el.innerHTML = '<b>' + esc(st.python) + '</b> is missing ' + miss + (st.error ? ' (' + esc(st.error) + ')' : '') + '. ' +
       (st.source === 'amverge' ? 'Turn on the <i>' + (tab === 'upscale' ? 'Upscale' : 'Depth map') + '</i> tool in AMVerge 2 once, or install it here: ' : '') +
-      (st.source === 'own' ? '<button class="btn sm" data-act="installai">Repair: Install AI …</button>' : '<button class="btn sm" data-act="install">Install (pip install amverge[upscale,depth,ml])</button>') + ' <button class="btn sm" data-act="installai">Install own AI …</button> <button class="btn sm" data-act="recheck">Check again</button>';
+      (st.source === 'own' ? '<button class="btn sm" data-act="installai">Repair: Install AI …</button>' : '<button class="btn sm" data-act="install">Install (pip install amverge[upscale,depth,ml]==' + esc(Core.amvergeWanted(st.source, st.amverge)) + ')</button>') + ' <button class="btn sm" data-act="installai">Install own AI …</button> <button class="btn sm" data-act="recheck">Check again</button>';
   }
   function findItem(id) { return T.items.upscale.concat(T.items.depth, T.items.scenes, T.items.slowmo).find(x => x.id === id); }
   function srcInfo(s) {

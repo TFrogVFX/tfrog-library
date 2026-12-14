@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+- **The AI stays on a tested amverge:** amverge – AMVerge's AI command line behind *Upscale*, *Depth map* and *Scene cut* – gets a new version about every week. The panel no longer just takes the newest one: *Install AI*, *Update packages* and the *Install* button in Tools ask for the version the panel was tested with (1.5.5). *Update packages* also puts a newer one you installed by hand back to it, and *Check for updates* no longer counts a newer amverge as an update. AMVerge 2's own AI keeps the version AMVerge put there; Settings › AI says when that is another one than the tested.
+- The *Install* button in Tools now also installs the scene detection (its label said so, but it didn't).
+- Updates are found also when GitHub's API can't be reached: releases are tagged with the shown number now (v1.2.1).
+
 ## 1.2.0
 - **Tools – pre-comps:** *Slow motion*, *Depth map* and *Upscale* take pre-comps: select the pre-comp layer in your comp, then Tools › *Selected in After Effects*. A pre-comp has no file, so After Effects renders it first (render queue) – only the part of the layer you see – into a temporary file; the tool works on that, and the result comes back like for a clip (*Replace the layer* / *Add above*), on the same frames. Output › *Pre-comp* picks the output module template it is rendered with (*Automatic*: “High Quality” or “Lossless”). While it renders After Effects is busy; what waits in your render queue is not rendered along. Scene cut stays for video files.
 - **Add over the selected layer:** `Shift+Enter` (or right-click › *Add over the selected layer*) puts the clip over the layer(s) selected in the comp – from where they start to where they end, right above them; a shorter clip repeats. Folder settings › *Layer length* › **As long as the selected layer** does that for every clip of a folder (overlays).

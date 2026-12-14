@@ -138,6 +138,10 @@
     } else h += '<p class="hint">Using your own Python: <span class="mono">' + esc(env.python) + '</span></p>';
     const vers = MS.list && MS.list.versions ? Object.keys(MS.list.versions).map(k => k + ' ' + MS.list.versions[k]).join(' · ') : '';
     if (vers) h += '<p class="hint mono">' + esc(vers) + '</p>';
+    // amverge changes often: say when this Python has another one than the panel was tested with
+    const amv = MS.list && MS.list.versions && MS.list.versions.amverge, pin = Core.AMVERGE_PIN;
+    if (amv && pin && amv !== pin) h += '<p class="hint warn">amverge ' + esc(amv) + ' – the panel is tested with ' + esc(pin) + '. ' +
+      (env.source === 'own' ? '“Update packages” sets it to ' + esc(pin) + '.' : env.source === 'amverge' ? 'AMVerge 2 updates its own. If a tool stops working, install the own AI – it stays on ' + esc(pin) + '.' : 'If a tool stops working: pip install amverge==' + esc(pin)) + '</p>';
     if (MS.outdated && MS.outdated.length) h += '<p class="hint warn">Newer: ' + MS.outdated.map(x => esc(x.name + ' ' + x.version + ' → ' + x.latest)).join(' · ') + '</p>';
     else if (MS.outdated) h += '<p class="hint ok">✓ Packages are up to date.</p>';
     h += '<div class="row">' +

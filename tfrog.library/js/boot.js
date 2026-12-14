@@ -79,11 +79,15 @@
         if (!/^v\d+\.\d+\.\d+$/.test(String(t))) throw new Error('no release');
         return t;
       }).catch(function () {
-        // without GitHub's API: the version on the main branch names the release
+        // without GitHub's API: the version on the main branch names the release – tagged with the shown number
+        // (v1.2.0), the releases made before that with the number inside (v2.2.0)
         return get(hosts.raw + repo + '/main/version.json?t=' + Date.now()).then(function (b) {
-          var v = JSON.parse(String(b)).version;
+          var j = JSON.parse(String(b)), v = j.version, sh = String(j.shown || '');
           if (!/^\d+\.\d+\.\d+$/.test(String(v))) throw new Error('version.json on GitHub is invalid');
-          return 'v' + v;
+          if (!/^\d+\.\d+\.\d+$/.test(sh) || sh === String(v)) return 'v' + v;
+          return get(hosts.raw + repo + '/v' + sh + '/version.json').then(function (t) {
+            return String(JSON.parse(String(t)).version) === String(v) ? 'v' + sh : 'v' + v;
+          }, function () { return 'v' + v; });
         });
       });
     }

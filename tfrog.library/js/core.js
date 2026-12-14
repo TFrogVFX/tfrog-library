@@ -1994,6 +1994,12 @@
      The last step put the shown numbers in order (several small versions became one 1.1.1, the next one is 1.2.0):
      numbers that older versions were shown with are used again – inside they are higher, so every installed panel
      still takes them as newer. */
+  // the tags a release of this version.json can have: the shown number (v1.2.0), else the number inside (v2.2.0)
+  function releaseTags(v) {
+    const out = [];
+    [v && v.shown, v && v.version].forEach(x => { x = String(x || ''); if (/^\d+\.\d+\.\d+$/.test(x) && out.indexOf('v' + x) < 0) out.push('v' + x); });
+    return out;
+  }
   const VER_SHIFT = 19;
   function shownVer(v) {
     const t = String(v == null ? '' : v).replace(/^v/, ''), m = /^(\d+)\.(\d+)\.(\d+)$/.exec(t);
@@ -2133,7 +2139,24 @@
     return { name: '', driver: '', torch: 'cpu' };
   }
   const TORCH_INDEX = 'https://download.pytorch.org/whl/';
-  const AI_PACKS = 'amverge[ml,upscale,depth,scout]';
+  /* amverge (AMVerge's AI command line) gets a new version on PyPI about every week. The panel never just takes the
+     newest one: Install AI, Update packages and the tools' Install ask for exactly the version it was tested with.
+     To move on: try the new amverge on your own panel, then raise this number in a release. */
+  const AMVERGE_PIN = '1.5.5';
+  const AI_PACKS = 'amverge[ml,upscale,depth,scout]==' + AMVERGE_PIN;
+  // which amverge a Python should get: AMVerge 2's own Python keeps the version AMVerge put there (only missing parts
+  // are added, AMVerge itself must keep working) – every other Python gets the tested one
+  function amvergeWanted(source, installed) {
+    return source === 'amverge' && /^\d+(\.\d+)*$/.test(String(installed || '')) ? String(installed) : AMVERGE_PIN;
+  }
+  // "uv pip list --outdated" -> what Update packages would really change. amverge counts only when it is below
+  // AMVERGE_PIN (and then up to that), a newer amverge on PyPI is no update
+  function outdatedOf(list) {
+    const care = /^(torch|torchvision|transformers|amverge|spandrel|transnetv2-pytorch|huggingface-hub|huggingface_hub|opencv-python-headless|onnxruntime)$/i;
+    return (list || []).filter(x => x && care.test(x.name)).map(x => /^amverge$/i.test(x.name)
+      ? (cmpVer(x.version, AMVERGE_PIN) < 0 ? { name: x.name, version: x.version, latest: AMVERGE_PIN } : null)
+      : { name: x.name, version: x.version, latest: x.latest_version }).filter(Boolean);
+  }
 
   // Python with torch + transformers: own setting, else the panel's own AI, else AMVerge's Scene Scout environment
   function findAiEnv(settings) {
@@ -4473,12 +4496,14 @@
       this._toolC = { python: env.python, t: Date.now(), v };
       return v;
     }
-    // pip install amverge's upscale + depth parts into that Python (when AMVerge 2 isn't there)
+    // pip install amverge's upscale, depth and scene parts into that Python – in the version amvergeWanted() names
     toolsInstall(onLine) {
       const env = this.toolsPython();
       if (!env) return Promise.reject(new Error('No Python set'));
+      const have = this._toolC && this._toolC.python === env.python && this._toolC.v ? this._toolC.v.amverge : '';
+      const want = 'amverge[upscale,depth,ml]==' + amvergeWanted(env.source, have);
       return new Promise((resolve, reject) => {
-        const p = cp.spawn(env.python, ['-m', 'pip', 'install', '--upgrade', 'amverge[upscale,depth]'], { windowsHide: true, env: Object.assign({}, process.env, { PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' }) });
+        const p = cp.spawn(env.python, ['-m', 'pip', 'install', want], { windowsHide: true, env: Object.assign({}, process.env, { PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' }) });
         let tail = '';
         const on = d => { String(d).split(/\r?\n/).forEach(l => { if (l.trim()) { tail = (tail + '\n' + l).slice(-2000); if (onLine) onLine(l); } }); };
         p.stdout.on('data', on); p.stderr.on('data', on);
@@ -4996,8 +5021,7 @@
       const r = await runEnv(uv, ['pip', 'list', '--outdated', '--format', 'json', '--python', own.python], this._uvEnv(own.root), 120000);
       let list = [];
       try { list = JSON.parse(String(r.out).trim() || '[]'); } catch (e) { throw new Error(lastLine(r.err) || 'uv pip list failed'); }
-      const care = /^(torch|torchvision|transformers|amverge|spandrel|transnetv2-pytorch|huggingface-hub|huggingface_hub|opencv-python-headless|onnxruntime)$/i;
-      return list.filter(x => care.test(x.name)).map(x => ({ name: x.name, version: x.version, latest: x.latest_version }));
+      return outdatedOf(list);
     }
     // own environment only: newer PyTorch (same CUDA build) and newer AI parts
     /* Which packages (and versions) the AI really has: written into <root>/packages.txt after an install or an
@@ -5020,7 +5044,8 @@
         ev({ step: 'torch', msg: 'PyTorch …' });
         await this._uv(own.root, uv, ['pip', 'install', '--upgrade', '--python', own.python, 'torch', 'torchvision', '--index-url', TORCH_INDEX + flavor], 'torch', ev);
         ev({ step: 'packs', msg: 'AI parts …' });
-        await this._uv(own.root, uv, ['pip', 'install', '--python', own.python, AI_PACKS, 'huggingface_hub', '--upgrade-package', 'amverge', '--upgrade-package', 'transformers', '--upgrade-package', 'huggingface_hub', '--upgrade-package', 'spandrel', '--upgrade-package', 'transnetv2-pytorch'], 'packs', ev);
+        // amverge goes to AMVERGE_PIN (also back down, after trying a newer one by hand) – never to PyPI's newest
+        await this._uv(own.root, uv, ['pip', 'install', '--python', own.python, AI_PACKS, 'huggingface_hub', '--upgrade-package', 'transformers', '--upgrade-package', 'huggingface_hub', '--upgrade-package', 'spandrel', '--upgrade-package', 'transnetv2-pytorch'], 'packs', ev);
         try { rmrf(path.join(own.root, 'cache')); } catch (e) { /* ignore */ }
         await this._aiNotePackages(own.root, uv, own.python);
         const info = Object.assign({}, own.info, { updated: new Date().toISOString() });
@@ -6212,9 +6237,14 @@
       } catch (e) { /* API limit / offline: ask without it */ }
       const v = JSON.parse(String(await httpGet(raw + 'main/version.json?t=' + Date.now(), null, 15000)));
       if (!v || !/^\d+\.\d+\.\d+$/.test(String(v.version))) throw new Error('version.json on GitHub is invalid');
-      const tag = 'v' + v.version;
-      try { await httpGet(raw + tag + '/version.json', null, 15000); return tag; }
-      catch (e) { if (/^HTTP 404/.test(String(e && e.message))) return null; throw e; }
+      // a release is tagged with the shown number (v1.2.0) – the ones made before with the number inside (v2.2.0)
+      for (const tag of releaseTags(v)) {
+        try {
+          const t = JSON.parse(String(await httpGet(raw + tag + '/version.json', null, 15000)));
+          if (t && String(t.version) === String(v.version)) return tag;
+        } catch (e) { if (!/^HTTP 404/.test(String(e && e.message))) throw e; }
+      }
+      return null;
     }
     /* --- Dev channel (only the developer's own panel): the newest commit of a PRIVATE repo instead of the newest
        release. Only a panel with a GitHub token that may read that repo gets anything – GitHub refuses everyone
@@ -6601,7 +6631,7 @@
   }
 
   return {
-    FALLBACK_VERSION, UPDATE_REPO, UPDATE_KEYS, signedBy, FFMPEG_PIN, UV_PIN, uvAsset, screenColor, sizeStem, sizeVariants, sizeLabel, IS_WIN, IS_MAC, macTrash, readStore, writeStore, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
+    FALLBACK_VERSION, UPDATE_REPO, UPDATE_KEYS, signedBy, FFMPEG_PIN, UV_PIN, uvAsset, AMVERGE_PIN, AI_PACKS, amvergeWanted, outdatedOf, screenColor, sizeStem, sizeVariants, sizeLabel, IS_WIN, IS_MAC, macTrash, readStore, writeStore, APP_NAME, CACHE_DIR, CONFIG_FILE, BLEND_MODES, FIT_MODES, TYPES,
     AE_LABELS, labelId, nearestLabel, exrLayersOfFile, exrInfo, exrForFF, matchExrLayer, splitNames,
     PACK_EXT, PACK_NOTE, zipList, zipRead, ZipOut, crc32,
     Library, AiWorker, findAiEnv, planScenes, videoFrameCount, parseTracks, AI_MODEL, THUMB_SIZES, CAPS, scanRoot, detectSeq, parseProbe, findFfmpeg, fileUrl, uriToPath, normKey, cmpVer, shownVer, parseChangelog, path,
